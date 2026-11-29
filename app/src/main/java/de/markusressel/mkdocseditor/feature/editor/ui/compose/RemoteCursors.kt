@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import de.markusressel.kodeeditor.library.compose.cursor.KodeEditorLabels
 import de.markusressel.kodeeditor.library.compose.cursor.KodeEditorRemoteCursor
 import de.markusressel.kodeeditor.library.compose.cursor.KodeEditorRemoteLabel
+import de.markusressel.kodeeditor.library.compose.cursor.KodeEditorSettleRule
 import de.markusressel.mkdocseditor.feature.avatar.data.Avatar
 import de.markusressel.mkdocseditor.feature.avatar.ui.compose.UserAvatar
 import de.markusressel.mkdocsrestclient.sync.automerge.RemotePeer
@@ -101,10 +102,10 @@ internal fun RemotePeer.labelOf(colors: PeerCursorColors) = RemotePeerLabel(
 
 /**
  * The label above the cursor of another user (or below it, on the first line): the name, with the profile picture in
- * front of it, while they move their cursor, and only the picture, the initials or the robot of an agent once they
- * rest for 3 seconds, like in the web client
+ * front of it, and only the picture, the initials or the robot of an agent 3 seconds after the name was last shown in
+ * full, also while they write on, like in the web client. A jump or a new view shows the name again.
  */
-internal val RemotePeerLabels = KodeEditorRemoteLabel(settleMs = KodeEditorLabels.SETTLE_MS) { state ->
+internal val RemotePeerLabels = KodeEditorRemoteLabel(KodeEditorSettleRule.afterShown(KodeEditorLabels.SETTLE_MS)) { state ->
     val label = state.payload as? RemotePeerLabel ?: return@KodeEditorRemoteLabel
     val colors = label.colors
     val style = MaterialTheme.typography.labelSmall
