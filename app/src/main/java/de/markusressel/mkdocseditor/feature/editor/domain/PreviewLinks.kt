@@ -36,6 +36,16 @@ internal object PreviewLinks {
             null -> PreviewLinkTarget.NotFound
         }
     }
+
+    /**
+     * An image tapped outside of a link opens the page of its file. Images from the internet, and those that are not
+     * a file of the wiki, do nothing.
+     *
+     * @param src the source of the image, as written in the markdown
+     * @return the id of the file, null when the image is none of the wiki or the tree is not loaded yet
+     */
+    fun resolveImage(tree: WikiTree?, documentId: String?, src: String): String? =
+        (resolve(tree, documentId, src) as? PreviewLinkTarget.Resource)?.resourceId
 }
 
 /**

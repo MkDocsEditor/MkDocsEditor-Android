@@ -200,6 +200,7 @@ private fun HomePageCard(
                     sectionPath = "",
                     resourceLoader = previewResourceLoader,
                     onLinkClicked = { onUiEvent(UiEvent.HomePageLinkClicked(it)) },
+                    onImageClicked = { onUiEvent(UiEvent.HomePageImageClicked(it)) },
                     onContentHeight = { contentHeight = it },
                 )
             }
