@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -13,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -23,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -34,6 +37,8 @@ import androidx.compose.ui.unit.dp
 import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.feature.common.data.TransferProgress
 import de.markusressel.mkdocseditor.feature.common.ui.compose.TransferProgressBar
+import de.markusressel.mkdocseditor.feature.editor.domain.ImageSizePreset
+import de.markusressel.mkdocseditor.feature.editor.domain.ImageWidthLoader
 import de.markusressel.mkdocseditor.feature.editor.domain.PickerMarkdown
 import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceKind
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
@@ -41,6 +46,7 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.filebrowser.data.resourceKind
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.tree.ThumbnailLoader
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.tree.WikiTreeBrowser
+import kotlinx.coroutines.launch
 
 /**
  * Creates the content URI a camera app writes a new photo to
@@ -61,6 +67,9 @@ fun interface PhotoUriFactory {
  * @param uploadProgress how far the upload of the current file is, null before it starts
  * @param onCancelUpload ends the upload, nothing is inserted then
  * @param onUpload uploads files into a section and inserts the Markdown for them
+ * @param imageMaxWidth the width limit of an inserted image at first, null for its original size
+ * @param onImageMaxWidthChange the user chose another size, which uploads use too
+ * @param imageWidthLoader reads the width of an image of the wiki, so a smaller one keeps its size
  */
 @Composable
 internal fun ResourcePickerDialog(
@@ -77,6 +86,9 @@ internal fun ResourcePickerDialog(
     startOnUpload: Boolean = false,
     uploadProgress: TransferProgress? = null,
     onCancelUpload: (() -> Unit)? = null,
+    imageMaxWidth: Int? = null,
+    onImageMaxWidthChange: (Int?) -> Unit = {},
+    imageWidthLoader: ImageWidthLoader? = null,
 ) {
     val document = tree.documentById(documentId) ?: return
     val fromPath = tree.pathOf(WikiItem.Document(document))
@@ -89,6 +101,20 @@ internal fun ResourcePickerDialog(
     var uploadSection by rememberSaveable { mutableStateOf(pageFolder) }
     var url by rememberSaveable { mutableStateOf("") }
     var pendingPhoto by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var maxWidth by rememberSaveable { mutableStateOf(imageMaxWidth) }
+    val scope = rememberCoroutineScope()
+
+    fun insertFromWiki(item: WikiItem) {
+        val image = item is WikiItem.Resource && item.resource.resourceKind() == ResourceKind.IMAGE
+        if (!image || maxWidth == null || imageWidthLoader == null) {
+            onInsert(PickerMarkdown.markdownLink(tree, fromPath, item, altText, maxWidth = maxWidth))
+            return
+        }
+        scope.launch {
+            val width = imageWidthLoader.load((item as WikiItem.Resource).resource)
+            onInsert(PickerMarkdown.markdownLink(tree, fromPath, item, altText, maxWidth = maxWidth, imageWidth = width))
+        }
+    }
 
     val chooseFiles = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isNotEmpty()) onUpload(uploadSection, uris, if (uris.size == 1) altText else "")
@@ -121,6 +147,13 @@ internal fun ResourcePickerDialog(
                 placeholder = { Text(stringResource(R.string.resource_picker_alt_hint)) },
                 singleLine = true,
             )
+            ImageSizeSelector(
+                maxWidth = maxWidth,
+                onChange = {
+                    maxWidth = it
+                    onImageMaxWidthChange(it)
+                },
+            )
             when (tab) {
                 TAB_WIKI -> {
                     Row(
@@ -140,7 +173,7 @@ internal fun ResourcePickerDialog(
                         tree = tree,
                         sectionId = browseSection,
                         onSectionChange = { browseSection = it },
-                        onPick = { item -> onInsert(PickerMarkdown.markdownLink(tree, fromPath, item, altText)) },
+                        onPick = ::insertFromWiki,
                         showDocuments = false,
                         filter = { item ->
                             !onlyImages || (item is WikiItem.Resource && item.resource.resourceKind() == ResourceKind.IMAGE)
@@ -230,7 +263,7 @@ internal fun ResourcePickerDialog(
                     )
                     Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
                         Button(
-                            onClick = { onInsert(PickerMarkdown.webImage(url, altText)) },
+                            onClick = { onInsert(PickerMarkdown.webImage(url, altText, maxWidth)) },
                             enabled = url.isNotBlank(),
                             modifier = Modifier.testTag("resource-insert-web"),
                         ) {
@@ -242,6 +275,68 @@ internal fun ResourcePickerDialog(
         }
     }
 }
+
+/**
+ * The width limit of inserted images: the presets of [ImageSizePreset], or a custom width in pixels
+ *
+ * @param maxWidth null for the original size
+ */
+@Composable
+private fun ImageSizeSelector(maxWidth: Int?, onChange: (Int?) -> Unit) {
+    var custom by rememberSaveable { mutableStateOf(ImageSizePreset.of(maxWidth) == null) }
+    var customText by rememberSaveable { mutableStateOf(maxWidth?.toString() ?: "") }
+    Text(
+        text = stringResource(R.string.image_size),
+        modifier = Modifier.padding(top = 8.dp),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ImageSizePreset.entries.forEach { preset ->
+            FilterChip(
+                selected = !custom && preset.maxWidth == maxWidth,
+                onClick = {
+                    custom = false
+                    onChange(preset.maxWidth)
+                },
+                label = { Text(stringResource(preset.label)) },
+                modifier = Modifier.testTag("image-size-${preset.name.lowercase()}"),
+            )
+        }
+        FilterChip(
+            selected = custom,
+            onClick = {
+                custom = true
+                customText.toIntOrNull()?.takeIf { it > 0 }?.let(onChange)
+            },
+            label = { Text(stringResource(R.string.image_size_custom)) },
+            modifier = Modifier.testTag("image-size-custom"),
+        )
+    }
+    if (custom) {
+        OutlinedTextField(
+            value = customText,
+            onValueChange = { text ->
+                customText = text.filter { it.isDigit() }.take(5)
+                customText.toIntOrNull()?.takeIf { it > 0 }?.let(onChange)
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("image-size-width"),
+            label = { Text(stringResource(R.string.image_size_custom_width)) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        )
+    }
+}
+
+private val ImageSizePreset.label: Int
+    get() = when (this) {
+        ImageSizePreset.Small -> R.string.image_size_small
+        ImageSizePreset.Medium -> R.string.image_size_medium
+        ImageSizePreset.Large -> R.string.image_size_large
+        ImageSizePreset.Original -> R.string.image_size_original
+    }
 
 private const val TAB_WIKI = "wiki"
 private const val TAB_UPLOAD = "upload"

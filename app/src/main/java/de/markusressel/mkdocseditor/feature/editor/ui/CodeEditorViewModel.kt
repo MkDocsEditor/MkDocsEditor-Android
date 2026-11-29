@@ -73,6 +73,7 @@ import de.markusressel.mkdocseditor.feature.editor.domain.PreviewLinkTarget
 import de.markusressel.mkdocseditor.feature.editor.domain.PreviewLinks
 import de.markusressel.mkdocseditor.feature.editor.domain.PageReferencesLoader
 import de.markusressel.mkdocseditor.feature.editor.domain.UploadFilesUseCase
+import de.markusressel.mkdocseditor.feature.editor.data.ImageSizeStore
 import de.markusressel.mkdocseditor.feature.editor.domain.withFixedReference
 import de.markusressel.mkdocseditor.feature.editor.domain.CreateJoinLinkUseCase
 import de.markusressel.mkdocseditor.feature.editor.domain.OpenDocumentInBrowserUseCase
@@ -138,6 +139,7 @@ internal class CodeEditorViewModel @Inject constructor(
     private val externalLinkOpener: ExternalLinkOpener,
     private val wikiTreeHolder: WikiTreeHolder,
     private val editorResources: EditorResources,
+    private val imageSizeStore: ImageSizeStore,
     private val eventBusManager: EventBusManager,
     private val context: Context,
     private val getAuthorshipUseCase: GetAuthorshipUseCase,
@@ -228,6 +230,14 @@ internal class CodeEditorViewModel @Inject constructor(
 
     /** small images of resources for the pickers */
     internal val thumbnailLoader = editorResources.thumbnailLoader
+
+    /** the width of an image of the wiki, for its width limit */
+    internal val imageWidthLoader = editorResources.imageWidthLoader
+
+    private val _imageMaxWidth = MutableStateFlow(imageSizeStore.load())
+
+    /** the width limit of inserted images, null for their original size; the picker starts with the last one */
+    internal val imageMaxWidth = _imageMaxWidth.asStateFlow()
 
     /** content URIs for photos taken from the image picker */
     internal val photoUriFactory = editorFiles.photoUriFactory
@@ -608,6 +618,10 @@ internal class CodeEditorViewModel @Inject constructor(
                 }
 
                 is UiEvent.UploadFiles -> uploadFiles(event.sectionId, event.uris, event.altText)
+                is UiEvent.ImageSizeChanged -> {
+                    _imageMaxWidth.value = event.maxWidth
+                    imageSizeStore.save(event.maxWidth)
+                }
                 is UiEvent.CancelUploadClicked -> uploadJob?.cancel()
                 is UiEvent.CancelDownloadClicked -> download.cancel()
 
@@ -674,7 +688,7 @@ internal class CodeEditorViewModel @Inject constructor(
         _uiState.update { old -> old.copy(uploading = true) }
         // lazy: the job is known before it reports progress
         val job = viewModelScope.async(start = CoroutineStart.LAZY) {
-            uploadFilesUseCase(tree, document, section, uris, altText) { progress ->
+            uploadFilesUseCase(tree, document, section, uris, altText, imageMaxWidth.value) { progress ->
                 _uiState.update { old -> old.copy(uploadProgress = progress) }
             }
         }
@@ -1505,6 +1519,9 @@ internal class CodeEditorViewModel @Inject constructor(
         data class InsertMarkdown(val markdown: String) : UiEvent()
 
         data class UploadFiles(val sectionId: String, val uris: List<Uri>, val altText: String) : UiEvent()
+
+        /** @param maxWidth the width limit of inserted images, null for their original size */
+        data class ImageSizeChanged(val maxWidth: Int?) : UiEvent()
         data object CancelUploadClicked : UiEvent()
 
         /** stops the download that shows below the page */

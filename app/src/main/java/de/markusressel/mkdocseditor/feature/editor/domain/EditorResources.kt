@@ -46,6 +46,11 @@ internal class EditorResources @Inject constructor(
         }?.also { thumbnails.put(key, it) }
     }
 
+    /** the width of an image of the wiki, from the file the preview uses too; null if it can not be read */
+    val imageWidthLoader = ImageWidthLoader { resource ->
+        withContext(Dispatchers.IO) { previewFileCache.get(resource)?.let { readImageWidth(it) } }
+    }
+
     /**
      * Loads the images of the preview: wiki paths are resolved in the tree, the files come
      * from the server with the session, or from the offline cache. They show no progress: the page renders around
