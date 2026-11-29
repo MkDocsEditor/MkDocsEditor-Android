@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.picker.LinkPickerDialog
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.picker.ResourcePickerDialog
@@ -65,7 +66,14 @@ class PickerDialogsTest {
         }
     }
 
-    private fun resourcePicker(imagesOnly: Boolean = true, selection: String = "") = composeRule.setContent {
+    private var chosenWidth: Int? = -1
+
+    private fun resourcePicker(
+        imagesOnly: Boolean = true,
+        selection: String = "",
+        maxWidth: Int? = null,
+        imageWidths: Map<String, Int> = emptyMap(),
+    ) = composeRule.setContent {
         MkDocsEditorTheme {
             ResourcePickerDialog(
                 tree = tree,
@@ -78,6 +86,9 @@ class PickerDialogsTest {
                 onInsert = { inserted += it },
                 onUpload = { section, uris, alt -> uploads += Triple(section, uris, alt) },
                 onDismiss = {},
+                imageMaxWidth = maxWidth,
+                onImageMaxWidthChange = { chosenWidth = it },
+                imageWidthLoader = { imageWidths[it.name] },
             )
         }
     }
@@ -199,5 +210,39 @@ class PickerDialogsTest {
         composeRule.onNodeWithTag("resource-url").performTextInput("https://example.com/cat.png")
         composeRule.onNodeWithTag("resource-insert-web").performClick()
         assertEquals(listOf("![cat.png](https://example.com/cat.png)"), inserted)
+    }
+
+    @Test
+    fun `a wide image of the wiki gets the chosen width, which the device remembers`() {
+        resourcePicker(maxWidth = 640, imageWidths = mapOf("Strand.png" to 4000))
+        composeRule.onNodeWithTag("image-size-small").performClick()
+        assertEquals(320, chosenWidth)
+        composeRule.onNodeWithTag("browser-up").performClick()
+        composeRule.onNodeWithText("Urlaub").performClick()
+        composeRule.onNodeWithText("Strand.png").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("![Strand](../Urlaub/Strand.png){ width=\"320\" }"), inserted)
+    }
+
+    @Test
+    fun `a small image of the wiki keeps its size`() {
+        resourcePicker(maxWidth = 640, imageWidths = mapOf("Strand.png" to 300))
+        composeRule.onNodeWithTag("browser-up").performClick()
+        composeRule.onNodeWithText("Urlaub").performClick()
+        composeRule.onNodeWithText("Strand.png").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("![Strand](../Urlaub/Strand.png)"), inserted)
+    }
+
+    @Test
+    fun `a custom width for an image from the web`() {
+        resourcePicker(maxWidth = 640)
+        composeRule.onNodeWithTag("image-size-custom").performClick()
+        composeRule.onNodeWithTag("image-size-width").performTextReplacement("500")
+        assertEquals(500, chosenWidth)
+        composeRule.onNodeWithTag("tab-web").performClick()
+        composeRule.onNodeWithTag("resource-url").performTextInput("https://example.com/cat.png")
+        composeRule.onNodeWithTag("resource-insert-web").performClick()
+        assertEquals(listOf("![cat.png](https://example.com/cat.png){ width=\"500\" }"), inserted)
     }
 }

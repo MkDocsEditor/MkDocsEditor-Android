@@ -39,6 +39,8 @@ internal class UploadFilesUseCase(
         onProgress: (doneBytes: Long, totalBytes: Long) -> Unit,
     ) -> Unit,
     private val source: UploadSource,
+    /** the width of an image, null if it can not be read */
+    private val imageWidth: (ByteArray) -> Int? = ::readImageWidth,
 ) {
     @Inject
     constructor(restClient: IMkDocsRestClient, files: EditorFiles) : this(
@@ -49,6 +51,7 @@ internal class UploadFilesUseCase(
     /**
      * Cancelling the coroutine ends the upload, and nothing is inserted
      *
+     * @param maxWidth the width limit of the images, null for their original size, see [imageWidthAttribute]
      * @param onProgress how far the upload of the current file is, on a network thread
      */
     suspend operator fun invoke(
@@ -57,9 +60,11 @@ internal class UploadFilesUseCase(
         section: SectionData,
         uris: List<Uri>,
         altText: String,
+        maxWidth: Int? = null,
         onProgress: (TransferProgress) -> Unit = {},
     ): UploadResult {
         val created = mutableListOf<String>()
+        val widths = mutableMapOf<String, Int?>()
         var failure: Int? = null
         try {
             uris.forEach { uri ->
@@ -69,6 +74,8 @@ internal class UploadFilesUseCase(
                     PickerMarkdown.sanitizeFileName(displayName),
                 )
                 val content = withContext(Dispatchers.Default) { shrinkImage(name, bytes) }
+                // of what is uploaded, a large photo is smaller now
+                if (ResourceKind.ofName(name) == ResourceKind.IMAGE) widths[name] = withContext(Dispatchers.Default) { imageWidth(content) }
                 val progress = TransferProgress.start(name, upload = true)
                 onProgress(progress)
                 upload(section.id, name, content, percentSteps { done, total ->
@@ -94,7 +101,7 @@ internal class UploadFilesUseCase(
                     ?: if (image) name.replace(Regex("\\.[^.]+$"), "") else name
             )
             val destination = LinkPaths.linkPath(fromPath, LinkPaths.Target(LinkPaths.TargetType.RESOURCE, path))
-            (if (image) "!" else "") + "[$label]($destination)"
+            if (image) "![$label]($destination)" + imageWidthAttribute(maxWidth, widths[name]) else "[$label]($destination)"
         }
         return UploadResult(snippets, failure)
     }

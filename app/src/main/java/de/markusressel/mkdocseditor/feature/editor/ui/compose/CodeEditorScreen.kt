@@ -203,6 +203,9 @@ internal data class CodeEditorScreen(
                     onCancelUpload = { viewModel.onUiEvent(CodeEditorViewModel.UiEvent.CancelUploadClicked) },
                     thumbnailLoader = viewModel.thumbnailLoader,
                     photoUriFactory = viewModel.photoUriFactory,
+                    imageMaxWidth = viewModel.imageMaxWidth.collectAsState().value,
+                    onImageMaxWidthChange = { viewModel.onUiEvent(CodeEditorViewModel.UiEvent.ImageSizeChanged(it)) },
+                    imageWidthLoader = viewModel.imageWidthLoader,
                     onInsert = { viewModel.onUiEvent(CodeEditorViewModel.UiEvent.InsertMarkdown(it)) },
                     onUpload = { sectionId, uris, altText ->
                         viewModel.onUiEvent(CodeEditorViewModel.UiEvent.UploadFiles(sectionId, uris, altText))

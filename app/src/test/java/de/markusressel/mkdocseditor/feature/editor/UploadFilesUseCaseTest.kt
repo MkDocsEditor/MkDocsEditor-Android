@@ -108,4 +108,26 @@ class UploadFilesUseCaseTest {
         }
         assertEquals(listOf("images/b.png"), uploaded)
     }
+
+    @Test
+    fun `an image wider than the limit gets the width, a smaller one or another file not`() = runTest {
+        // the content is the file name, and the widths of these images are known
+        val widths = mapOf("wide.png" to 3000, "small.png" to 200)
+        val sized = UploadFilesUseCase(
+            upload = { _, _, _, _ -> },
+            source = object : UploadSource {
+                override fun read(uri: Uri) = uri.lastPathSegment!!.let { it to it.toByteArray() }
+                override fun onUploaded(uri: Uri) = Unit
+            },
+            imageWidth = { widths[String(it)] },
+        )
+
+        val result = sized(tree, page, images, uris("wide.png", "small.png", "unknown.svg", "c.pdf"), "", maxWidth = 640)
+
+        assertEquals(
+            listOf("![wide](images/wide.png){ width=\"640\" }", "![small](images/small.png)", "![unknown](images/unknown.svg){ width=\"640\" }", "[c.pdf](images/c.pdf)"),
+            result.snippets,
+        )
+        assertEquals(listOf("![wide](images/wide.png)"), sized(tree, page, images, uris("wide.png"), "", maxWidth = null).snippets)
+    }
 }

@@ -96,6 +96,13 @@
     <string name="resource_picker_title">Insert image or file</string>
     <string name="resource_picker_alt">Description (alt text)</string>
     <string name="resource_picker_alt_hint">From the file name</string>
+    <string name="image_size">Image size</string>
+    <string name="image_size_small">Small</string>
+    <string name="image_size_medium">Medium</string>
+    <string name="image_size_large">Large</string>
+    <string name="image_size_original">Original</string>
+    <string name="image_size_custom">Custom</string>
+    <string name="image_size_custom_width">Width in px</string>
     <string name="resource_picker_images_only">Images only</string>
     <string name="resource_picker_search">Search images and files…</string>
     <string name="resource_picker_search_folders">Search folders…</string>
