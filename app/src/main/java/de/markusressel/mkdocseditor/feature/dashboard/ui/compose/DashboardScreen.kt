@@ -15,6 +15,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import cafe.adriel.voyager.core.screen.Screen
+import de.markusressel.mkdocseditor.feature.activity.ui.compose.ActivityScreen
 import cafe.adriel.voyager.hilt.getViewModel
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
@@ -55,6 +56,7 @@ internal object DashboardScreen : Screen {
                     is DashboardEvent.OpenAccount -> navigator.push(AccountScreen(backendId = event.backendId))
                     is DashboardEvent.OpenResource -> navigator.push(ResourceScreen(event.resourceId))
                     DashboardEvent.OpenSearch -> navigator.push(SearchScreen)
+                    DashboardEvent.OpenActivity -> navigator.push(ActivityScreen)
                     is DashboardEvent.Toast -> Toast.makeText(context, event.text, Toast.LENGTH_SHORT).show()
                     DashboardEvent.AskForNotifications -> askForNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
