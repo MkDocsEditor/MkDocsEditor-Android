@@ -3,7 +3,9 @@ package de.markusressel.mkdocseditor.feature.editor
 import android.app.Application
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextRange
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -63,5 +65,21 @@ class TitleScrollsToTopTest {
             assertEquals(cursor, editorState.selection)
             assertEquals(text, editorState.text)
         }
+    }
+
+    @Test
+    fun `a tap on the title while following pauses following, like a move by hand`() {
+        val uiState = CodeEditorViewModel.UiState(
+            title = "Garten",
+            readOnlyEditorShown = true,
+            following = CodeEditorViewModel.Following("instance", "Anna"),
+            splitMode = SplitMode.Off,
+        )
+        composeRule.setContent { MkDocsEditorTheme { Navigator(EditorScreen(uiState)) } }
+        composeRule.onNodeWithText("Following Anna").assertIsDisplayed()
+
+        composeRule.onNodeWithTag(TOP_APP_BAR_TITLE_TAG).performClick()
+
+        composeRule.onNodeWithText("Following Anna (paused)").assertIsDisplayed()
     }
 }

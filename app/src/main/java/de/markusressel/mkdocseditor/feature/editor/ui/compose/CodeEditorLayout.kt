@@ -33,7 +33,6 @@ import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -43,15 +42,12 @@ import androidx.compose.ui.text.TextRange
 import de.markusressel.kodeeditor.library.compose.view.KodeEditorViewState
 import de.markusressel.kodeeditor.library.compose.view.rememberKodeEditorViewState
 import de.markusressel.mkdocseditor.R
-import android.os.SystemClock
-import de.markusressel.mkdocseditor.feature.editor.domain.FOLLOW_PAUSE_MIN_MS
 import de.markusressel.mkdocseditor.feature.editor.domain.EditorScrollView
 import de.markusressel.mkdocseditor.feature.editor.domain.FollowTarget
 import de.markusressel.mkdocseditor.feature.editor.domain.lineOfPosition
 import de.markusressel.mkdocseditor.feature.editor.domain.editorTargetOf
 import de.markusressel.mkdocseditor.feature.editor.domain.lineCountOf
 import kotlinx.coroutines.flow.first
-import de.markusressel.mkdocseditor.feature.editor.domain.nextFollowPauseMs
 import de.markusressel.mkdocseditor.feature.editor.domain.followTarget
 import de.markusressel.mkdocseditor.feature.editor.ui.CodeEditorViewModel
 import de.markusressel.mkdocsrestclient.sync.automerge.RemoteGhost
@@ -159,9 +155,12 @@ internal fun CodeEditorLayout(
             scrollSync.onEditorRestored()
         }
     }
+    val followPause = remember(following?.instanceId) { FollowPause() }
     val currentOnScrollToTopShown by rememberUpdatedState(onScrollToTopShown)
     LaunchedEffect(scrollToTop) {
         val request = scrollToTop ?: return@LaunchedEffect
+        // the user asked for it, so following must not take the view back at once
+        if (following != null) followPause.onManualMove()
         // only the view moves: the cursor, the selection and the keyboard stay as they are
         scrollSync?.onEditorDriving()
         viewState.scrollToLine(0, animate = request.animate)
@@ -177,6 +176,8 @@ internal fun CodeEditorLayout(
         val line = jump.target.line
         withTimeoutOrNull(RESTORE_WAIT_MS) {
             snapshotFlow { viewState.visibleRange != null && lineCountOf(state.text) > line }.first { it }
+            // a change the user opened, like the top above
+            if (following != null) followPause.onManualMove()
             // the page of a split follows the editor there
             scrollSync?.onEditorDriving()
             viewState.scrollToLine(line, animate = false)
@@ -204,23 +205,16 @@ internal fun CodeEditorLayout(
         changeHighlight = null
     }
 
-    // moving the view by hand only pauses following, like in the navigation of a map
-    var followPaused by remember(following?.instanceId) { mutableStateOf(false) }
-    var followPauseMs by remember(following?.instanceId) { mutableLongStateOf(FOLLOW_PAUSE_MIN_MS) }
-    var followResumedAt by remember(following?.instanceId) { mutableStateOf<Long?>(null) }
     // moving the page of a split moves the editor, so it pauses following as well
     val previewMoves = scrollSync?.previewMovedByUser ?: 0
     LaunchedEffect(previewMoves) {
-        if (previewMoves > 0 && following != null && !followPaused) {
-            followPauseMs = nextFollowPauseMs(followPauseMs, followResumedAt?.let { SystemClock.uptimeMillis() - it })
-            followPaused = true
-        }
+        if (previewMoves > 0 && following != null) followPause.onManualMove()
     }
-    LaunchedEffect(followPaused, viewState.isUserMovingView, previewMoves) {
+    val followPaused = followPause.paused
+    LaunchedEffect(followPaused, viewState.isUserMovingView, followPause.moves) {
         if (followPaused && !viewState.isUserMovingView) {
-            delay(followPauseMs)
-            followPaused = false
-            followResumedAt = SystemClock.uptimeMillis()
+            delay(followPause.pauseMs)
+            followPause.resume()
         }
     }
     val followTarget = following?.let { followTarget(remotePeers.value, ghosts, it.instanceId) }
@@ -295,10 +289,7 @@ internal fun CodeEditorLayout(
             viewState = viewState,
             onUserMovedView = {
                 scrollSync?.onEditorDriving()
-                if (following != null && !followPaused) {
-                    followPauseMs = nextFollowPauseMs(followPauseMs, followResumedAt?.let { SystemClock.uptimeMillis() - it })
-                    followPaused = true
-                }
+                if (following != null) followPause.onManualMove()
             },
             // following must not fight the local cursor when an edit of someone else moves it
             keepCursorVisible = following == null,

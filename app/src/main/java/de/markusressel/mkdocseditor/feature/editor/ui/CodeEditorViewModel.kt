@@ -585,7 +585,11 @@ internal class CodeEditorViewModel @Inject constructor(
                 }
 
                 is UiEvent.TopAppBarActionClicked -> onTopAppBarActionClicked(event.action)
-                UiEvent.EditClicked -> enableEditMode()
+                UiEvent.EditClicked -> {
+                    // the user works on their own now, like with a cursor of their own, see ownCursorPlaced
+                    if (uiState.value.following != null) stopFollowing()
+                    enableEditMode()
+                }
                 is UiEvent.ExpandableFabItemSelected -> when (event.item.id) {
                     CodeEditorFabId.DisableEditMode -> {
                         // the other cursor only shows in the editor
@@ -1481,10 +1485,10 @@ internal class CodeEditorViewModel @Inject constructor(
 
         /**
          * while reading a page the user may edit, where the edit action was in the bar before; editing ends with the
-         * button of the bottom bar
+         * button of the bottom bar. Also in the editor that following opened: someone who watches may want to join in.
          */
         val editFabVisible: Boolean
-            get() = canEdit && !editorShown
+            get() = canEdit && !editModeActive && !editModeOpening && (!readOnlyEditorShown || following != null)
 
         /** the title of the page, as the lists show it, but following the front matter while it is edited */
         val shownTitle: String
