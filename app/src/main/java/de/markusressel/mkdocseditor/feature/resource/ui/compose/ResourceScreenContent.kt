@@ -1,0 +1,330 @@
+package de.markusressel.mkdocseditor.feature.resource.ui.compose
+
+import android.text.format.DateFormat
+import android.text.format.Formatter
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.CenterFocusStrong
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import de.markusressel.mkdocseditor.R
+import de.markusressel.mkdocseditor.feature.common.ui.compose.TabContentScaffold
+import de.markusressel.mkdocseditor.feature.common.ui.compose.TransferProgressBar
+import de.markusressel.mkdocseditor.feature.common.ui.compose.topbar.MkDocsEditorTopAppBar
+import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceData
+import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceKind
+import de.markusressel.mkdocseditor.feature.filebrowser.data.resourceKind
+import de.markusressel.mkdocseditor.feature.filebrowser.ui.ItemAction
+import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.BacklinkRow
+import de.markusressel.mkdocseditor.feature.model.domain.dimensionsOf
+import de.markusressel.mkdocseditor.feature.model.domain.formatCount
+import de.markusressel.mkdocseditor.feature.model.domain.isModel
+import de.markusressel.mkdocseditor.feature.model.ui.compose.ModelViewer
+import de.markusressel.mkdocseditor.feature.resource.domain.ResourceLookup
+import de.markusressel.mkdocseditor.feature.resource.domain.TextPreview
+import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.Preview
+import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.UiEvent
+import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.UiState
+import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.UsedBy
+import de.markusressel.mkdocseditor.feature.theme.MkDocsEditorTheme
+import de.markusressel.mkdocseditor.util.compose.CombinedPreview
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import timber.log.Timber
+import java.nio.file.Path
+import java.util.Date
+
+@Composable
+internal fun ResourceScreenContent(uiState: UiState, onUiEvent: (UiEvent) -> Unit, onBack: () -> Unit) {
+    val found = uiState.lookup as? ResourceLookup.Found
+    TabContentScaffold(
+        topBar = { MkDocsEditorTopAppBar(title = found?.resource?.name.orEmpty(), canGoBack = true, onBackClicked = onBack) },
+    ) { paddingValues ->
+        Column(modifier = Modifier.fillMaxSize().padding(paddingValues)) {
+            uiState.transfer?.let { TransferProgressBar(progress = it, onCancel = { onUiEvent(UiEvent.CancelTransfer) }) }
+            when (val lookup = uiState.lookup) {
+                ResourceLookup.Pending -> LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                ResourceLookup.Missing -> Text(
+                    text = stringResource(R.string.resource_not_found),
+                    modifier = Modifier.fillMaxWidth().padding(32.dp).testTag("resource-not-found"),
+                    textAlign = TextAlign.Center,
+                )
+
+                is ResourceLookup.Found -> FoundResource(lookup, uiState, onUiEvent)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FoundResource(found: ResourceLookup.Found, uiState: UiState, onUiEvent: (UiEvent) -> Unit) {
+    val resource = found.resource
+    val pdf = (uiState.preview as? Preview.Pdf)?.let { rememberPdfDocument(it.file) }
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
+        item(key = "header") { Header(found) }
+        item(key = "actions") { Actions(onUiEvent) }
+        preview(resource, uiState, pdf, onUiEvent)
+        item(key = "facts") { Facts(found) }
+        usedBy(uiState.usedBy, onUiEvent)
+    }
+}
+
+@Composable
+private fun Header(found: ResourceLookup.Found) {
+    Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Outlined.InsertDriveFile, contentDescription = null, modifier = Modifier.size(32.dp))
+        Column(modifier = Modifier.padding(start = 16.dp)) {
+            Text(found.resource.name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.testTag("resource-title"))
+            Text(
+                text = found.folder.ifEmpty { stringResource(R.string.resource_picker_top_folder) },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Actions(onUiEvent: (UiEvent) -> Unit) {
+    FlowRow(
+        modifier = Modifier.padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Action(Icons.Outlined.OpenInNew, R.string.model_open_with, "resource-open") { onUiEvent(UiEvent.OpenWithClicked) }
+        Action(Icons.Outlined.Share, R.string.resource_share, "resource-share") { onUiEvent(UiEvent.ShareClicked) }
+        Action(Icons.Outlined.ContentCopy, R.string.resource_copy_path, "resource-copy-path") { onUiEvent(UiEvent.CopyPathClicked) }
+        Action(Icons.Outlined.DriveFileRenameOutline, R.string.item_action_rename, "resource-rename") {
+            onUiEvent(UiEvent.ActionClicked(ItemAction.Rename))
+        }
+        Action(Icons.AutoMirrored.Outlined.DriveFileMove, R.string.item_action_move, "resource-move") {
+            onUiEvent(UiEvent.ActionClicked(ItemAction.Move))
+        }
+        Action(Icons.Outlined.Delete, R.string.item_action_delete, "resource-delete", destructive = true) {
+            onUiEvent(UiEvent.ActionClicked(ItemAction.Delete))
+        }
+    }
+}
+
+@Composable
+private fun Action(icon: ImageVector, text: Int, tag: String, destructive: Boolean = false, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        modifier = Modifier.testTag(tag),
+        colors = if (destructive) {
+            ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+        } else {
+            ButtonDefaults.outlinedButtonColors()
+        },
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+        Text(stringResource(text), modifier = Modifier.padding(start = 8.dp))
+    }
+}
+
+private fun LazyListScope.preview(resource: ResourceData, uiState: UiState, pdf: Result<PdfDocument>?, onUiEvent: (UiEvent) -> Unit) {
+    uiState.previewProgress?.let { progress ->
+        item(key = "preview-progress") { TransferProgressBar(progress = progress, onCancel = null) }
+    }
+    when (val preview = uiState.preview) {
+        Preview.None -> Unit
+        Preview.Loading -> if (uiState.previewProgress == null) item(key = "preview-loading") { Loading() }
+        Preview.Failed -> item(key = "preview-failed") { Note(R.string.resource_preview_failed) }
+        Preview.TooLarge -> item(key = "preview-too-large") { Note(R.string.resource_preview_too_large) }
+        is Preview.Image -> item(key = "preview-image") {
+            Box(modifier = Modifier.padding(16.dp)) {
+                ImagePreview(preview.file, resource.name) { Note(R.string.resource_preview_failed) }
+            }
+        }
+
+        is Preview.Svg -> item(key = "preview-svg") { Box(modifier = Modifier.padding(16.dp)) { SvgPreview(preview.markup) } }
+        is Preview.Text -> {
+            item(key = "text-top") { Box(modifier = Modifier.height(16.dp)) }
+            textFilePreview(preview.text)
+        }
+        is Preview.Pdf -> when {
+            pdf == null -> item(key = "preview-loading") { Loading() }
+            pdf.isFailure -> item(key = "preview-failed") { Note(R.string.resource_preview_failed) }
+            else -> {
+                item(key = "pdf-top") { Box(modifier = Modifier.height(12.dp)) }
+                pdfPages(pdf.getOrThrow(), resource.name)
+            }
+        }
+
+        is Preview.Model -> item(key = "preview-model") { ModelPreview(preview, uiState.resetKey, onUiEvent) }
+    }
+}
+
+@Composable
+private fun ModelPreview(preview: Preview.Model, resetKey: Int, onUiEvent: (UiEvent) -> Unit) {
+    val mesh = preview.mesh
+    Column(modifier = Modifier.padding(vertical = 16.dp)) {
+        Text(
+            text = stringResource(R.string.model_dimensions, dimensionsOf(mesh.bounds), formatCount(mesh.triangleCount)),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        ModelViewer(mesh = mesh, resetKey = resetKey, modifier = Modifier.fillMaxWidth().height(420.dp).testTag("resource-model"))
+        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.model_gestures),
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(onClick = { onUiEvent(UiEvent.ResetViewClicked) }, modifier = Modifier.padding(start = 8.dp)) {
+                Icon(Icons.Outlined.CenterFocusStrong, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text(stringResource(R.string.model_reset_view), modifier = Modifier.padding(start = 8.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun Facts(found: ResourceLookup.Found) {
+    val context = LocalContext.current
+    val resource = found.resource
+    Column(modifier = Modifier.padding(top = 8.dp)) {
+        Fact(R.string.resource_kind, stringResource(kindLabel(resource)))
+        Fact(R.string.resource_size, Formatter.formatFileSize(context, resource.filesize))
+        if (resource.modtime.time > 0) {
+            val date = DateFormat.getMediumDateFormat(context).format(resource.modtime) + " " +
+                DateFormat.getTimeFormat(context).format(resource.modtime)
+            Fact(R.string.resource_modified, date)
+        }
+        Fact(R.string.resource_path, found.path, tag = "resource-path")
+    }
+}
+
+@Composable
+private fun Fact(label: Int, value: String, tag: String? = null) {
+    ListItem(
+        modifier = if (tag != null) Modifier.testTag(tag) else Modifier,
+        headlineContent = { Text(stringResource(label)) },
+        supportingContent = { Text(value) },
+    )
+}
+
+private fun kindLabel(resource: ResourceData): Int = if (isModel(resource.name)) R.string.resource_kind_model else when (resource.resourceKind()) {
+    ResourceKind.IMAGE -> R.string.resource_kind_image
+    ResourceKind.VIDEO -> R.string.resource_kind_video
+    ResourceKind.AUDIO -> R.string.resource_kind_audio
+    ResourceKind.PDF -> R.string.resource_kind_pdf
+    ResourceKind.TEXT -> R.string.resource_kind_text
+    ResourceKind.ARCHIVE -> R.string.resource_kind_archive
+    ResourceKind.OTHER -> R.string.resource_kind_other
+}
+
+private fun LazyListScope.usedBy(usedBy: UsedBy, onUiEvent: (UiEvent) -> Unit) {
+    item(key = "used-by-title") {
+        Text(
+            text = stringResource(R.string.item_action_used_by),
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+    when (usedBy) {
+        UsedBy.Loading -> item(key = "used-by-loading") { Loading() }
+        UsedBy.Unsupported -> item(key = "used-by-unsupported") { Note(R.string.backlinks_unsupported) }
+        is UsedBy.Failed -> item(key = "used-by-failed") { Note(usedBy.message) }
+        is UsedBy.Loaded -> if (usedBy.backlinks.isEmpty()) {
+            item(key = "used-by-none") { Note(R.string.backlinks_none, tag = "backlinks-none") }
+        } else {
+            items(usedBy.backlinks) { backlink -> BacklinkRow(backlink) { onUiEvent(UiEvent.DocumentClicked(it)) } }
+        }
+    }
+    item(key = "bottom") { Box(modifier = Modifier.height(32.dp)) }
+}
+
+@Composable
+private fun Note(text: Int, tag: String? = null) {
+    Text(
+        text = stringResource(text),
+        modifier = Modifier.padding(16.dp).then(if (tag != null) Modifier.testTag(tag) else Modifier),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun Loading() {
+    Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator()
+    }
+}
+
+/** opens the PDF off the main thread, and closes it when the page leaves */
+@Composable
+private fun rememberPdfDocument(file: Path): Result<PdfDocument>? {
+    val document by produceState<Result<PdfDocument>?>(null, file) {
+        val opened = withContext(Dispatchers.IO) {
+            try {
+                Result.success(PdfDocument(file))
+            } catch (e: Exception) {
+                Timber.w(e, "Could not open the PDF")
+                Result.failure(e)
+            }
+        }
+        value = opened
+        awaitDispose { opened.getOrNull()?.close() }
+    }
+    return document
+}
+
+@CombinedPreview
+@Composable
+private fun ResourceScreenContentPreview() {
+    MkDocsEditorTheme {
+        ResourceScreenContent(
+            uiState = UiState(
+                lookup = ResourceLookup.Found(
+                    ResourceData(0, "id", "notes.txt", 1234, Date(), false),
+                    path = "garden/notes.txt",
+                    folder = "garden",
+                ),
+                preview = Preview.Text(TextPreview("Tomatoes: water every day\nBeans: every other day", truncated = false)),
+                usedBy = UsedBy.Loaded(emptyList()),
+            ),
+            onUiEvent = {},
+            onBack = {},
+        )
+    }
+}

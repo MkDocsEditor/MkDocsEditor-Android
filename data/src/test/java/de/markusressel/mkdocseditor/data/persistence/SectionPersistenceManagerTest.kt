@@ -206,4 +206,25 @@ class SectionPersistenceManagerTest : PersistenceTestBase() {
         assertNull(sections.findById("s2"))
         assertNotNull(sections.findById("s1"))
     }
+
+    /** the folders, pages and files below [section], with itself */
+    private fun count(section: de.markusressel.mkdocseditor.data.persistence.entity.SectionEntity): Int =
+        1 + section.documents.size + section.resources.size + section.subsections.sumOf { count(it) }
+
+    @Test
+    fun `a tree read while a new one is written is whole`() {
+        sections.insertOrUpdateRoot(tree())
+        val whole = sections.readTree("root", ::count)
+        assertEquals(7, whole)
+
+        val writer = Thread {
+            repeat(300) { sections.insertOrUpdateRoot(tree()) }
+        }
+        writer.start()
+        val counts = mutableListOf<Int?>()
+        while (writer.isAlive) counts += sections.readTree("root", ::count)
+        writer.join()
+
+        assertEquals(emptyList<Int?>(), counts.filter { it != whole })
+    }
 }

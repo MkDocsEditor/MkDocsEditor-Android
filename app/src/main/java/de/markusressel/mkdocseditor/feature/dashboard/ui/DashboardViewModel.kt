@@ -4,7 +4,6 @@ import de.markusressel.mkdocseditor.feature.editor.domain.changeLocation
 import de.markusressel.mkdocseditor.feature.editor.domain.ChangeLocation
 import android.content.Context
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import de.markusressel.mkdocseditor.R
@@ -14,8 +13,6 @@ import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendCon
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.SyncStatusStore
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigFlowUseCase
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ObserveServerEventsUseCase
-import de.markusressel.mkdocseditor.feature.common.data.TransferProgress
-import de.markusressel.mkdocseditor.feature.common.ui.ShownTransfer
 import de.markusressel.mkdocseditor.feature.common.ui.compose.topbar.TopAppBarAction
 import de.markusressel.mkdocseditor.feature.dashboard.data.DashboardStore
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FamilyPinPermission
@@ -32,8 +29,6 @@ import de.markusressel.mkdocseditor.feature.editor.domain.PreviewLinkTarget
 import de.markusressel.mkdocseditor.feature.editor.domain.PreviewLinks
 import de.markusressel.mkdocseditor.feature.editor.domain.WikiTreeHolder
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
-import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DownloadResourceUseCase
-import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.ShareFileUseCase
 import de.markusressel.mkdocseditor.feature.main.data.MainNavigationRequests
 import de.markusressel.mkdocseditor.feature.notifications.data.NotificationPermission
 import de.markusressel.mkdocseditor.feature.preferences.data.KutePreferencesHolder
@@ -83,8 +78,6 @@ internal class DashboardViewModel @Inject constructor(
     private val wikiTreeHolder: WikiTreeHolder,
     private val localDocumentStore: LocalDocumentStore,
     private val externalLinkOpener: ExternalLinkOpener,
-    private val downloadResourceUseCase: DownloadResourceUseCase,
-    private val shareFileUseCase: ShareFileUseCase,
     private val mainNavigationRequests: MainNavigationRequests,
     private val notificationPermission: NotificationPermission,
     private val preferencesHolder: KutePreferencesHolder,
@@ -96,11 +89,6 @@ internal class DashboardViewModel @Inject constructor(
 
     private val _events = Channel<DashboardEvent>(Channel.BUFFERED)
     val events = _events.receiveAsFlow()
-
-    /** a file opened from a link of the home page, while it downloads */
-    private val download = ShownTransfer(viewModelScope) { change ->
-        _uiState.update { old -> old.copy(download = change(old.download)) }
-    }
 
     val previewResourceLoader = editorResources.previewResourceLoader { wikiTreeHolder.tree.value }
 
@@ -143,7 +131,6 @@ internal class DashboardViewModel @Inject constructor(
                 is UiEvent.FeedGroupToggled -> toggle(event.row)
                 is UiEvent.UnpinClicked -> unpin(event.scope, event.pin)
                 is UiEvent.HomePageLinkClicked -> onLinkClicked(event.href)
-                UiEvent.CancelDownload -> download.cancel()
                 is UiEvent.TopAppBarActionClicked -> when (event.action) {
                     TopAppBarAction.FileBrowser.Search -> _events.send(DashboardEvent.OpenSearch)
                     // the account screen sends the user to the login when there is no session
@@ -323,16 +310,7 @@ internal class DashboardViewModel @Inject constructor(
 
             is PreviewLinkTarget.Document -> _events.send(DashboardEvent.OpenDocument(target.documentId))
             is PreviewLinkTarget.Section -> mainNavigationRequests.showSection(target.sectionId)
-            is PreviewLinkTarget.Resource -> try {
-                download.track { onProgress -> downloadResourceUseCase(target.resourceId, target.name, onProgress) }
-                    ?.let { shareFileUseCase(it) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Timber.e(e)
-                _events.send(DashboardEvent.Toast(context.getString(R.string.preview_resource_failed, target.name)))
-            }
-
+            is PreviewLinkTarget.Resource -> _events.send(DashboardEvent.OpenResource(target.resourceId))
             PreviewLinkTarget.NotFound -> _events.send(DashboardEvent.Toast(context.getString(R.string.preview_link_not_found, href)))
             null -> {}
         }
@@ -363,7 +341,6 @@ internal class DashboardViewModel @Inject constructor(
      * @param lastSync when the server last answered
      * @param lastSyncFailed the server did not answer the last time
      * @param mayPinForEveryone false for a reader, who can not remove the pins for everyone
-     * @param download a file of a link on the home page, while it downloads
      * @param expandedFeedEntries the entries of the groups the user opened. A group stays open when a refresh or an
      * older page adds to it, because the entries it had are still in it.
      */
@@ -380,7 +357,6 @@ internal class DashboardViewModel @Inject constructor(
         val lastSync: Date? = null,
         val lastSyncFailed: Boolean = false,
         val mayPinForEveryone: Boolean = true,
-        val download: TransferProgress? = null,
         val expandedFeedEntries: Set<String> = emptySet(),
     ) {
         /** [feed] with the edits of a document folded, see [groupFeed] */
@@ -400,9 +376,6 @@ internal class DashboardViewModel @Inject constructor(
         data class UnpinClicked(val scope: PinScope, val pin: PinModel) : UiEvent
         data class HomePageLinkClicked(val href: String) : UiEvent
         data class TopAppBarActionClicked(val action: TopAppBarAction.FileBrowser) : UiEvent
-
-        /** stops the download that shows at the bottom */
-        data object CancelDownload : UiEvent
     }
 
     private companion object {
@@ -418,6 +391,7 @@ internal sealed interface DashboardEvent {
     /** @param change where an edit was, for the page to open there */
     data class OpenDocument(val documentId: String, val change: ChangeLocation? = null) : DashboardEvent
     data class OpenAccount(val backendId: Long) : DashboardEvent
+    data class OpenResource(val resourceId: String) : DashboardEvent
     data object OpenSearch : DashboardEvent
     data class Toast(val text: String) : DashboardEvent
 

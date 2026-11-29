@@ -38,6 +38,7 @@ MkDocsEditor aims to provide an easy way for you to manage your existing [MkDocs
   * [x] upload resource files
   * [x] download linked resources
   * [x] open/share linked resources (if supported by another app on your device)
+  * [x] a page for each file: preview of images, drawings (SVG), PDFs, text and 3D models (STL), the pages that use it, rename, move and delete
   * [x] delete resource files
     * [ ] automatically replace any reference to this resource in a document with a "deleted" note
 * [x] Search

@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.dashboard.ui.compose
 
+import de.markusressel.mkdocseditor.feature.resource.ui.compose.ResourceScreen
 import android.Manifest
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -52,6 +53,7 @@ internal object DashboardScreen : Screen {
                 when (event) {
                     is DashboardEvent.OpenDocument -> navigator.push(CodeEditorScreen(documentId = event.documentId, change = event.change))
                     is DashboardEvent.OpenAccount -> navigator.push(AccountScreen(backendId = event.backendId))
+                    is DashboardEvent.OpenResource -> navigator.push(ResourceScreen(event.resourceId))
                     DashboardEvent.OpenSearch -> navigator.push(SearchScreen)
                     is DashboardEvent.Toast -> Toast.makeText(context, event.text, Toast.LENGTH_SHORT).show()
                     DashboardEvent.AskForNotifications -> askForNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)

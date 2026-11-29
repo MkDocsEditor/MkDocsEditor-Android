@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog
 
+import de.markusressel.mkdocsrestclient.reference.BacklinkModel
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -383,25 +384,7 @@ internal fun BacklinksDialog(
                         modifier = Modifier.testTag("backlinks-none"),
                     )
                     else -> LazyColumn(modifier = Modifier.heightIn(max = 480.dp)) {
-                        items(backlinks) { backlink ->
-                            ListItem(
-                                modifier = Modifier
-                                    .testTag("backlink")
-                                    .clickable { onOpenDocument(backlink.source.id) },
-                                headlineContent = { Text(backlink.source.path, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                                supportingContent = {
-                                    Text(
-                                        text = stringResource(R.string.backlinks_line, backlink.line, backlink.destination),
-                                        fontFamily = FontFamily.Monospace,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                },
-                                trailingContent = if (backlink.internal) {
-                                    { Text(stringResource(R.string.backlinks_internal), style = MaterialTheme.typography.labelSmall) }
-                                } else null,
-                            )
-                        }
+                        items(backlinks) { backlink -> BacklinkRow(backlink, onOpenDocument) }
                     }
                 }
                 Row {
@@ -411,4 +394,26 @@ internal fun BacklinksDialog(
             }
         }
     }
+}
+
+/** a page that links to an item, with the line and the link */
+@Composable
+internal fun BacklinkRow(backlink: BacklinkModel, onOpenDocument: (documentId: String) -> Unit) {
+    ListItem(
+        modifier = Modifier
+            .testTag("backlink")
+            .clickable { onOpenDocument(backlink.source.id) },
+        headlineContent = { Text(backlink.source.path, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        supportingContent = {
+            Text(
+                text = stringResource(R.string.backlinks_line, backlink.line, backlink.destination),
+                fontFamily = FontFamily.Monospace,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        trailingContent = if (backlink.internal) {
+            { Text(stringResource(R.string.backlinks_internal), style = MaterialTheme.typography.labelSmall) }
+        } else null,
+    )
 }
