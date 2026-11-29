@@ -1,6 +1,7 @@
 package de.markusressel.mkdocseditor.feature.editor.ui.compose
 
 import androidx.compose.ui.graphics.Color
+import de.markusressel.kodeeditor.library.compose.cursor.KodeEditorLabelTiming
 import de.markusressel.mkdocseditor.feature.avatar.data.Avatar
 import de.markusressel.mkdocsrestclient.sync.automerge.RemoteAgent
 import de.markusressel.mkdocsrestclient.sync.automerge.RemotePeer
@@ -51,5 +52,15 @@ class RemotePeerLabelsTest {
     @Test
     fun `the label does not change when the cursor moves, so it is not composed again`() {
         assertEquals(cursorOf(peer(3)).payload, cursorOf(peer(9)).payload)
+    }
+
+    @Test
+    fun `the label shrinks 3 seconds after it was shown in full, also while its user writes on`() {
+        val rule = RemotePeerLabels.settleRule
+        val writing = KodeEditorLabelTiming(sinceMoveMs = 0, sinceShownMs = 3_000, hovered = false)
+        val shownAgain = KodeEditorLabelTiming(sinceMoveMs = 0, sinceShownMs = 0, hovered = false)
+
+        assertTrue(rule.settlesInMs(writing)!! <= 0)
+        assertEquals(3_000, rule.settlesInMs(shownAgain))
     }
 }
