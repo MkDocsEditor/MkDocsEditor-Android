@@ -47,6 +47,8 @@ internal data class CodeEditorScreen(
     private val joinInstance: String? = null,
     /** opened at a change, from the feed or a notification, see [CodeEditorViewModel.onOpenedAtChange] */
     val change: ChangeLocation? = null,
+    /** the user has just created the document, see [CodeEditorViewModel.onOpenedNew] */
+    private val created: Boolean = false,
 ) : Screen {
 
     /**
@@ -72,6 +74,7 @@ internal data class CodeEditorScreen(
             viewModel.setCurrentDocumentId(documentId)
             if (joinLink) viewModel.onOpenedByJoinLink(joinFrom, joinInstance)
             viewModel.onOpenedAtChange(change)
+            if (created) viewModel.onOpenedNew()
         }
 
         // a later join link for this document comes to this editor, see OpenJoinedDocument
