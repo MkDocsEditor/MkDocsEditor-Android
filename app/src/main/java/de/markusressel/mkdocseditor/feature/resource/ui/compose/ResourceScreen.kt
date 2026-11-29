@@ -1,0 +1,70 @@
+package de.markusressel.mkdocseditor.feature.resource.ui.compose
+
+import android.widget.Toast
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import cafe.adriel.voyager.core.screen.Screen
+import cafe.adriel.voyager.hilt.getViewModel
+import cafe.adriel.voyager.navigator.LocalNavigator
+import cafe.adriel.voyager.navigator.currentOrThrow
+import de.markusressel.mkdocseditor.feature.editor.ui.compose.CodeEditorScreen
+import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.ItemDialogs
+import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel
+import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.ResourceEvent
+import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.UiEvent
+
+/**
+ * The page of a file of the wiki, like the one of the web client: preview, facts, what uses it, and what can be done with
+ * it
+ */
+data class ResourceScreen(val resourceId: String) : Screen {
+
+    @Composable
+    override fun Content() {
+        val context = LocalContext.current
+        val navigator = LocalNavigator.currentOrThrow
+        val viewModel = getViewModel<ResourceViewModel>()
+        val uiState by viewModel.uiState.collectAsState()
+
+        LaunchedEffect(viewModel, resourceId) { viewModel.initialize(resourceId) }
+
+        val lifecycleOwner = LocalLifecycleOwner.current
+        LaunchedEffect(viewModel, lifecycleOwner) {
+            // only while visible: nothing needs the socket in the background
+            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.followTreeChanges() }
+        }
+
+        LaunchedEffect(viewModel) {
+            viewModel.events.collect { event ->
+                when (event) {
+                    is ResourceEvent.OpenDocument -> navigator.push(CodeEditorScreen(documentId = event.documentId))
+                    is ResourceEvent.Toast -> Toast.makeText(context, event.text, Toast.LENGTH_SHORT).show()
+                    ResourceEvent.Close -> navigator.pop()
+                }
+            }
+        }
+
+        ResourceScreenContent(
+            uiState = uiState,
+            onUiEvent = viewModel::onUiEvent,
+            onBack = { navigator.pop() },
+        )
+
+        ItemDialogs(
+            dialogState = uiState.dialog,
+            onAction = { _, action -> viewModel.onUiEvent(UiEvent.ActionClicked(action)) },
+            onMovePreview = { parentId, name -> viewModel.onUiEvent(UiEvent.MovePreviewRequested(parentId, name)) },
+            onMoveBack = { viewModel.onUiEvent(UiEvent.MoveBackClicked) },
+            onMoveApply = { viewModel.onUiEvent(UiEvent.MoveApplyClicked) },
+            onBacklinkClicked = { viewModel.onUiEvent(UiEvent.DocumentClicked(it)) },
+            onDeleteConfirmed = { viewModel.onUiEvent(UiEvent.DeleteConfirmed) },
+            onDismissRequest = { viewModel.onUiEvent(UiEvent.DismissDialog) },
+        )
+    }
+}

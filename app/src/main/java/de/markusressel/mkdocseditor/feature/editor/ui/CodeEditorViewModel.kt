@@ -88,8 +88,6 @@ import de.markusressel.mkdocsrestclient.sync.automerge.RemoteGhost
 import de.markusressel.mkdocseditor.event.BusEvent
 import de.markusressel.mkdocseditor.event.EventBusManager
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
-import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DownloadResourceUseCase
-import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.ShareFileUseCase
 import android.content.Context
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DataRepository
 import de.markusressel.mkdocseditor.feature.preferences.data.KutePreferencesHolder
@@ -116,7 +114,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import de.markusressel.mkdocseditor.feature.common.data.TransferProgress
-import de.markusressel.mkdocseditor.feature.common.ui.ShownTransfer
 import de.markusressel.mkdocseditor.feature.qr.data.PendingQrKey
 import de.markusressel.mkdocseditor.feature.qr.data.QrCodesSupport
 import de.markusressel.mkdocseditor.feature.qr.domain.QrKey
@@ -134,8 +131,6 @@ internal class CodeEditorViewModel @Inject constructor(
     private val uploadFilesUseCase: UploadFilesUseCase,
     private val pageReferencesLoader: PageReferencesLoader,
     private val editorFiles: EditorFiles,
-    private val downloadResourceUseCase: DownloadResourceUseCase,
-    private val shareFileUseCase: ShareFileUseCase,
     private val externalLinkOpener: ExternalLinkOpener,
     private val wikiTreeHolder: WikiTreeHolder,
     private val editorResources: EditorResources,
@@ -241,11 +236,6 @@ internal class CodeEditorViewModel @Inject constructor(
 
     /** content URIs for photos taken from the image picker */
     internal val photoUriFactory = editorFiles.photoUriFactory
-
-    /** a file opened from a link in the preview, while it downloads */
-    private val download = ShownTransfer(viewModelScope) { change ->
-        _uiState.update { old -> old.copy(download = change(old.download)) }
-    }
 
     /** loads the images of the preview */
     val previewResourceLoader = editorResources.previewResourceLoader { wikiTreeHolder.tree.value }
@@ -505,7 +495,7 @@ internal class CodeEditorViewModel @Inject constructor(
 
     /**
      * Opens the target of a link clicked in the preview: documents in the editor, folders in
-     * the file browser, resources in another app, everything else in the browser
+     * the file browser, files on their page, everything else in the browser
      */
     private suspend fun onPreviewLinkClicked(href: String) {
         when (val target = PreviewLinks.resolve(wikiTreeHolder.tree.value, session.documentId.value, href)) {
@@ -519,16 +509,7 @@ internal class CodeEditorViewModel @Inject constructor(
                 _navigationEvents.send(NavigationRequest.Close)
             }
 
-            is PreviewLinkTarget.Resource -> try {
-                val file = download.track { onProgress ->
-                    downloadResourceUseCase(target.resourceId, target.name, onProgress)
-                } ?: return
-                shareFileUseCase(file)
-            } catch (ex: Exception) {
-                Timber.e(ex)
-                showMessage(context.getString(R.string.preview_resource_failed, target.name))
-            }
-
+            is PreviewLinkTarget.Resource -> _navigationEvents.send(NavigationRequest.OpenResource(target.resourceId))
             PreviewLinkTarget.NotFound -> showMessage(context.getString(R.string.preview_link_not_found, href))
             null -> {}
         }
@@ -623,7 +604,6 @@ internal class CodeEditorViewModel @Inject constructor(
                     imageSizeStore.save(event.maxWidth)
                 }
                 is UiEvent.CancelUploadClicked -> uploadJob?.cancel()
-                is UiEvent.CancelDownloadClicked -> download.cancel()
 
                 is UiEvent.PreviewLinkClicked -> onPreviewLinkClicked(event.href)
                 is UiEvent.SplitRatioChanged -> _uiState.update { it.copy(splitRatio = event.ratio) }
@@ -1363,9 +1343,6 @@ internal class CodeEditorViewModel @Inject constructor(
         /** how far the upload of the current file is, null before it starts */
         val uploadProgress: TransferProgress? = null,
 
-        /** a file of a link in the preview, while it downloads */
-        val download: TransferProgress? = null,
-
         /**
          * Indicates whether the CodeEditor is in "edit" mode or not
          */
@@ -1524,9 +1501,6 @@ internal class CodeEditorViewModel @Inject constructor(
         data class ImageSizeChanged(val maxWidth: Int?) : UiEvent()
         data object CancelUploadClicked : UiEvent()
 
-        /** stops the download that shows below the page */
-        data object CancelDownloadClicked : UiEvent()
-
         data class PreviewLinkClicked(val href: String) : UiEvent()
         data class SplitRatioChanged(val ratio: Float) : UiEvent()
         data object SplitRatioChangeFinished : UiEvent()
@@ -1555,6 +1529,7 @@ internal class CodeEditorViewModel @Inject constructor(
     sealed interface NavigationRequest {
         data class Login(val backendId: Long) : NavigationRequest
         data class OpenDocument(val documentId: String) : NavigationRequest
+        data class OpenResource(val resourceId: String) : NavigationRequest
         data class OpenHistory(
             val documentId: String,
             val canRestore: Boolean,

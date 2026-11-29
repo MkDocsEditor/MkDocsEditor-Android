@@ -311,7 +311,10 @@ class DataRepository @Inject constructor(
 
     /** @return the stored copy of a section and each change of it, null while there is none. Never asks the server. */
     fun observeStoredSection(sectionId: String): Flow<SectionData?> =
-        sectionPersistenceManager.findByIdFlow(sectionId).map { it?.let(dataFactory::toSectionData) }
+        sectionPersistenceManager.findByIdFlow(sectionId).map {
+            // the entity of the flow may already be replaced, and its relations empty
+            sectionPersistenceManager.readTree(sectionId, dataFactory::toSectionData)
+        }
 
     /** @return a flow with a value at the start and whenever the sections in the database change */
     fun observeSectionChanges(sectionId: String): Flow<Unit> =

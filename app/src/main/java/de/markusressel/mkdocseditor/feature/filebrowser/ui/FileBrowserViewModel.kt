@@ -36,16 +36,12 @@ import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.ComputePa
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.CreateNewDocumentUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.CreateNewSectionUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteItemUseCase
-import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DownloadResourceUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.FindParentSectionOfDocumentUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.FindParentSectionOfResourceUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.GetBacklinksUseCase
-import de.markusressel.mkdocseditor.feature.model.domain.MAX_MODEL_BYTES
-import de.markusressel.mkdocseditor.feature.model.domain.isModel
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.GetSectionItemsUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.LoadWikiTreeUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.MoveItemUseCase
-import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.ShareFileUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.UploadResourceUseCase
 import de.markusressel.mkdocseditor.ui.fragment.base.FabConfig
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
@@ -90,10 +86,8 @@ internal class FileBrowserViewModel @Inject constructor(
     deleteItemUseCase: DeleteItemUseCase,
     pinActions: PinActions,
     private val uploadResourceUseCase: UploadResourceUseCase,
-    private val downloadResourceUseCase: DownloadResourceUseCase,
     private val findParentSectionOfDocumentUseCase: FindParentSectionOfDocumentUseCase,
     private val findParentSectionOfResourceUseCase: FindParentSectionOfResourceUseCase,
-    private val shareFileUseCase: ShareFileUseCase,
     private val eventBusManager: EventBusManager,
     private val authRepository: AuthRepository,
     private val getCurrentBackendConfigFlowUseCase: GetCurrentBackendConfigFlowUseCase,
@@ -467,22 +461,7 @@ internal class FileBrowserViewModel @Inject constructor(
     }
 
     private suspend fun onResourceClicked(entity: ResourceData) {
-        if (isModel(entity.name) && entity.filesize <= MAX_MODEL_BYTES) {
-            _events.send(FileBrowserEvent.OpenModel(entity.id, entity.name))
-            return
-        }
-        val result = transfer { onProgress ->
-            try {
-                downloadResourceUseCase.invoke(entity.id, entity.name, onProgress)
-            } catch (ex: CancellationException) {
-                throw ex
-            } catch (ex: Exception) {
-                Timber.e(ex)
-                setError(ex.userMessage())
-                null
-            }
-        } ?: return
-        reportingErrors { shareFileUseCase(result) }
+        _events.send(FileBrowserEvent.OpenResource(entity.id))
     }
 
     /**
@@ -545,7 +524,7 @@ internal enum class ItemAction { Rename, Move, UsedBy, Pin, Delete }
 internal sealed class FileBrowserEvent {
     data object OpenSearch : FileBrowserEvent()
     data class OpenDocumentEditor(val documentId: String) : FileBrowserEvent()
-    data class OpenModel(val resourceId: String, val name: String) : FileBrowserEvent()
+    data class OpenResource(val resourceId: String) : FileBrowserEvent()
     data class Toast(val message: BrowserMessage) : FileBrowserEvent()
 
     data class OpenAccount(val backendId: Long) : FileBrowserEvent()

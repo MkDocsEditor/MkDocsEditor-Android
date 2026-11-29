@@ -30,6 +30,13 @@ class SectionPersistenceManager @Inject constructor(
     fun findByIdFlow(sectionId: String): Flow<SectionEntity?> = observeFirst(byId(sectionId))
 
     /**
+     * Reads a section and everything below it in one read transaction. Relations load lazily: outside a transaction, a
+     * new tree written in between leaves the old section without its folders, pages and files.
+     */
+    fun <T> readTree(sectionId: String, convert: (SectionEntity) -> T): T? =
+        boxStore.callInReadTx { findById(sectionId)?.let(convert) }
+
+    /**
      * Replaces the whole tree with the given one. The cached content and the layout of the documents stay, unless a
      * document is not part of the new tree.
      */

@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.editor.ui.compose
 
+import de.markusressel.mkdocseditor.feature.resource.ui.compose.ResourceScreen
 import de.markusressel.mkdocseditor.feature.editor.domain.ChangeLocation
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.ItemDialogs
 import android.content.Intent
@@ -105,6 +106,9 @@ internal data class CodeEditorScreen(
 
                     is CodeEditorViewModel.NavigationRequest.OpenDocument ->
                         navigator.push(CodeEditorScreen(documentId = request.documentId))
+
+                    is CodeEditorViewModel.NavigationRequest.OpenResource ->
+                        navigator.push(ResourceScreen(request.resourceId))
 
                     is CodeEditorViewModel.NavigationRequest.OpenHistory ->
                         navigator.push(
