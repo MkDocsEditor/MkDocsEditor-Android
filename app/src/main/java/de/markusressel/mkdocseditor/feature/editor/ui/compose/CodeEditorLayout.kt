@@ -306,11 +306,7 @@ internal fun CodeEditorLayout(
             gutterColumns = listOfNotNull(numbers, authorStrip),
             onTextLayout = { currentOnLayout(it) },
             remoteCursors = remoteCursors.cursors,
-            remoteCursorLabel = { cursor ->
-                remoteCursors.peerOf(cursor)?.let { (peer, colors) ->
-                    RemotePeerLabel(name = peer.label, avatar = peer.avatarModel, colors = colors)
-                }
-            },
+            remoteCursorLabel = RemotePeerLabels,
             overlay = { layout ->
                 changeHighlight?.let { ChangeHighlight(layout, it, highlightColor, { changeHighlightAlpha.value }) }
                 if (settings.authorHighlight == AuthorHighlightMode.StripAndMarker) {
