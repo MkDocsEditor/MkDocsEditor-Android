@@ -38,6 +38,8 @@ import de.markusressel.mkdocseditor.feature.editor.domain.editorTitle
 import de.markusressel.mkdocseditor.feature.editor.data.ScrollSyncSetting
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.AuthorHighlightMode
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.drop
+import de.markusressel.mkdocseditor.feature.editor.data.EditorModeMemory
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.EditorSettings
 import android.net.Uri
 import android.os.SystemClock
@@ -150,6 +152,7 @@ internal class CodeEditorViewModel @Inject constructor(
     private val serverFeatures: ServerFeatures,
     savedStateHandle: SavedStateHandle,
     clientInstanceId: ClientInstanceId,
+    private val editorModeMemory: EditorModeMemory,
     moveItemUseCase: MoveItemUseCase,
     getBacklinksUseCase: GetBacklinksUseCase,
     loadWikiTreeUseCase: LoadWikiTreeUseCase,
@@ -920,6 +923,7 @@ internal class CodeEditorViewModel @Inject constructor(
      */
     fun setCurrentDocumentId(documentId: String?) {
         session.setDocument(documentId)
+        documentId?.let { openInRememberedMode(it) }
         if (documentId != null && seenChangesAsked != documentId) {
             seenChangesAsked = documentId
             launch {
@@ -929,6 +933,34 @@ internal class CodeEditorViewModel @Inject constructor(
                 seenChangesOpened = true
             }
         }
+    }
+
+    /** the document whose mode was looked up in [editorModeMemory], once per editor; from then on its mode is kept */
+    private var modeRemembered: String? = null
+
+    /**
+     * A page left in the edit mode a short while ago opens in it again, like one restored after Android killed the app.
+     * The setting to always edit opened it already; a remembered rendered page does not override it.
+     */
+    private fun openInRememberedMode(documentId: String) {
+        if (modeRemembered == documentId) return
+        modeRemembered = documentId
+        val state = uiState.value
+        if (!state.editModeActive && !state.editModeOpening && editorModeMemory.opensInEditMode(documentId, alwaysEdit = false)) {
+            restoringEditMode.value = true
+            _uiState.update { it.copy(editModeOpening = true, isBottomAppBarVisible = true, fabConfig = FabConfig(right = listOf(DisableEditModeFabConfig))) }
+        }
+        launch {
+            // each change of the user, after the mode the page opened in
+            uiState.map { it.editModeActive }.distinctUntilChanged().drop(1).collect { editorModeMemory.remember(documentId, it) }
+        }
+    }
+
+    /** the page is left: its mode counts from now, see [EditorModeMemory] */
+    private fun rememberModeOnLeave() {
+        val documentId = modeRemembered ?: return
+        val state = uiState.value
+        editorModeMemory.remember(documentId, state.editModeActive || state.editModeOpening)
     }
 
     /** the document whose changes since the last visit were asked for, once per editor */
@@ -1089,6 +1121,8 @@ internal class CodeEditorViewModel @Inject constructor(
      */
     internal fun onStop() {
         session.persist()
+        // also when the app goes to the background, which may be the last the app hears of it
+        rememberModeOnLeave()
     }
 
     /** Called when the editor screen is visible again after [onStop] */
@@ -1097,6 +1131,7 @@ internal class CodeEditorViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        rememberModeOnLeave()
         saveViewOnLeave()
         leavePage()
         session.close()
