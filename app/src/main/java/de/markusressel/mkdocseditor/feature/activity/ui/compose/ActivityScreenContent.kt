@@ -20,7 +20,6 @@ import androidx.compose.ui.unit.dp
 import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.feature.activity.ui.ActivityViewModel.UiEvent
 import de.markusressel.mkdocseditor.feature.activity.ui.ActivityViewModel.UiState
-import de.markusressel.mkdocseditor.feature.activity.ui.opens
 import de.markusressel.mkdocseditor.feature.common.ui.compose.TabContentScaffold
 import de.markusressel.mkdocseditor.feature.common.ui.compose.topbar.MkDocsEditorTopAppBar
 import de.markusressel.mkdocseditor.feature.dashboard.ui.compose.FeedRows
@@ -56,7 +55,7 @@ internal fun ActivityScreenContent(uiState: UiState, onUiEvent: (UiEvent) -> Uni
                         isExpanded = uiState::isExpanded,
                         onEntryClicked = { onUiEvent(UiEvent.EntryClicked(it)) },
                         onToggle = { onUiEvent(UiEvent.GroupToggled(it)) },
-                        tappable = { it.opens() },
+                        tappable = uiState::opens,
                     )
                 }
                 if (uiState.next != null) {

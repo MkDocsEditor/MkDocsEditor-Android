@@ -11,8 +11,12 @@ import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedRow
 import de.markusressel.mkdocseditor.feature.dashboard.domain.groupFeed
 import de.markusressel.mkdocseditor.feature.dashboard.ui.changeLocation
 import de.markusressel.mkdocseditor.feature.editor.domain.ChangeLocation
+import de.markusressel.mkdocseditor.feature.editor.domain.WikiTreeHolder
+import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
+import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.main.data.MainNavigationRequests
 import de.markusressel.mkdocsrestclient.dashboard.FeedEntryModel
+import de.markusressel.mkdocsrestclient.dashboard.FeedKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -32,6 +36,7 @@ internal class ActivityViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val loadActivityUseCase: LoadActivityUseCase,
     private val mainNavigationRequests: MainNavigationRequests,
+    private val wikiTreeHolder: WikiTreeHolder,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(UiState())
@@ -44,6 +49,11 @@ internal class ActivityViewModel @Inject constructor(
 
     init {
         refresh()
+        launch {
+            // folders are found by their path, see [target]
+            if (wikiTreeHolder.tree.value == null) wikiTreeHolder.loadStored()
+            wikiTreeHolder.tree.collect { tree -> _uiState.update { it.copy(tree = tree) } }
+        }
     }
 
     fun onUiEvent(event: UiEvent) {
@@ -98,14 +108,16 @@ internal class ActivityViewModel @Inject constructor(
     }
 
     private suspend fun open(entry: FeedEntryModel) {
-        // the rows of pages that are gone can not be tapped
-        val id = entry.documentId ?: return
-        if (entry.itemType == ITEM_TYPE_SECTION) {
-            mainNavigationRequests.showSection(id)
-            // the file browser is a tab below this screen
-            _events.send(ActivityEvent.Close)
-        } else {
-            _events.send(ActivityEvent.OpenDocument(id, entry.changeLocation()))
+        when (val target = entry.target(uiState.value.tree)) {
+            is FeedTarget.Section -> {
+                mainNavigationRequests.showSection(target.sectionId)
+                // the file browser is a tab below this screen
+                _events.send(ActivityEvent.Close)
+            }
+
+            is FeedTarget.Document -> _events.send(ActivityEvent.OpenDocument(target.documentId, entry.changeLocation()))
+            // the rows of items that are gone can not be tapped
+            null -> {}
         }
     }
 
@@ -114,6 +126,7 @@ internal class ActivityViewModel @Inject constructor(
      * @param next the cursor of the older entries, null at the end
      * @param failed the newest page could not be loaded
      * @param expanded the entries of the groups the user opened, see the dashboard
+     * @param tree to find folders, null while it is not known
      */
     data class UiState(
         val entries: List<FeedEntryModel> = emptyList(),
@@ -122,7 +135,10 @@ internal class ActivityViewModel @Inject constructor(
         val loadingOlder: Boolean = false,
         val failed: Boolean = false,
         val expanded: Set<String> = emptySet(),
+        val tree: WikiTree? = null,
     ) {
+        fun opens(entry: FeedEntryModel): Boolean = entry.target(tree) != null
+
         /** the edits of a document folded, like on the dashboard, see [groupFeed] */
         val rows: List<FeedRow> by lazy { groupFeed(entries) }
 
@@ -141,11 +157,22 @@ internal class ActivityViewModel @Inject constructor(
         data class Toast(val text: String) : ActivityEvent
         data object Close : ActivityEvent
     }
-
-    private companion object {
-        const val ITEM_TYPE_SECTION = "section"
-    }
 }
 
-/** only an entry whose item is still there opens */
-internal fun FeedEntryModel.opens(): Boolean = documentId != null
+/** where an entry of the feed leads */
+internal sealed interface FeedTarget {
+    data class Document(val documentId: String) : FeedTarget
+    data class Section(val sectionId: String) : FeedTarget
+}
+
+private const val ITEM_TYPE_SECTION = "section"
+
+/**
+ * @return null for an item that is gone. The feed names no id for folders, so they are found by their path, as the web
+ * client does.
+ */
+internal fun FeedEntryModel.target(tree: WikiTree?): FeedTarget? = when {
+    itemType != ITEM_TYPE_SECTION -> documentId?.let { FeedTarget.Document(it) }
+    kind == FeedKind.DELETED -> null
+    else -> (documentId ?: (tree?.itemAt(path) as? WikiItem.Section)?.id)?.let { FeedTarget.Section(it) }
+}
