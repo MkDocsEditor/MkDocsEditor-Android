@@ -1,5 +1,7 @@
 package de.markusressel.mkdocseditor.feature.common.ui.compose.topbar
 
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -26,6 +28,8 @@ import de.markusressel.mkdocseditor.feature.editor.ui.compose.PageReferencesActi
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.MoreAction
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.EditorModeAction
 
+internal const val TOP_APP_BAR_TITLE_TAG = "top-app-bar-title"
+
 @Composable
 fun MkDocsEditorTopAppBar(
     title: String,
@@ -48,6 +52,7 @@ fun <T : TopAppBarAction> MkDocsEditorTopAppBar(
     actions: List<T> = emptyList(),
     onActionClicked: (T) -> Unit = {},
     windowInsets: WindowInsets = WindowInsets.barsAndCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+    onTitleClicked: (() -> Unit)? = null,
 ) {
     val defaultNavigationAction: () -> Unit = if (isComposePreview().not()) {
         val navigator = LocalNavigator.currentOrThrow
@@ -59,7 +64,15 @@ fun <T : TopAppBarAction> MkDocsEditorTopAppBar(
     TopAppBar(
         windowInsets = windowInsets,
         title = {
-            Column {
+            Column(
+                modifier = if (onTitleClicked != null) {
+                    Modifier
+                        .testTag(TOP_APP_BAR_TITLE_TAG)
+                        .clickable(onClick = onTitleClicked)
+                } else {
+                    Modifier
+                },
+            ) {
                 Text(text = title)
                 if (subtitle != null) {
                     Text(text = subtitle, style = MaterialTheme.typography.labelSmall)

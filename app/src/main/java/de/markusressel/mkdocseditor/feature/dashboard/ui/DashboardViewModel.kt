@@ -131,6 +131,11 @@ internal class DashboardViewModel @Inject constructor(
                 is UiEvent.FeedGroupToggled -> toggle(event.row)
                 is UiEvent.UnpinClicked -> unpin(event.scope, event.pin)
                 is UiEvent.HomePageLinkClicked -> onLinkClicked(event.href)
+                is UiEvent.HomePageImageClicked -> {
+                    val homePage = uiState.value.homePage as? HomePageState.Shown
+                    PreviewLinks.resolveImage(wikiTreeHolder.tree.value, homePage?.documentId, event.src)
+                        ?.let { _events.send(DashboardEvent.OpenResource(it)) }
+                }
                 is UiEvent.TopAppBarActionClicked -> when (event.action) {
                     TopAppBarAction.FileBrowser.Search -> _events.send(DashboardEvent.OpenSearch)
                     // the account screen sends the user to the login when there is no session
@@ -375,6 +380,7 @@ internal class DashboardViewModel @Inject constructor(
         data class FeedGroupToggled(val row: FeedRow) : UiEvent
         data class UnpinClicked(val scope: PinScope, val pin: PinModel) : UiEvent
         data class HomePageLinkClicked(val href: String) : UiEvent
+        data class HomePageImageClicked(val src: String) : UiEvent
         data class TopAppBarActionClicked(val action: TopAppBarAction.FileBrowser) : UiEvent
     }
 

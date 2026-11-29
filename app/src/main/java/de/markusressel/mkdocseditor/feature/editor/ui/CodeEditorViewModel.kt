@@ -609,6 +609,9 @@ internal class CodeEditorViewModel @Inject constructor(
                 is UiEvent.CancelUploadClicked -> uploadJob?.cancel()
 
                 is UiEvent.PreviewLinkClicked -> onPreviewLinkClicked(event.href)
+                is UiEvent.PreviewImageClicked ->
+                    PreviewLinks.resolveImage(wikiTreeHolder.tree.value, session.documentId.value, event.src)
+                        ?.let { _navigationEvents.send(NavigationRequest.OpenResource(it)) }
                 is UiEvent.SplitRatioChanged -> _uiState.update { it.copy(splitRatio = event.ratio) }
                 is UiEvent.SplitRatioChangeFinished -> saveSplitRatio()
                 is UiEvent.RestoredViewShown -> _uiState.update { if (it.restoredView === event.view) it.copy(restoredView = null) else it }
@@ -1526,6 +1529,7 @@ internal class CodeEditorViewModel @Inject constructor(
         data object CancelUploadClicked : UiEvent()
 
         data class PreviewLinkClicked(val href: String) : UiEvent()
+        data class PreviewImageClicked(val src: String) : UiEvent()
         data class SplitRatioChanged(val ratio: Float) : UiEvent()
         data object SplitRatioChangeFinished : UiEvent()
 

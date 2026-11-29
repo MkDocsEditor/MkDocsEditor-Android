@@ -26,12 +26,19 @@
   }
 
   document.addEventListener('click', function (event) {
-    var anchor = event.target.closest && event.target.closest('a')
-    var href = anchor && anchor.getAttribute('href')
-    if (!href || event.defaultPrevented) return
-    if (href.charAt(0) === '#') return
-    event.preventDefault()
-    if (bridge) bridge.openLink(href)
+    if (event.defaultPrevented || !event.target.closest) return
+    var anchor = event.target.closest('a')
+    if (anchor) {
+      var href = anchor.getAttribute('href')
+      if (!href || href.charAt(0) === '#') return
+      event.preventDefault()
+      if (bridge) bridge.openLink(href)
+      return
+    }
+    // an image outside of a link: the app opens the page of the file, if it is one of the wiki
+    var image = event.target.closest('img')
+    var src = image && image.getAttribute('src')
+    if (src && bridge && bridge.openImage) bridge.openImage(src)
   })
 
   window.addEventListener(
@@ -397,6 +404,26 @@
         reportMeta(MkDocsRenderer.parseFrontMatter(source).meta)
       } catch (e) {
         // parseFrontMatter does not throw, and a page without the renderer has no meta to tell
+      }
+    },
+    /**
+     * Scrolls to the top of the page and lets go of the source line of the app, like [stopSync]. A finger on the page
+     * ends the way there.
+     *
+     * @param smooth moves there over a few frames
+     */
+    scrollToTop: function (smooth) {
+      if (embedded) return
+      syncAnchor = null
+      if (!smooth) {
+        target = null
+        window.scrollTo(0, 0)
+        return
+      }
+      target = 0
+      if (!animating) {
+        animating = true
+        window.requestAnimationFrame(step)
       }
     },
     /** Lets go of the source line of the app, so that the page stays where it is when it renders again. */
