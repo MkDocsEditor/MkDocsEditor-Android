@@ -27,6 +27,7 @@ import de.markusressel.mkdocseditor.feature.editor.ui.ConnectionIndicator
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.CONNECTION_ACTION_TAG
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.CodeEditorScreenContent
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.LOADING_INDICATOR_TAG
+import de.markusressel.mkdocseditor.feature.editor.ui.compose.EDIT_FAB_TAG
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.SPLIT_DIVIDER_TAG
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.SplitMode
 import de.markusressel.mkdocseditor.feature.common.ui.compose.topbar.TopAppBarAction
@@ -139,23 +140,27 @@ class EditorScreenStateTest {
     }
 
     @Test
-    fun `reading has an edit button in the top bar and no bottom bar`() {
+    fun `reading has an edit button at the bottom, not in the top bar, and no bottom bar`() {
         show(CodeEditorViewModel.UiState(canEdit = true))
         composeRule.onNodeWithContentDescription("Bold").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("gmi_check").assertDoesNotExist()
-        composeRule.onNodeWithContentDescription("Edit").performClick()
-        assertEquals(
-            listOf<CodeEditorViewModel.UiEvent>(
-                CodeEditorViewModel.UiEvent.TopAppBarActionClicked(TopAppBarAction.CodeEditor.EditorModeAction(null))
-            ),
-            events,
-        )
+        // the only button with the label is the one at the bottom
+        composeRule.onNodeWithContentDescription("Edit").assertIsDisplayed()
+        composeRule.onNodeWithTag(EDIT_FAB_TAG).performClick()
+        assertEquals(listOf<CodeEditorViewModel.UiEvent>(CodeEditorViewModel.UiEvent.EditClicked), events)
     }
 
     @Test
     fun `there is no edit button while editing is impossible`() {
         show(CodeEditorViewModel.UiState(canEdit = false))
         composeRule.onNodeWithContentDescription("Edit").assertDoesNotExist()
+        composeRule.onNodeWithTag(EDIT_FAB_TAG).assertDoesNotExist()
+    }
+
+    @Test
+    fun `while editing the edit button is gone, so it covers no text`() {
+        show(CodeEditorViewModel.UiState(canEdit = true, editModeActive = true, isBottomAppBarVisible = true))
+        composeRule.onNodeWithTag(EDIT_FAB_TAG).assertDoesNotExist()
     }
 
     /** the buttons would otherwise vanish at once, while the bar is still on its way out */

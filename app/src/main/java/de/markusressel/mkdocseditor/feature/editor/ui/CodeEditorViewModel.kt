@@ -582,6 +582,7 @@ internal class CodeEditorViewModel @Inject constructor(
                 }
 
                 is UiEvent.TopAppBarActionClicked -> onTopAppBarActionClicked(event.action)
+                UiEvent.EditClicked -> enableEditMode()
                 is UiEvent.ExpandableFabItemSelected -> when (event.item.id) {
                     CodeEditorFabId.DisableEditMode -> {
                         // the other cursor only shows in the editor
@@ -1443,6 +1444,13 @@ internal class CodeEditorViewModel @Inject constructor(
         val editorShown: Boolean
             get() = editModeActive || editModeOpening || readOnlyEditorShown
 
+        /**
+         * while reading a page the user may edit, where the edit action was in the bar before; editing ends with the
+         * button of the bottom bar
+         */
+        val editFabVisible: Boolean
+            get() = canEdit && !editorShown
+
         /** the title of the page, as the lists show it, but following the front matter while it is edited */
         val shownTitle: String
             get() = editorTitle(pageMeta, title, storedPageTitle, storedPageMetaTitle)
@@ -1472,6 +1480,9 @@ internal class CodeEditorViewModel @Inject constructor(
         data class TopAppBarActionClicked(val action: TopAppBarAction.CodeEditor) : UiEvent()
 
         data class ExpandableFabItemSelected(val item: FabConfig.Fab<CodeEditorFabId>) : UiEvent()
+
+        /** the edit button while reading, see `EditFab` */
+        data object EditClicked : UiEvent()
         data class SnackbarActionClicked(val snackbar: SnackbarData) : UiEvent()
         data object StopFollowingClicked : UiEvent()
 

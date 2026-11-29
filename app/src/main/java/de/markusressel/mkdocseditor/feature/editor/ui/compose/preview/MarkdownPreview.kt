@@ -97,6 +97,7 @@ internal fun MarkdownPreview(
     change: ChangeTarget? = null,
     scrollToChange: Boolean = true,
     onChangeShown: (() -> Unit)? = null,
+    bottomSpaceDp: Int = 0,
     scrollToTop: ScrollToTop? = null,
     onScrollToTopShown: () -> Unit = {},
 ) {
@@ -122,6 +123,7 @@ internal fun MarkdownPreview(
     val currentOnScrolled by rememberUpdatedState(onScrolled)
     val currentOnPageMeta by rememberUpdatedState(onPageMeta)
     val currentOnChangeShown by rememberUpdatedState(onChangeShown)
+    val currentBottomSpace by rememberUpdatedState(bottomSpaceDp)
     val currentOnScrollToTopShown by rememberUpdatedState(onScrollToTopShown)
     // sent again when the page loads again before it showed it
     val pendingChange = remember { arrayOfNulls<Pair<ChangeTarget, Boolean>>(1) }
@@ -218,6 +220,7 @@ internal fun MarkdownPreview(
                 @JavascriptInterface
                 fun pageReady() {
                     mainHandler.post {
+                        setBottomSpace(currentBottomSpace)
                         state.onPageReady(currentText, ::renderMarkdown, currentVisible)
                         if (!currentVisible && currentOnPageMeta != null) state.readMeta(currentText, ::readMeta)
                         // a new page starts at the top
@@ -247,6 +250,8 @@ internal fun MarkdownPreview(
             null,
         )
     }
+
+    LaunchedEffect(bottomSpaceDp) { webView.setBottomSpace(bottomSpaceDp) }
 
     // re-render at most every 150 ms while typing
     LaunchedEffect(text) {
@@ -343,6 +348,11 @@ private fun parsePreviewScroll(json: String): PreviewScroll? = try {
 } catch (e: JSONException) {
     Timber.w(e) { "The preview reported a scroll that can't be read" }
     null
+}
+
+/** room below the end of the page, so a button over the page does not cover its last lines; a CSS pixel is a dp */
+private fun WebView.setBottomSpace(dp: Int) {
+    evaluateJavascript("window.MkDocsPreview && MkDocsPreview.setBottomSpace($dp)", null)
 }
 
 private fun WebView.renderMarkdown(text: String) {
