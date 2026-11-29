@@ -404,6 +404,14 @@
       syncAnchor = null
       target = null
     },
+    /**
+     * Room below the end of the page, so that a button of the app over the page does not cover its last lines
+     *
+     * @param px 0 for the padding of preview.css
+     */
+    setBottomSpace: function (px) {
+      document.body.style.paddingBottom = px > 0 ? px + 'px' : ''
+    },
   }
 
   var content = document.getElementById('content')

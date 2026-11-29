@@ -1,5 +1,9 @@
 package de.markusressel.mkdocseditor.feature.editor.ui.compose
 
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.material3.FloatingActionButton
 import de.markusressel.kodeeditor.library.compose.layout.KodeEditorLayout
 import de.markusressel.kodeeditor.library.compose.reveal.KodeEditorReveal
 import androidx.compose.runtime.collectAsState
@@ -250,6 +254,15 @@ internal fun CodeEditorScreenContent(
                 )
             }
         },
+        floatingActionButton = {
+            AnimatedVisibility(
+                visible = uiState.editFabVisible,
+                enter = scaleIn(tween(EDITOR_MODE_ANIMATION_MS)),
+                exit = scaleOut(tween(EDITOR_MODE_ANIMATION_MS)),
+            ) {
+                EditFab(onClick = { onUiEvent(CodeEditorViewModel.UiEvent.EditClicked) })
+            }
+        },
     ) { paddingValues ->
         Box(
             modifier = Modifier
@@ -309,6 +322,8 @@ internal fun CodeEditorScreenContent(
                             text = editorState.text,
                             sectionPath = uiState.previewSectionPath,
                             resourceLoader = previewResourceLoader,
+                            // the end of the page can be scrolled above the edit button
+                            bottomSpaceDp = if (uiState.editFabVisible) EDIT_FAB_SPACE_DP else 0,
                             onLinkClicked = { onUiEvent(CodeEditorViewModel.UiEvent.PreviewLinkClicked(it)) },
                             onPageMeta = { onUiEvent(CodeEditorViewModel.UiEvent.PageMetaChanged(it)) },
                             // in a split the page only lights the change up, and follows the editor there
@@ -355,6 +370,31 @@ internal fun CodeEditorScreenContent(
 }
 
 internal const val LOADING_INDICATOR_TAG = "editor-loading"
+
+internal const val EDIT_FAB_TAG = "editor-edit-fab"
+
+/** the button and its margins, which the end of the page needs below its last line */
+internal const val EDIT_FAB_SPACE_DP = 88
+
+/**
+ * Starts editing. It is at the bottom, because the top of a phone is hard to reach with the thumb. Above the
+ * navigation bar when the screen has no bottom bar of its own; the main screen consumes the inset otherwise.
+ */
+@Composable
+internal fun EditFab(onClick: () -> Unit) {
+    FloatingActionButton(
+        modifier = Modifier
+            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+            .testTag(EDIT_FAB_TAG),
+        onClick = onClick,
+    ) {
+        Image(
+            asset = MaterialDesignIconic.Icon.gmi_edit,
+            contentDescription = stringResource(R.string.code_editor_enable_edit_mode),
+            colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onPrimaryContainer),
+        )
+    }
+}
 
 /**
  * Gives the focus back to the editor after a rotation, or after Android restored the screen, if it had it in the edit
@@ -428,9 +468,8 @@ internal fun editorTopBarActions(
     val users = (uiState.remotePeers + uiState.ghosts.map { it.asPeer() }).takeIf { it.isNotEmpty() }
         ?.let { TopAppBarAction.CodeEditor.OnlineUsersAction(it) }
     val references = TopAppBarAction.CodeEditor.PageReferencesAction.takeIf { wide }
-    // one place for both, so nothing moves when the mode changes
-    val mode = TopAppBarAction.CodeEditor.EditorModeAction(splitMode.takeIf { editorShown })
-        .takeIf { editorShown || uiState.canEdit }
+    // while reading, the edit button is at the bottom of the screen, where the thumb reaches it, see [EditFab]
+    val mode = TopAppBarAction.CodeEditor.EditorModeAction(splitMode).takeIf { editorShown }
     // the settings change only the editor
     val viewSettings = TopAppBarAction.CodeEditor.ViewSettingsAction.takeIf { editorShown }
     // the menu button and the view settings come along

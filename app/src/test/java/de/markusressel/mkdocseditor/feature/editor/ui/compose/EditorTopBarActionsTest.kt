@@ -68,6 +68,12 @@ class EditorTopBarActionsTest {
     }
 
     @Test
+    fun `while reading the top bar has no edit button, it is at the bottom of the screen`() {
+        val actions = editorTopBarActions(CodeEditorViewModel.UiState(canEdit = true), SplitMode.Off, widthDp = phone)
+        assertTrue(actions.none { it is TopAppBarAction.CodeEditor.EditorModeAction })
+    }
+
+    @Test
     fun `while reading there are no view settings, the page shows no editor`() {
         for (width in listOf(narrow, phone, wide)) {
             val actions = editorTopBarActions(CodeEditorViewModel.UiState(), SplitMode.Vertical, widthDp = width)
