@@ -17,6 +17,17 @@
     <string name="dashboard_feed_empty">No changes yet.</string>
     <string name="dashboard_feed_older">Show older changes</string>
     <string name="dashboard_feed_older_failed">Older changes could not be loaded.</string>
+    <string name="dashboard_feed_all_activity">Show all activity</string>
+    <string name="feed_filter_all">All</string>
+    <string name="feed_filter_me">Me</string>
+    <string name="feed_filter_others">Others</string>
+    <string name="feed_filter_external">External</string>
+    <string name="feed_filter_created">Created</string>
+    <string name="feed_filter_moved">Moved or renamed</string>
+    <string name="feed_filter_edited">Edited</string>
+    <string name="screen_activity_title">All activity</string>
+    <string name="activity_empty">Nothing has changed yet.</string>
+    <string name="activity_failed">The activity could not be loaded.</string>
     <string name="dashboard_load_failed">The dashboard could not be loaded.</string>
     <string name="dashboard_unpin">Remove pin</string>
     <string name="dashboard_page_gone">This page no longer exists.</string>

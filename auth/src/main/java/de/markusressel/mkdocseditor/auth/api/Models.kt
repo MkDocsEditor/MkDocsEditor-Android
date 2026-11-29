@@ -238,6 +238,9 @@ object ServerFeature {
     /** `GET /document/{id}/blame/` and the restore of a single section */
     const val BLAME = "blame"
 
+    /** `GET /feed/` takes the filters of `FeedFilter` */
+    const val FEED_FILTERS = "feed-filters"
+
     /** presence carries the position as indexes too, so agents can see where people are */
     const val PRESENCE_INDEXES = "presence-indexes"
 }

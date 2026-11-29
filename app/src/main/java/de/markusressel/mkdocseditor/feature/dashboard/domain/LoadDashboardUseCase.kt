@@ -17,10 +17,12 @@ import javax.inject.Inject
  *
  * @param pins null when the server has no pins yet
  * @param feed null when the server has no feed yet
+ * @param feedFiltered the server took the filters, see [FeedFilters]
  */
 internal data class DashboardContent(
     val pins: PinsModel?,
     val feed: FeedPageModel?,
+    val feedFiltered: Boolean = false,
 )
 
 /**
@@ -29,12 +31,14 @@ internal data class DashboardContent(
 internal class LoadDashboardUseCase @Inject constructor(
     private val restClient: IMkDocsRestClient,
     private val dataRepository: DataRepository,
+    private val loadFeedUseCase: LoadFeedUseCase,
 ) {
     /** @throws Exception when the server could not be reached */
-    suspend operator fun invoke(): DashboardContent = coroutineScope {
+    suspend operator fun invoke(filters: FeedFilters): DashboardContent = coroutineScope {
         val pins = async { restClient.getPins().orNullIfUnsupported() }
-        val feed = async { restClient.getFeed().orNullIfUnsupported() }
-        DashboardContent(pins = pins.await(), feed = feed.await())
+        val feed = async { loadFeedUseCase.newest(filters) }
+        val (page, filtered) = feed.await()
+        DashboardContent(pins = pins.await(), feed = page, feedFiltered = filtered)
     }
 
     /**
@@ -53,12 +57,13 @@ internal class LoadDashboardUseCase @Inject constructor(
         }
     }
 
-    /** @return older entries of the feed */
-    suspend fun olderFeed(before: String): FeedPageModel = restClient.getFeed(before = before).get()
+    /** see [LoadFeedUseCase.older] */
+    suspend fun olderFeed(before: String, filters: FeedFilters, filtered: Boolean): FeedPageModel =
+        loadFeedUseCase.older(before, filters, filtered)
 }
 
 /** an older server without the endpoint answers null */
-private fun <T : Any> Result<T, com.github.kittinunf.fuel.core.FuelError>.orNullIfUnsupported(): T? = when (this) {
+internal fun <T : Any> Result<T, com.github.kittinunf.fuel.core.FuelError>.orNullIfUnsupported(): T? = when (this) {
     is Result.Success -> value
     is Result.Failure -> if (error.isUnsupportedEndpoint()) null else throw error
 }

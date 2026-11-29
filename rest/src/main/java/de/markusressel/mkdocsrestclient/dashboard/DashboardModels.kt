@@ -115,6 +115,41 @@ data class FeedPageModel(
     val next: String? = null,
 )
 
+/**
+ * Which entries `GET /feed/` answers with, on a server with the feature `feed-filters`. The server filters before it
+ * cuts the page, so the next page continues the filtered list. A null or empty value does not filter.
+ *
+ * @param kinds of [FeedKind]
+ * @param itemType `document` or `section`
+ * @param exists only entries whose item is in the tree now, so never `deleted` ones
+ * @param authors of [FeedAuthorClass]: entries with at least one such author
+ */
+data class FeedFilter(
+    val kinds: Set<String> = emptySet(),
+    val itemType: String? = null,
+    val exists: Boolean = false,
+    val authors: Set<String> = emptySet(),
+) {
+    internal fun parameters(): List<Pair<String, String>> = listOfNotNull(
+        kinds.takeIf { it.isNotEmpty() }?.let { "kind" to it.sorted().joinToString(",") },
+        itemType?.let { "itemType" to it },
+        if (exists) "exists" to "true" else null,
+        authors.takeIf { it.isNotEmpty() }?.let { "author" to it.sorted().joinToString(",") },
+    )
+}
+
+/** who an author is, for [FeedFilter.authors] */
+object FeedAuthorClass {
+    /** the account that asks */
+    const val ME = "me"
+
+    /** any other account */
+    const val OTHERS = "others"
+
+    /** changes on disk and by the server */
+    const val EXTERNAL = "external"
+}
+
 object FeedKind {
     const val EDITED = "edited"
     const val CREATED = "created"

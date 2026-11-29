@@ -2,6 +2,7 @@
 
 package de.markusressel.mkdocsrestclient
 
+import de.markusressel.mkdocsrestclient.dashboard.FeedFilter
 import de.markusressel.mkdocsrestclient.dashboard.FeedPageModel
 import de.markusressel.mkdocsrestclient.history.BlameModel
 import de.markusressel.mkdocsrestclient.history.DocumentChangesModel
@@ -278,7 +279,7 @@ class DummyMkDocsRestClient : IMkDocsRestClient {
     override suspend fun unpin(scope: PinScope, documentId: String): Result<PinsModel, FuelError> =
         Result.error(FuelError.wrap(UnsupportedOperationException("not in the demo")))
 
-    override suspend fun getFeed(before: String?, limit: Int): Result<FeedPageModel, FuelError> =
+    override suspend fun getFeed(before: String?, limit: Int, filter: FeedFilter?): Result<FeedPageModel, FuelError> =
         Result.success(FeedPageModel())
 
     override suspend fun getDocumentHistory(documentId: String, limit: Int): Result<List<HistoryEntryModel>, FuelError> =

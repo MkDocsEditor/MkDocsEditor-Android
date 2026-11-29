@@ -15,8 +15,11 @@ import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurre
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ObserveServerEventsUseCase
 import de.markusressel.mkdocseditor.feature.common.ui.compose.topbar.TopAppBarAction
 import de.markusressel.mkdocseditor.feature.dashboard.data.DashboardStore
+import de.markusressel.mkdocseditor.feature.dashboard.data.FeedFilterStore
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FamilyPinPermission
+import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedFilters
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedRow
+import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedWho
 import de.markusressel.mkdocseditor.feature.dashboard.domain.LoadDashboardUseCase
 import de.markusressel.mkdocseditor.feature.dashboard.domain.LoadHomePageUseCase
 import de.markusressel.mkdocseditor.feature.dashboard.domain.PinOutcome
@@ -70,6 +73,7 @@ internal class DashboardViewModel @Inject constructor(
     private val observeServerEventsUseCase: ObserveServerEventsUseCase,
     private val authRepository: AuthRepository,
     private val dashboardStore: DashboardStore,
+    private val feedFilterStore: FeedFilterStore,
     private val syncStatusStore: SyncStatusStore,
     private val loadDashboardUseCase: LoadDashboardUseCase,
     private val loadHomePageUseCase: LoadHomePageUseCase,
@@ -84,7 +88,7 @@ internal class DashboardViewModel @Inject constructor(
     editorResources: EditorResources,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(UiState())
+    private val _uiState = MutableStateFlow(UiState(feedFilters = feedFilterStore.load()))
     val uiState = _uiState.asStateFlow()
 
     private val _events = Channel<DashboardEvent>(Channel.BUFFERED)
@@ -103,7 +107,7 @@ internal class DashboardViewModel @Inject constructor(
         launch {
             getCurrentBackendConfigFlowUseCase().distinctUntilChanged { old, new -> old?.id == new?.id }.collect { config ->
                 olderFeed?.cancel()
-                _uiState.value = UiState(lastSync = config?.let { syncStatusStore.lastSync(it.id) })
+                _uiState.value = UiState(lastSync = config?.let { syncStatusStore.lastSync(it.id) }, feedFilters = uiState.value.feedFilters)
                 config ?: return@collect
                 showStored(config)
                 refreshAll()
@@ -129,6 +133,10 @@ internal class DashboardViewModel @Inject constructor(
                 is UiEvent.DocumentClicked -> _events.send(DashboardEvent.OpenDocument(event.documentId))
                 is UiEvent.FeedEntryClicked -> openFeedEntry(event.entry)
                 is UiEvent.FeedGroupToggled -> toggle(event.row)
+                is UiEvent.FeedWhoChosen -> changeFilters { it.copy(who = event.who) }
+                UiEvent.FeedExternalToggled -> changeFilters { it.copy(external = !it.external) }
+                is UiEvent.FeedKindToggled -> changeFilters { it.toggleKind(event.kind) }
+                UiEvent.ShowAllActivityClicked -> _events.send(DashboardEvent.OpenActivity)
                 is UiEvent.UnpinClicked -> unpin(event.scope, event.pin)
                 is UiEvent.HomePageLinkClicked -> onLinkClicked(event.href)
                 is UiEvent.TopAppBarActionClicked -> when (event.action) {
@@ -186,10 +194,20 @@ internal class DashboardViewModel @Inject constructor(
         _uiState.update { it.copy(loading = false) }
     }
 
+    private suspend fun changeFilters(change: (FeedFilters) -> FeedFilters) {
+        val filters = change(uiState.value.feedFilters)
+        if (filters == uiState.value.feedFilters) return
+        feedFilterStore.save(filters)
+        olderFeed?.cancel()
+        _uiState.update { it.copy(feedFilters = filters) }
+        refreshDashboard()
+    }
+
     private suspend fun refreshDashboard() {
         val config = currentConfig() ?: return
+        val filters = uiState.value.feedFilters
         val content = try {
-            loadDashboardUseCase()
+            loadDashboardUseCase(filters)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -198,8 +216,10 @@ internal class DashboardViewModel @Inject constructor(
             return
         }
         if (currentConfig()?.id != config.id) return
+        // the user changed the filters meanwhile, and the refresh for them shows its answer
+        if (uiState.value.feedFilters != filters) return
         olderFeed?.cancel()
-        _uiState.update { it.copy(pinsSupported = content.pins != null, feedSupported = content.feed != null) }
+        _uiState.update { it.copy(pinsSupported = content.pins != null, feedSupported = content.feed != null, feedFiltered = content.feedFiltered) }
         show(content.pins ?: PinsModel(), content.feed?.entries.orEmpty(), content.feed?.next)
         onBackendAnswered(config)
         val snapshot = DashboardSnapshotModel(
@@ -243,13 +263,14 @@ internal class DashboardViewModel @Inject constructor(
     private fun loadOlderFeed() {
         val next = uiState.value.feedNext ?: return
         if (olderFeed?.isActive == true) return
+        val filters = uiState.value.feedFilters
         olderFeed = launch {
             _uiState.update { it.copy(loadingOlder = true) }
             try {
-                val page = loadDashboardUseCase.olderFeed(next)
+                val page = loadDashboardUseCase.olderFeed(next, filters, uiState.value.feedFiltered)
                 _uiState.update { old ->
                     // a refresh in between started the feed over
-                    if (old.feedNext != next) old
+                    if (old.feedNext != next || old.feedFilters != filters) old
                     else old.copy(feed = (old.feed + page.entries).distinctBy { it.id }, feedNext = page.next)
                 }
             } catch (e: CancellationException) {
@@ -337,6 +358,8 @@ internal class DashboardViewModel @Inject constructor(
      * @param pinsSupported false for a server without pins
      * @param feedSupported false for a server without a feed
      * @param feedNext the cursor of the older changes, null when there are none
+     * @param feedFilters what the user chose to see of the feed, saved on the device
+     * @param feedFiltered the server takes [feedFilters]; without, the dashboard has no filters to choose
      * @param loading the user asked for a refresh and it still runs
      * @param lastSync when the server last answered
      * @param lastSyncFailed the server did not answer the last time
@@ -352,6 +375,8 @@ internal class DashboardViewModel @Inject constructor(
         val feed: List<FeedEntryModel> = emptyList(),
         val feedNext: String? = null,
         val feedSupported: Boolean = true,
+        val feedFilters: FeedFilters = FeedFilters(),
+        val feedFiltered: Boolean = false,
         val loadingOlder: Boolean = false,
         val loading: Boolean = false,
         val lastSync: Date? = null,
@@ -373,6 +398,10 @@ internal class DashboardViewModel @Inject constructor(
 
         /** shows or hides the single edits of a group */
         data class FeedGroupToggled(val row: FeedRow) : UiEvent
+        data class FeedWhoChosen(val who: FeedWho) : UiEvent
+        data object FeedExternalToggled : UiEvent
+        data class FeedKindToggled(val kind: String) : UiEvent
+        data object ShowAllActivityClicked : UiEvent
         data class UnpinClicked(val scope: PinScope, val pin: PinModel) : UiEvent
         data class HomePageLinkClicked(val href: String) : UiEvent
         data class TopAppBarActionClicked(val action: TopAppBarAction.FileBrowser) : UiEvent
@@ -393,6 +422,7 @@ internal sealed interface DashboardEvent {
     data class OpenAccount(val backendId: Long) : DashboardEvent
     data class OpenResource(val resourceId: String) : DashboardEvent
     data object OpenSearch : DashboardEvent
+    data object OpenActivity : DashboardEvent
     data class Toast(val text: String) : DashboardEvent
 
     /** the first time the dashboard shows, see [NotificationPermission.takeDashboardRequest] */

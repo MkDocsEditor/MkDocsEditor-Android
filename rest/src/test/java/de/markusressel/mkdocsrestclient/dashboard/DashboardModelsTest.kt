@@ -105,4 +105,19 @@ class DashboardModelsTest {
         assertEquals(snapshot, DashboardSnapshotModel.parse(snapshot.toJson()))
         assertNull(DashboardSnapshotModel.parse("not json"))
     }
+
+    @Test
+    fun `the filters of the feed become query parameters, an empty filter none`() {
+        val dashboard = FeedFilter(
+            kinds = setOf(FeedKind.MOVED, FeedKind.EDITED, FeedKind.CREATED),
+            itemType = "document",
+            exists = true,
+            authors = setOf(FeedAuthorClass.ME, FeedAuthorClass.EXTERNAL),
+        )
+        assertEquals(
+            listOf("kind" to "created,edited,moved", "itemType" to "document", "exists" to "true", "author" to "external,me"),
+            dashboard.parameters(),
+        )
+        assertEquals(emptyList(), FeedFilter().parameters())
+    }
 }

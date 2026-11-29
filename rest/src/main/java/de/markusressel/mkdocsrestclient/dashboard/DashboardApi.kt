@@ -22,8 +22,9 @@ interface DashboardApi {
     /**
      * @param before the cursor of [FeedPageModel.next], null for the newest page
      * @param limit 1 to 200
+     * @param filter only for a server with the feature `feed-filters`, null for the whole feed
      */
-    suspend fun getFeed(before: String? = null, limit: Int = 50): Result<FeedPageModel, FuelError>
+    suspend fun getFeed(before: String? = null, limit: Int = 50, filter: FeedFilter? = null): Result<FeedPageModel, FuelError>
 }
 
 class DashboardApiImpl(
@@ -39,10 +40,10 @@ class DashboardApiImpl(
     override suspend fun unpin(scope: PinScope, documentId: String): Result<PinsModel, FuelError> =
         requestManager.doRequest(url = "/pins/${scope.path}/$documentId/", method = Method.DELETE, kind = RequestKind.LongAction)
 
-    override suspend fun getFeed(before: String?, limit: Int): Result<FeedPageModel, FuelError> =
+    override suspend fun getFeed(before: String?, limit: Int, filter: FeedFilter?): Result<FeedPageModel, FuelError> =
         requestManager.doRequest(
             url = "/feed/",
-            urlParameters = listOfNotNull("limit" to limit, before?.let { "before" to it }),
+            urlParameters = listOfNotNull("limit" to limit, before?.let { "before" to it }) + filter?.parameters().orEmpty(),
             method = Method.GET,
         )
 }
