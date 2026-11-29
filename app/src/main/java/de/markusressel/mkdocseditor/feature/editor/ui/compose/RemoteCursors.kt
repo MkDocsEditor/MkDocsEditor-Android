@@ -1,13 +1,17 @@
 package de.markusressel.mkdocseditor.feature.editor.ui.compose
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.SmartToy
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -17,8 +21,12 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import de.markusressel.kodeeditor.library.compose.cursor.KodeEditorLabels
 import de.markusressel.kodeeditor.library.compose.cursor.KodeEditorRemoteCursor
+import de.markusressel.kodeeditor.library.compose.cursor.KodeEditorRemoteLabel
 import de.markusressel.mkdocseditor.feature.avatar.data.Avatar
 import de.markusressel.mkdocseditor.feature.avatar.ui.compose.UserAvatar
 import de.markusressel.mkdocsrestclient.sync.automerge.RemotePeer
@@ -63,44 +71,83 @@ internal fun remoteCursorsOf(
             caretColor = colors.caret,
             // as in the web client, and a ghost is faint here too
             selectionColor = colors.flag.copy(alpha = SELECTION_ALPHA * colors.flag.alpha),
+            name = peer.label,
+            payload = peer.labelOf(colors),
         )
     }
     return RemoteCursors(cursors, peers)
 }
 
 /**
- * The name of a user, which the editor shows above its cursor (or below, on the first line), with its profile
- * picture in front of it if it has one
+ * What the label of a user shows, as the [payload][KodeEditorRemoteCursor.payload] of their cursor. It only changes
+ * with the user, so the label is not composed again when the cursor moves.
+ *
+ * @param initials of the person, without the device, for the circle of a user without a picture
+ * @param agent an AI agent, which gets the robot in its circle, as in the list of online users
  */
-@Composable
-internal fun RemotePeerLabel(
-    name: String,
-    avatar: Avatar?,
-    colors: PeerCursorColors,
-) {
-    val style = MaterialTheme.typography.labelSmall
-    val color = colors.flag
+internal data class RemotePeerLabel(
+    val avatar: Avatar?,
+    val initials: String,
+    val agent: Boolean,
+    val colors: PeerCursorColors,
+)
 
+internal fun RemotePeer.labelOf(colors: PeerCursorColors) = RemotePeerLabel(
+    avatar = avatarModel,
+    initials = KodeEditorLabels.initialsOf(name),
+    agent = agent != null,
+    colors = colors,
+)
+
+/**
+ * The label above the cursor of another user (or below it, on the first line): the name, with the profile picture in
+ * front of it, while they move their cursor, and only the picture, the initials or the robot of an agent once they
+ * rest for 3 seconds, like in the web client
+ */
+internal val RemotePeerLabels = KodeEditorRemoteLabel(settleMs = KodeEditorLabels.SETTLE_MS) { state ->
+    val label = state.payload as? RemotePeerLabel ?: return@KodeEditorRemoteLabel
+    val colors = label.colors
+    val style = MaterialTheme.typography.labelSmall
+    // as high as the text, so the label keeps its height when it shrinks
+    val height = with(LocalDensity.current) { style.lineHeight.toDp() }
+    KodeEditorLabels.Calm(
+        state = state,
+        color = colors.flag,
+        cornerRadius = FLAG_CORNER,
+        full = {
+            RemotePeerName(name = state.name, label = label, style = style, height = height)
+        },
+        compact = {
+            KodeEditorLabels.CircleContent(
+                modifier = colors.flagOutline?.let { Modifier.border(1.dp, it, CircleShape) } ?: Modifier,
+                size = height,
+            ) {
+                RemotePeerPicture(label = label, name = state.name, style = style)
+            }
+        },
+    )
+}
+
+/** the name of a user with their picture in front of it, without the background of the flag */
+@Composable
+private fun RemotePeerName(name: String, label: RemotePeerLabel, style: TextStyle, height: Dp) {
+    val colors = label.colors
     Row(
         modifier = Modifier
-            .then(
-                colors.flagOutline?.let { Modifier.border(1.dp, it, FLAG_SHAPE) } ?: Modifier
-            )
-            .background(color = color, shape = FLAG_SHAPE)
+            .then(colors.flagOutline?.let { Modifier.border(1.dp, it, FLAG_SHAPE) } ?: Modifier)
             .padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (avatar != null) {
+        if (label.avatar != null) {
             UserAvatar(
-                // as high as the text, so the label keeps its height
                 modifier = Modifier
                     .padding(vertical = 1.dp)
-                    .size(with(LocalDensity.current) { style.lineHeight.toDp() } - 2.dp)
+                    .size(height - 2.dp)
                     // faint like the rest of the label, for ghosts
-                    .alpha(color.alpha),
+                    .alpha(colors.flag.alpha),
                 name = name,
-                color = color.copy(alpha = 1f),
-                avatar = avatar,
+                color = colors.flag.copy(alpha = 1f),
+                avatar = label.avatar,
                 textStyle = style,
             )
             Spacer(Modifier.width(2.dp))
@@ -114,7 +161,44 @@ internal fun RemotePeerLabel(
     }
 }
 
-private val FLAG_SHAPE = RoundedCornerShape(2.dp)
+/** what the circle of a resting user shows */
+@Composable
+private fun RemotePeerPicture(label: RemotePeerLabel, name: String, style: TextStyle) {
+    val colors = label.colors
+    when {
+        label.agent -> Icon(
+            imageVector = Icons.Outlined.SmartToy,
+            contentDescription = null,
+            tint = colors.flagText,
+            modifier = Modifier.fillMaxSize(0.75f),
+        )
+
+        label.avatar != null -> UserAvatar(
+            modifier = Modifier
+                .fillMaxSize()
+                .alpha(colors.flag.alpha),
+            name = name,
+            color = colors.flag.copy(alpha = 1f),
+            avatar = label.avatar,
+            textStyle = style,
+        )
+
+        else -> Text(
+            text = label.initials,
+            color = colors.flagText,
+            // two letters fit in the circle
+            style = style.copy(fontSize = style.fontSize * INITIALS_SCALE),
+            maxLines = 1,
+        )
+    }
+}
+
+private val FLAG_CORNER = 2.dp
+private val FLAG_SHAPE = RoundedCornerShape(FLAG_CORNER)
+
+/** how big the initials are in the circle, against the name */
+private const val INITIALS_SCALE = 0.8f
+
 
 /** how much the selection of another user shows */
 private const val SELECTION_ALPHA = 0.25f
