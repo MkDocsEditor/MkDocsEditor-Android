@@ -310,6 +310,7 @@ internal fun CodeEditorScreenContent(
                             sectionPath = uiState.previewSectionPath,
                             resourceLoader = previewResourceLoader,
                             onLinkClicked = { onUiEvent(CodeEditorViewModel.UiEvent.PreviewLinkClicked(it)) },
+                            onImageClicked = { onUiEvent(CodeEditorViewModel.UiEvent.PreviewImageClicked(it)) },
                             onPageMeta = { onUiEvent(CodeEditorViewModel.UiEvent.PageMetaChanged(it)) },
                             // in a split the page only lights the change up, and follows the editor there
                             change = uiState.changeJump?.target,

@@ -26,12 +26,19 @@
   }
 
   document.addEventListener('click', function (event) {
-    var anchor = event.target.closest && event.target.closest('a')
-    var href = anchor && anchor.getAttribute('href')
-    if (!href || event.defaultPrevented) return
-    if (href.charAt(0) === '#') return
-    event.preventDefault()
-    if (bridge) bridge.openLink(href)
+    if (event.defaultPrevented || !event.target.closest) return
+    var anchor = event.target.closest('a')
+    if (anchor) {
+      var href = anchor.getAttribute('href')
+      if (!href || href.charAt(0) === '#') return
+      event.preventDefault()
+      if (bridge) bridge.openLink(href)
+      return
+    }
+    // an image outside of a link: the app opens the page of the file, if it is one of the wiki
+    var image = event.target.closest('img')
+    var src = image && image.getAttribute('src')
+    if (src && bridge && bridge.openImage) bridge.openImage(src)
   })
 
   window.addEventListener(
