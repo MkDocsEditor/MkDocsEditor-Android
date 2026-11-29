@@ -40,6 +40,8 @@ import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DownloadR
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.FindParentSectionOfDocumentUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.FindParentSectionOfResourceUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.GetBacklinksUseCase
+import de.markusressel.mkdocseditor.feature.model.domain.MAX_MODEL_BYTES
+import de.markusressel.mkdocseditor.feature.model.domain.isModel
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.GetSectionItemsUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.LoadWikiTreeUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.MoveItemUseCase
@@ -465,6 +467,10 @@ internal class FileBrowserViewModel @Inject constructor(
     }
 
     private suspend fun onResourceClicked(entity: ResourceData) {
+        if (isModel(entity.name) && entity.filesize <= MAX_MODEL_BYTES) {
+            _events.send(FileBrowserEvent.OpenModel(entity.id, entity.name))
+            return
+        }
         val result = transfer { onProgress ->
             try {
                 downloadResourceUseCase.invoke(entity.id, entity.name, onProgress)
@@ -539,6 +545,7 @@ internal enum class ItemAction { Rename, Move, UsedBy, Pin, Delete }
 internal sealed class FileBrowserEvent {
     data object OpenSearch : FileBrowserEvent()
     data class OpenDocumentEditor(val documentId: String) : FileBrowserEvent()
+    data class OpenModel(val resourceId: String, val name: String) : FileBrowserEvent()
     data class Toast(val message: BrowserMessage) : FileBrowserEvent()
 
     data class OpenAccount(val backendId: Long) : FileBrowserEvent()
