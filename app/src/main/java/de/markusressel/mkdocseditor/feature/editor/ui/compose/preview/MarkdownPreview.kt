@@ -60,6 +60,7 @@ fun interface PreviewResourceLoader {
  * @param sectionPath the folder of the document (`a/b`, empty for the root), for relative paths
  * @param resourceLoader loads the wiki files that the page asks for
  * @param onLinkClicked called with the target of a clicked link, as written in the markdown
+ * @param onImageClicked called with the source of a clicked image that is not inside a link, as written in the markdown
  * @param onContentHeight with it, the page tells the height of its content in CSS pixels (dp), for a preview that
  * doesn't scroll itself but grows with its content, inside a column that scrolls. The page then wraps everything to
  * its width, never scrolls, and can't be zoomed, so that every drag goes to the column. Such a page has no scroll sync.
@@ -82,6 +83,7 @@ internal fun MarkdownPreview(
     resourceLoader: PreviewResourceLoader,
     onLinkClicked: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onImageClicked: (String) -> Unit = {},
     visible: Boolean = true,
     onContentHeight: ((Int) -> Unit)? = null,
     syncTarget: (() -> ScrollSync.PreviewTarget?)? = null,
@@ -106,6 +108,7 @@ internal fun MarkdownPreview(
     val currentText by rememberUpdatedState(text)
     val currentLoader by rememberUpdatedState(resourceLoader)
     val currentOnLinkClicked by rememberUpdatedState(onLinkClicked)
+    val currentOnImageClicked by rememberUpdatedState(onImageClicked)
     val currentVisible by rememberUpdatedState(visible)
     val currentOnContentHeight by rememberUpdatedState(onContentHeight)
     val currentSyncTarget by rememberUpdatedState(syncTarget)
@@ -167,6 +170,11 @@ internal fun MarkdownPreview(
                 @JavascriptInterface
                 fun openLink(href: String) {
                     mainHandler.post { currentOnLinkClicked(href) }
+                }
+
+                @JavascriptInterface
+                fun openImage(src: String) {
+                    mainHandler.post { currentOnImageClicked(src) }
                 }
 
                 @JavascriptInterface
