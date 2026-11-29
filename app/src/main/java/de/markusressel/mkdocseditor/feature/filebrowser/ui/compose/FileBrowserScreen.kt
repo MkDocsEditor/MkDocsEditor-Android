@@ -52,7 +52,7 @@ object FileBrowserScreen : Screen {
                     }
 
                     is FileBrowserEvent.OpenDocumentEditor -> {
-                        navigator.push(CodeEditorScreen(documentId = event.documentId))
+                        navigator.push(CodeEditorScreen(documentId = event.documentId, created = event.created))
                     }
 
                     is FileBrowserEvent.OpenResource -> {

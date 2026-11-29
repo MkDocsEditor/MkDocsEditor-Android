@@ -16,6 +16,7 @@ import de.markusressel.mkdocsrestclient.history.DocumentChangesModel
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.transformWhile
 import de.markusressel.mkdocseditor.feature.editor.domain.ChangeLocation
+import de.markusressel.mkdocseditor.feature.editor.domain.newDocumentCursor
 import de.markusressel.mkdocsrestclient.dashboard.PinScope
 import de.markusressel.mkdocseditor.feature.dashboard.domain.PinActions
 import de.markusressel.mkdocseditor.feature.common.ui.userMessage
@@ -181,6 +182,7 @@ internal class CodeEditorViewModel @Inject constructor(
     private var viewRestoreStarted = false
     private var viewRestoreDone = false
     private var viewRestoreSkipped = false
+    private var openedNew = false
     private var viewSaveJob: Job? = null
     private var viewLines: Pair<Double?, Double?> = null to null
     private var viewZoom: Float? = null
@@ -967,6 +969,11 @@ internal class CodeEditorViewModel @Inject constructor(
         changeJumpArguments.take(change)?.let { jumpToChange(it) }
     }
 
+    /** the user has just created this document: the cursor goes into its body, see [newDocumentCursor] */
+    fun onOpenedNew() {
+        openedNew = true
+    }
+
     /** a notification for the page of this editor, tapped while the editor is already there; see [onOpenedAtChange] */
     fun onChangeOpened(change: ChangeLocation) = jumpToChange(change)
 
@@ -1120,6 +1127,12 @@ internal class CodeEditorViewModel @Inject constructor(
         if (editorText.text.isEmpty()) return
         viewRestoreStarted = true
         launch {
+            val newCursor = if (openedNew) newDocumentCursor(editorText.text) else null
+            if (newCursor != null && editorText.selection.collapsed && editorText.selection.start == 0) {
+                editorText.select(newCursor, newCursor)
+                viewRestoreDone = true
+                return@launch
+            }
             val saved = if (restoreViewEnabled()) dataRepository.getView(documentId) else null
             if (saved != null && !viewRestoreSkipped && !openedByJoinLink.value && uiState.value.following == null) {
                 val placed = saved.placeIn(editorText.text)

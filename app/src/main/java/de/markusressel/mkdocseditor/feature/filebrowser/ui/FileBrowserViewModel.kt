@@ -406,7 +406,7 @@ internal class FileBrowserViewModel @Inject constructor(
                 val newDocumentId = createNewDocumentUseCase(dialog.sectionId, name)
                 reload()
                 // and open the editor right away
-                _events.send(FileBrowserEvent.OpenDocumentEditor(newDocumentId))
+                _events.send(FileBrowserEvent.OpenDocumentEditor(newDocumentId, created = true))
             }
         }
     }
@@ -523,7 +523,7 @@ internal enum class ItemAction { Rename, Move, UsedBy, Pin, Delete }
 
 internal sealed class FileBrowserEvent {
     data object OpenSearch : FileBrowserEvent()
-    data class OpenDocumentEditor(val documentId: String) : FileBrowserEvent()
+    data class OpenDocumentEditor(val documentId: String, val created: Boolean = false) : FileBrowserEvent()
     data class OpenResource(val resourceId: String) : FileBrowserEvent()
     data class Toast(val message: BrowserMessage) : FileBrowserEvent()
 
