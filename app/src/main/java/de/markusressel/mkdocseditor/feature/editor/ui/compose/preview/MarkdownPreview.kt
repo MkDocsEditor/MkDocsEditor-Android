@@ -1,5 +1,7 @@
 package de.markusressel.mkdocseditor.feature.editor.ui.compose.preview
 
+import de.markusressel.mkdocseditor.feature.editor.ui.compose.ScrollToTop
+
 import android.annotation.SuppressLint
 import android.os.Handler
 import android.os.Looper
@@ -74,6 +76,8 @@ fun interface PreviewResourceLoader {
  * @param change changed lines the page lights up for a moment, once for each new value
  * @param scrollToChange whether the page also puts the line of [change] at its top
  * @param onChangeShown called when the page has shown [change]
+ * @param scrollToTop each new request scrolls the page to its top
+ * @param onScrollToTopShown called when the page has taken [scrollToTop]
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -93,6 +97,8 @@ internal fun MarkdownPreview(
     change: ChangeTarget? = null,
     scrollToChange: Boolean = true,
     onChangeShown: (() -> Unit)? = null,
+    scrollToTop: ScrollToTop? = null,
+    onScrollToTopShown: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val palette = rememberEditorPalette()
@@ -116,6 +122,7 @@ internal fun MarkdownPreview(
     val currentOnScrolled by rememberUpdatedState(onScrolled)
     val currentOnPageMeta by rememberUpdatedState(onPageMeta)
     val currentOnChangeShown by rememberUpdatedState(onChangeShown)
+    val currentOnScrollToTopShown by rememberUpdatedState(onScrollToTopShown)
     // sent again when the page loads again before it showed it
     val pendingChange = remember { arrayOfNulls<Pair<ChangeTarget, Boolean>>(1) }
     val growsWithContent = onContentHeight != null
@@ -268,6 +275,12 @@ internal fun MarkdownPreview(
         val target = change ?: return@LaunchedEffect
         pendingChange[0] = target to scrollToChange
         webView.showChange(target, scrollToChange)
+    }
+
+    LaunchedEffect(webView, scrollToTop) {
+        val request = scrollToTop ?: return@LaunchedEffect
+        webView.evaluateJavascript("window.MkDocsPreview && MkDocsPreview.scrollToTop(${request.animate})", null)
+        currentOnScrollToTopShown()
     }
 
     AndroidView(modifier = modifier, factory = { webView })

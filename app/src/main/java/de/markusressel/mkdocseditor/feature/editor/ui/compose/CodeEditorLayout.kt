@@ -103,6 +103,8 @@ internal fun CodeEditorLayout(
     onChangeJumpShown: (CodeEditorViewModel.ChangeJump) -> Unit = {},
     onAuthorLineClicked: ((Int) -> Unit)? = null,
     onLayout: (KodeEditorLayout?) -> Unit = {},
+    scrollToTop: ScrollToTop? = null,
+    onScrollToTopShown: () -> Unit = {},
 ) {
     val currentOnLayout by rememberUpdatedState(onLayout)
     DisposableEffect(Unit) { onDispose { currentOnLayout(null) } }
@@ -156,6 +158,14 @@ internal fun CodeEditorLayout(
             }
             scrollSync.onEditorRestored()
         }
+    }
+    val currentOnScrollToTopShown by rememberUpdatedState(onScrollToTopShown)
+    LaunchedEffect(scrollToTop) {
+        val request = scrollToTop ?: return@LaunchedEffect
+        // only the view moves: the cursor, the selection and the keyboard stay as they are
+        scrollSync?.onEditorDriving()
+        viewState.scrollToLine(0, animate = request.animate)
+        currentOnScrollToTopShown()
     }
     LaunchedEffect(jumpRequest) {
         jumpRequest?.let { viewState.scrollToPosition(it.position, animate = false) }

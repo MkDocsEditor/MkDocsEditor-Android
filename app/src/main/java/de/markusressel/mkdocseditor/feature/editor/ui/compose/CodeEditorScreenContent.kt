@@ -138,6 +138,15 @@ internal fun CodeEditorScreenContent(
     val animationsOn = remember(lifecycleState) { ValueAnimator.areAnimatorsEnabled() }
     val revealAllowed = editorShown && uiState.editorSettings.animateRemoteEdits && animationsOn &&
         lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    // a tap on the title; each pane takes its request once, so a pane that comes back later does not move
+    var editorScrollToTop by remember { mutableStateOf<ScrollToTop?>(null) }
+    var previewScrollToTop by remember { mutableStateOf<ScrollToTop?>(null) }
+    val onTitleClicked = {
+        val request = ScrollToTop(animate = animationsOn)
+        val (editor, preview) = scrollToTopPanes(editorShown, previewShown, previewFollowsEditor = scrollSync.enabled && scrollSync.active)
+        if (editor) editorScrollToTop = request
+        if (preview) previewScrollToTop = request
+    }
     val currentOnRevealAllowed by rememberUpdatedState(onRevealAllowed)
     LaunchedEffect(revealAllowed) { currentOnRevealAllowed(revealAllowed) }
     // with the frames of the screen; on a rotation each one goes on where it was
@@ -210,6 +219,7 @@ internal fun CodeEditorScreenContent(
                             onUiEvent(CodeEditorViewModel.UiEvent.TopAppBarActionClicked(it))
                         },
                         windowInsets = WindowInsets(0),
+                        onTitleClicked = onTitleClicked,
                     )
                 }
             }
@@ -300,6 +310,8 @@ internal fun CodeEditorScreenContent(
                             onChangeJumpShown = { onUiEvent(CodeEditorViewModel.UiEvent.ChangeJumpShown(it)) },
                             onAuthorLineClicked = { line: Int -> onUiEvent(CodeEditorViewModel.UiEvent.AuthorLineClicked(line)) }
                                 .takeIf { uiState.blameAvailable && uiState.documentId != null },
+                            scrollToTop = editorScrollToTop,
+                            onScrollToTopShown = { editorScrollToTop = null },
                         )
                     },
                     preview = {
@@ -320,6 +332,8 @@ internal fun CodeEditorScreenContent(
                             },
                             syncTarget = { scrollSync.previewTarget },
                             onLayout = scrollSync::onPreviewLayout,
+                            scrollToTop = previewScrollToTop,
+                            onScrollToTopShown = { previewScrollToTop = null },
                             onScrolled = { scroll ->
                                 scrollSync.onPreviewScrolled(scroll)
                                 onUiEvent(CodeEditorViewModel.UiEvent.PreviewLinesChanged(visibleSourceLines(scroll)))
