@@ -9,6 +9,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
+import de.markusressel.mkdocseditor.feature.model.ui.compose.ModelPreviewScreen
 import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.hilt.getViewModel
 import cafe.adriel.voyager.navigator.LocalNavigator
@@ -52,6 +53,10 @@ object FileBrowserScreen : Screen {
 
                     is FileBrowserEvent.OpenDocumentEditor -> {
                         navigator.push(CodeEditorScreen(documentId = event.documentId))
+                    }
+
+                    is FileBrowserEvent.OpenModel -> {
+                        navigator.push(ModelPreviewScreen(event.resourceId, event.name))
                     }
 
                     is FileBrowserEvent.OpenAccount -> {

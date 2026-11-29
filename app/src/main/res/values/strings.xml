@@ -94,6 +94,12 @@
     <string name="link_picker_loading_headings">Loading the headings …</string>
     <string name="link_picker_headings_failed">The headings could not be loaded.</string>
     <string name="resource_picker_title">Insert image or file</string>
+    <string name="model_dimensions">%1$s · %2$s triangles</string>
+    <string name="model_gestures">Drag to turn, pinch to zoom, two fingers to move. Squares are 10 mm.</string>
+    <string name="model_reset_view">Whole model</string>
+    <string name="model_open_with">Open with…</string>
+    <string name="model_download_failed">The model could not be downloaded.</string>
+    <string name="model_unreadable">The model could not be read.</string>
     <string name="resource_picker_alt">Description (alt text)</string>
     <string name="resource_picker_alt_hint">From the file name</string>
     <string name="image_size">Image size</string>
