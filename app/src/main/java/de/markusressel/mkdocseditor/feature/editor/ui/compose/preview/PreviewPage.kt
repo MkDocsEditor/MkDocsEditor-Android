@@ -77,7 +77,7 @@ internal object PreviewPage {
             appendLine("--md-border-color-rgb: $rgb;")
             appendLine("--md-primary: ${theme.primary.toHex()};")
             appendLine("--md-error: ${theme.error.toHex()};")
-            appendLine("--md-mark-background: ${if (theme.dark) "#6b5a00" else "#fff3a8"};")
+            appendLine("--md-mark-background: ${theme.palette.mark.toHex()};")
             appendLine(previewCodeVariables(theme.palette))
             append("}")
         }

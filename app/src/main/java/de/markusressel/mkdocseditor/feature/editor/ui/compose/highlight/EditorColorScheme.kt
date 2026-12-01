@@ -26,6 +26,7 @@ class EditorColorScheme(private val palette: EditorPalette) : ColorScheme<SpanSt
             MarkdownRules.Italic to SpanStyle(fontStyle = FontStyle.Italic),
             MarkdownRules.Bold to SpanStyle(fontWeight = FontWeight.Bold),
             MarkdownRules.Strikethrough to SpanStyle(textDecoration = TextDecoration.LineThrough),
+            MarkdownRules.Mark to SpanStyle(background = mark),
             MarkdownRules.HtmlTag to SpanStyle(color = tag),
             MarkdownRules.HtmlAttribute to SpanStyle(color = attribute),
             MarkdownRules.HtmlAttributeValue to SpanStyle(color = string),
@@ -65,6 +66,7 @@ class EditorColorScheme(private val palette: EditorPalette) : ColorScheme<SpanSt
             TokenType.MARKER -> SpanStyle(color = keyword, fontWeight = FontWeight.Bold)
             TokenType.ADDITION -> SpanStyle(color = inserted)
             TokenType.DELETION -> SpanStyle(color = deleted)
+            TokenType.HIGHLIGHT -> SpanStyle(background = mark)
         }
     }
 

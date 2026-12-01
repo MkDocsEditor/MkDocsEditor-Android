@@ -12,6 +12,7 @@ import de.markusressel.kodehighlighter.core.rule.RuleMatch
 import de.markusressel.kodehighlighter.language.markdown.rule.BoldRule
 import de.markusressel.kodehighlighter.language.markdown.rule.HorizontalRuleRule
 import de.markusressel.kodehighlighter.language.markdown.rule.ItalicRule
+import de.markusressel.kodehighlighter.language.markdown.rule.MarkRule
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -67,6 +68,7 @@ class MkDocsMarkdownRuleBook : RegionRuleBook() {
             MarkdownRules.Italic,
             MarkdownRules.Bold,
             MarkdownRules.Strikethrough,
+            MarkdownRules.Mark,
             MarkdownRules.HtmlTag,
             MarkdownRules.HtmlAttribute,
             MarkdownRules.HtmlAttributeValue,
@@ -108,6 +110,9 @@ object MarkdownRules {
     val Italic: LanguageRule = ItalicRule
 
     val Strikethrough: LanguageRule = RegexRule("~~(?!\\s)(?:[^~\\n]+?)(?<!\\s)~~".toRegex())
+
+    /** `==marked text==` of pymdownx.mark */
+    val Mark: LanguageRule = MarkRule
 
     private val htmlTag = "</?[A-Za-z][A-Za-z0-9-]*(?:\\s[^<>\\n]*)?/?>".toRegex()
     private val htmlAttribute = "(?<=\\s)[A-Za-z_:][\\w:.-]*(?=\\s*=|\\s|/?>)".toRegex()

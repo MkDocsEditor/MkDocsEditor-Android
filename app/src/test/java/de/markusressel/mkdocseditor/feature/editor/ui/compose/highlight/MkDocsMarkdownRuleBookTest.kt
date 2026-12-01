@@ -65,6 +65,13 @@ class MkDocsMarkdownRuleBookTest {
     }
 
     @Test
+    fun `marked text is highlighted, also in a page, but not in code`() {
+        assertEquals(listOf("==marked=="), MarkdownRules.Mark.matched("==marked== a == b ===="))
+        val found = highlighted("a ==b== `==c==`\n```\n==d==\n```\n")
+        assertEquals(listOf("==b=="), found.of(MarkdownRules.Mark))
+    }
+
+    @Test
     fun `inline code`() {
         assertEquals(listOf("`a`", "``b ` c``"), MarkdownRules.InlineCode.matched("`a` and ``b ` c``"))
     }

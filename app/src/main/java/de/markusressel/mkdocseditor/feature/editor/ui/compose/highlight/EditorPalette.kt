@@ -21,6 +21,8 @@ data class EditorPalette(
     val selection: Color,
     /** the line numbers */
     val lineNumber: Color,
+    /** the background of marked text, `==like this==` */
+    val mark: Color,
 
     /** plain text */
     val text: Color,
@@ -81,6 +83,7 @@ data class EditorPalette(
             codeBackground = Color(0xFFF2F3EA),
             selection = Color(0xFFC8DEF9),
             lineNumber = Color(0xFF6B6F66),
+            mark = Color(0xFFFFF3A8),
             text = Color(0xFF1A1C18),
             comment = Color(0xFF676B62),
             keyword = Color(0xFF2340A8),
@@ -104,6 +107,7 @@ data class EditorPalette(
             codeBackground = Color(0xFF252722),
             selection = Color(0xFF263B57),
             lineNumber = Color(0xFF8A8F85),
+            mark = Color(0xFF6B5A00),
             text = Color(0xFFE3E3DC),
             comment = Color(0xFF8F948C),
             keyword = Color(0xFFD4895A),

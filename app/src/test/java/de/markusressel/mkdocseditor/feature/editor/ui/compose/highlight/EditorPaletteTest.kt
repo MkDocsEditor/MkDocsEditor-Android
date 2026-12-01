@@ -42,6 +42,13 @@ class EditorPaletteTest {
     }
 
     @Test
+    fun `marked text meets WCAG AA`() {
+        palettes.forEach { (name, palette) ->
+            assertTrue(contrastRatio(palette.text, palette.mark) >= 4.5, "$name marked text")
+        }
+    }
+
+    @Test
     fun `the palette matches the web client`() {
         // src/plugins/codeColors.ts of MkDocsEditor-Web; change both together
         assertEquals("#2340A8", EditorPalette.Light.keyword.toHex())
@@ -49,6 +56,9 @@ class EditorPaletteTest {
         assertEquals("#D4895A", EditorPalette.Dark.keyword.toHex())
         assertEquals("#252722", EditorPalette.Dark.codeBackground.toHex())
         assertEquals("#E8A36A", EditorPalette.Dark.heading.toHex())
+        // --md-mark-background of the preview, as in the web client
+        assertEquals("#FFF3A8", EditorPalette.Light.mark.toHex())
+        assertEquals("#6B5A00", EditorPalette.Dark.mark.toHex())
     }
 
     @Test
