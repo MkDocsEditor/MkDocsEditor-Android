@@ -15,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.platform.LocalContext
@@ -31,6 +32,7 @@ import com.mikepenz.iconics.compose.Image
 import com.mikepenz.iconics.typeface.IIcon
 import com.mikepenz.iconics.typeface.library.materialdesigniconic.MaterialDesignIconic
 import de.markusressel.mkdocseditor.R
+import de.markusressel.mkdocseditor.feature.editor.ui.compose.highlight.EditorColorScheme
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.rememberEditorPalette
 import de.markusressel.mkdocseditor.feature.search.domain.SearchResultItem
 import de.markusressel.mkdocseditor.feature.search.domain.SearchQuery
@@ -189,7 +191,13 @@ private fun PageMetaMatches(item: SearchResultItem.Document, query: SearchQuery)
 @Composable
 private fun Excerpt(excerpt: SearchResultItem.Document.ExcerptData) {
     val palette = rememberEditorPalette()
-    val highlightedText = highlighted(excerpt.text, excerpt.matches)
+    val colorScheme = remember(palette) { EditorColorScheme(palette) }
+    val highlightedText = highlighted(excerpt.text, excerpt.matches) {
+        // the editor's colors first, so the search term stays marked on top of them
+        excerpt.tokens.forEach { token ->
+            colorScheme.getStyles(token.rule).forEach { style -> addStyle(style(), token.range.first, token.range.last + 1) }
+        }
+    }
     Column(
         modifier = Modifier.padding(top = 4.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -223,7 +231,11 @@ private fun Excerpt(excerpt: SearchResultItem.Document.ExcerptData) {
 }
 
 @Composable
-private fun highlighted(text: String, matches: List<IntRange>): AnnotatedString {
+private fun highlighted(
+    text: String,
+    matches: List<IntRange>,
+    below: AnnotatedString.Builder.() -> Unit = {},
+): AnnotatedString {
     val style = SpanStyle(
         background = MaterialTheme.colorScheme.primaryContainer,
         color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -231,6 +243,7 @@ private fun highlighted(text: String, matches: List<IntRange>): AnnotatedString 
     )
     return buildAnnotatedString {
         append(text)
+        below()
         matches.forEach { addStyle(style, it.first, it.last + 1) }
     }
 }

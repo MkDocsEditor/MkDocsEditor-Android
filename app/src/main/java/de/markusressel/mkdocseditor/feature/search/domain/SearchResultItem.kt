@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.search.domain
 
+import de.markusressel.kodehighlighter.core.rule.LanguageRule
 import java.util.Date
 
 sealed class SearchResultItem {
@@ -34,6 +35,8 @@ sealed class SearchResultItem {
          * @param heading the heading this line is below
          * @param truncatedStart the line goes on before [text]
          * @param truncatedEnd the line goes on after [text]
+         * @param offset where [text] starts in the page
+         * @param tokens the markdown of the page in [text], as the editor colors it
          */
         data class ExcerptData(
             val text: String,
@@ -41,7 +44,12 @@ sealed class SearchResultItem {
             val heading: String? = null,
             val truncatedStart: Boolean = false,
             val truncatedEnd: Boolean = false,
+            val offset: Int = 0,
+            val tokens: List<ExcerptToken> = emptyList(),
         )
+
+        /** a part of an excerpt that [rule] of the editor's highlighting matched, as indices of the excerpt */
+        data class ExcerptToken(val rule: LanguageRule, val range: IntRange)
     }
 
     data class Section(

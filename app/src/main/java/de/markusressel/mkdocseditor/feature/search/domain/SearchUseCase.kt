@@ -12,17 +12,19 @@ import javax.inject.Singleton
 @Singleton
 internal class SearchUseCase @Inject constructor(
     private val dataRepository: DataRepository,
+    private val excerptHighlighter: ExcerptHighlighter,
 ) {
     suspend operator fun invoke(searchTerm: String): List<SearchResultItem> =
         withContext(Dispatchers.IO) {
             dataRepository.find(searchTerm).map { found ->
                 when (val item = found.item) {
                     is DocumentData -> {
-                        val matches = SearchExcerpts.find(item.searchableText, searchTerm)
+                        val content = item.searchableText
+                        val matches = SearchExcerpts.find(content, searchTerm)
                         SearchResultItem.Document(
                             documentId = item.id,
                             documentName = item.shownTitle,
-                            excerpts = matches.excerpts,
+                            excerpts = excerptHighlighter.highlight(content, matches.excerpts),
                             path = found.path,
                             modtime = item.modtime,
                             matchCount = matches.matchCount,
