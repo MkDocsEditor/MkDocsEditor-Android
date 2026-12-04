@@ -24,7 +24,10 @@ internal object SearchExcerpts {
         val headings by lazy(LazyThreadSafetyMode.NONE) { Headings.of(content) }
 
         var matchCount = 0
+        var lineStart = 0
         val excerpts = content.split('\n').mapIndexedNotNull { index, line ->
+            val offset = lineStart
+            lineStart += line.length + 1
             val occurrences = query.occurrencesIn(line)
             if (occurrences.isEmpty()) return@mapIndexedNotNull null
             matchCount += occurrences.size
@@ -32,6 +35,7 @@ internal object SearchExcerpts {
             val lineNumber = index + 1
             excerpt(
                 line = line,
+                lineOffset = offset,
                 matches = SearchQuery.merged(occurrences),
                 heading = headings.takeUnless { it.any { heading -> heading.line == lineNumber } }
                     ?.lastOrNull { it.line < lineNumber }?.text,
@@ -42,6 +46,7 @@ internal object SearchExcerpts {
 
     private fun excerpt(
         line: String,
+        lineOffset: Int,
         matches: List<IntRange>,
         heading: String?,
     ): SearchResultItem.Document.ExcerptData {
@@ -63,6 +68,7 @@ internal object SearchExcerpts {
             heading = heading,
             truncatedStart = start > contentStart,
             truncatedEnd = end < contentEnd,
+            offset = lineOffset + start,
         )
     }
 }
