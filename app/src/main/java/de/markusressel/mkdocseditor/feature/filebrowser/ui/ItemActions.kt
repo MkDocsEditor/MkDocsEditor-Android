@@ -118,7 +118,7 @@ internal class ItemActions(
             if (path == null || current == null) {
                 it.copy(unavailable = true)
             } else {
-                it.copy(path = path, audiences = current, choice = AudienceChoice.of(current.audiences.audienceOf(path).own))
+                it.copy(path = path, audiences = current, choice = AudienceChoice.of(current.audienceOf(path).own))
             }
         }
     }

@@ -50,4 +50,12 @@ class FeedAudiencesTest {
     fun `only whole folder names match, not the start of a name`() {
         assertFalse(settings.audienceOf("Organisation").narrowed)
     }
+
+    @Test
+    fun `an audience of only accounts that are gone counts as everyone, as on the server`() {
+        assertTrue(settings.audienceOf("Orga/Team", active = setOf("a2", "a3")).narrowed)
+        assertFalse(settings.audienceOf("Orga/Team", active = setOf("a3")).narrowed)
+        // a reader gets no accounts, and so can not tell
+        assertTrue(settings.audienceOf("Orga/Team", active = null).narrowed)
+    }
 }

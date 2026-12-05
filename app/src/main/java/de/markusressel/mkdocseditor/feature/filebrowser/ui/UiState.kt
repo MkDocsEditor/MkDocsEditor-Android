@@ -122,7 +122,7 @@ internal sealed interface DialogState {
         val forbidden: Boolean = false,
         val working: Boolean = false,
     ) : DialogState {
-        val folder: FolderAudience? get() = path?.let { audiences?.audiences?.audienceOf(it) }
+        val folder: FolderAudience? get() = path?.let { audiences?.audienceOf(it) }
 
         /** readers get no accounts to choose from */
         val mayChange: Boolean get() = audiences?.accounts?.isNotEmpty() == true
@@ -201,7 +201,7 @@ internal data class UiState(
 ) {
     /** @return who sees the changes of [section], a subfolder of the open one, in the feed, null when everyone does */
     fun narrowedFeedAudience(section: SectionData): FeedAudience.Only? {
-        val audiences = feedAudiences?.audiences?.takeIf { it.isNotEmpty() } ?: return null
+        val audiences = feedAudiences?.takeIf { it.audiences.isNotEmpty() } ?: return null
         val path = (currentSectionPath.drop(1).map { it.name } + section.name).joinToString("/")
         return audiences.audienceOf(path).effective as? FeedAudience.Only
     }

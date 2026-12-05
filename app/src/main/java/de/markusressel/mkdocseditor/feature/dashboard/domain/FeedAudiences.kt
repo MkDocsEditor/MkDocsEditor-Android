@@ -36,18 +36,28 @@ internal data class FolderAudience(
     val narrowed: Boolean get() = effective is FeedAudience.Only
 }
 
-internal fun FeedAudienceModel.audience(): FeedAudience =
-    if (everyone || accountIds.isEmpty()) FeedAudience.Everyone else FeedAudience.Only(accountIds)
+/** @param active the ids of the active accounts, null when they are not known (a reader gets none) */
+internal fun FeedAudienceModel.audience(active: Set<String>? = null): FeedAudience = when {
+    everyone || accountIds.isEmpty() -> FeedAudience.Everyone
+    // the server counts an audience of only deleted accounts as everyone
+    active != null && accountIds.none { it in active } -> FeedAudience.Everyone
+    else -> FeedAudience.Only(accountIds)
+}
+
+/** see [audienceOf], with the accounts of the answer as the active ones */
+internal fun FeedAudiencesModel.audienceOf(path: String): FolderAudience =
+    audiences.audienceOf(path, accounts.mapNotNull { it.accountId }.toSet().takeIf { it.isNotEmpty() })
 
 /**
  * The nearest setting at or above a folder wins, as on the server
  *
  * @param path of the folder below the root, like `a/b`, empty for the root
+ * @param active the ids of the active accounts, null when they are not known
  */
-internal fun List<FeedAudienceModel>.audienceOf(path: String): FolderAudience {
+internal fun List<FeedAudienceModel>.audienceOf(path: String, active: Set<String>? = null): FolderAudience {
     val clean = path.trim('/')
     val byPath = associateBy { it.path.trim('/') }
-    val own = byPath[clean]?.audience()
+    val own = byPath[clean]?.audience(active)
     val above = clean.split('/').filter { it.isNotEmpty() }.let { parts ->
         // the folders above, the nearest first, the root last
         (parts.size - 1 downTo 0).map { parts.take(it).joinToString("/") }
@@ -55,7 +65,7 @@ internal fun List<FeedAudienceModel>.audienceOf(path: String): FolderAudience {
     val parent = above.firstNotNullOfOrNull { byPath[it] }
     return FolderAudience(
         own = own,
-        inherited = parent?.audience() ?: FeedAudience.Everyone,
+        inherited = parent?.audience(active) ?: FeedAudience.Everyone,
         inheritedFrom = parent?.path?.trim('/'),
     )
 }
