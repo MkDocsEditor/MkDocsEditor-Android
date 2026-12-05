@@ -18,6 +18,10 @@ internal object SearchExcerpts {
         val excerpts: List<SearchResultItem.Document.ExcerptData>,
     )
 
+    /** the web client ranks the lines the same way: the whole term, then the most words, then the first line */
+    private class Ranked(val excerpt: SearchResultItem.Document.ExcerptData, val phrase: Boolean, val wordCount: Int)
+
+    /** @return the matching lines, the best first */
     fun find(content: String, searchTerm: String): Result {
         val query = SearchQuery(searchTerm)
         // only when a line matches: finding the headings is the expensive part
@@ -25,7 +29,7 @@ internal object SearchExcerpts {
 
         var matchCount = 0
         var lineStart = 0
-        val excerpts = content.split('\n').mapIndexedNotNull { index, line ->
+        val ranked = content.split('\n').mapIndexedNotNull { index, line ->
             val offset = lineStart
             lineStart += line.length + 1
             val occurrences = query.occurrencesIn(line)
@@ -33,14 +37,23 @@ internal object SearchExcerpts {
             matchCount += occurrences.size
 
             val lineNumber = index + 1
-            excerpt(
+            val phrase = query.phraseIn(line)
+            val matches = SearchQuery.merged(occurrences)
+            val excerpt = excerpt(
                 line = line,
                 lineOffset = offset,
-                matches = SearchQuery.merged(occurrences),
+                matches = matches,
+                // the whole term, when it is there
+                anchor = phrase?.takeIf { query.hasSeveralWords } ?: matches.first(),
                 heading = headings.takeUnless { it.any { heading -> heading.line == lineNumber } }
                     ?.lastOrNull { it.line < lineNumber }?.text,
             )
+            Ranked(excerpt, phrase != null, query.wordCountIn(line))
         }
+        // the lines with the whole term first, so a page does not seem to miss it when its first lines have one word
+        val excerpts = ranked
+            .sortedWith(compareByDescending<Ranked> { it.phrase }.thenByDescending { it.wordCount })
+            .map { it.excerpt }
         return Result(matchCount, excerpts)
     }
 
@@ -48,14 +61,14 @@ internal object SearchExcerpts {
         line: String,
         lineOffset: Int,
         matches: List<IntRange>,
+        anchor: IntRange,
         heading: String?,
     ): SearchResultItem.Document.ExcerptData {
         val contentStart = lineMarker.find(line)?.range?.last?.plus(1) ?: 0
         val contentEnd = line.trimEnd().length
-        val first = matches.first()
 
-        var start = (first.first - CHARS_BEFORE_MATCH).coerceAtLeast(contentStart.coerceAtMost(first.first))
-        var end = (first.last + 1 + CHARS_AFTER_MATCH).coerceAtMost(contentEnd).coerceAtLeast(first.last + 1)
+        var start = (anchor.first - CHARS_BEFORE_MATCH).coerceAtLeast(contentStart.coerceAtMost(anchor.first))
+        var end = (anchor.last + 1 + CHARS_AFTER_MATCH).coerceAtMost(contentEnd).coerceAtLeast(anchor.last + 1)
         // never cut an emoji in half
         if (start > 0 && line[start].isLowSurrogate()) start--
         if (end < line.length && line[end - 1].isHighSurrogate()) end++

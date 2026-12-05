@@ -22,6 +22,38 @@ class SearchExcerptsTest {
     }
 
     @Test
+    fun `lines with the whole term come first, then lines with more of its words, as in the web client`() {
+        val content = """
+            # SmartScreen Entrance
+
+            The monitor's stand is from the old desk.
+            Cable to the monitor's input, along the wall.
+            Distance from the wall to the monitor's back: about 8.5 (magnet)
+
+            ## The monitor's back (from iiyama's product photos)
+        """.trimIndent()
+        val excerpts = SearchExcerpts.find(content, "monitor's back").excerpts.take(2)
+        assertEquals(
+            listOf("rom the wall to the monitor's back: about 8.5 (magnet)", "The monitor's back (from iiyama's product photos)"),
+            excerpts.map { it.text },
+        )
+        assertEquals(listOf("SmartScreen Entrance", null), excerpts.map { it.heading })
+    }
+
+    @Test
+    fun `lines with the same words keep their order, also for one word`() {
+        val content = "Apfel\nBirne\nBirne und Apfel\nApfel und Birne\nApfel Birne"
+        assertEquals(
+            listOf("Apfel Birne", "Birne und Apfel", "Apfel und Birne", "Apfel"),
+            SearchExcerpts.find(content, "apfel birne").excerpts.take(4).map { it.text },
+        )
+        assertEquals(
+            listOf("Apfel", "Birne und Apfel", "Apfel und Birne", "Apfel Birne"),
+            SearchExcerpts.find(content, "apfel").excerpts.map { it.text },
+        )
+    }
+
+    @Test
     fun `several matches in a line are one excerpt but all count`() {
         val result = SearchExcerpts.find("ab ab\nnothing\nab", "ab")
         assertEquals(3, result.matchCount)
