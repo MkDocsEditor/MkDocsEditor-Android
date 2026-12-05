@@ -3,6 +3,9 @@ package de.markusressel.mkdocseditor.feature.filebrowser.ui
 import de.markusressel.mkdocsrestclient.dashboard.PinScope
 import de.markusressel.mkdocseditor.feature.dashboard.domain.PinOutcome
 import de.markusressel.mkdocseditor.feature.dashboard.domain.PinActions
+import de.markusressel.mkdocseditor.feature.dashboard.domain.AudienceOutcome
+import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudienceActions
+import de.markusressel.mkdocseditor.feature.dashboard.domain.audienceOf
 import de.markusressel.mkdocseditor.feature.common.ui.userMessage
 import com.github.ajalt.timberkt.Timber
 import com.github.kittinunf.fuel.core.FuelError
@@ -35,6 +38,7 @@ internal class DialogSlot(
  * count it as open: the dialog then says whether others have it open, and deletes with force
  * @param onDeleted after the item is gone
  * @param pins pins pages to the dashboard, null where that is not offered
+ * @param audiences sets who sees the changes of a folder in the feed, null where that is not offered
  */
 internal class ItemActions(
     private val state: DialogSlot,
@@ -47,6 +51,7 @@ internal class ItemActions(
     private val ownConnection: Boolean = false,
     private val onDeleted: suspend (WikiItem) -> Unit = {},
     private val pins: PinActions? = null,
+    private val audiences: FeedAudienceActions? = null,
 ) {
     /** @param openElsewhere the screen knows that others have [item] open right now */
     suspend fun onActionClicked(item: WikiItem, action: ItemAction, openElsewhere: Boolean = false) {
@@ -55,6 +60,7 @@ internal class ItemActions(
             ItemAction.Move -> startMove(item)
             ItemAction.UsedBy -> showBacklinks(item)
             ItemAction.Pin -> showPins(item)
+            ItemAction.FeedAudience -> showAudience(item)
             ItemAction.Delete -> confirmDelete(item, openElsewhere)
         }
     }
@@ -99,6 +105,63 @@ internal class ItemActions(
             val allowed = pins.familyPermission.refresh()
             updatePinDialog(dialog.item) { it.copy(mayPinForEveryone = allowed != false) }
         }
+    }
+
+    private suspend fun showAudience(item: WikiItem) {
+        val audiences = audiences ?: return
+        val section = item as? WikiItem.Section ?: return
+        showDialog(DialogState.FeedAudienceSetting(item))
+        val tree = loadTree()
+        val path = tree?.section(section.id)?.let { tree.pathOf(it) }
+        val current = path?.let { audiences.current() }
+        updateAudienceDialog(item) {
+            if (path == null || current == null) {
+                it.copy(unavailable = true)
+            } else {
+                it.copy(path = path, audiences = current, choice = AudienceChoice.of(current.audiences.audienceOf(path).own))
+            }
+        }
+    }
+
+    fun chooseAudience(choice: AudienceChoice) = state.update { old ->
+        if (old is DialogState.FeedAudienceSetting && old.mayChange && !old.working) old.copy(choice = choice, forbidden = false) else old
+    }
+
+    /**
+     * Sends the choice of the audience dialog and closes it
+     *
+     * @throws Exception when the server fails, the dialog stays open then
+     */
+    suspend fun saveAudience() {
+        val audiences = audiences ?: return
+        val dialog = state.value as? DialogState.FeedAudienceSetting ?: return
+        if (!dialog.canSave) return
+        val folder = dialog.folder ?: return
+        val choice = dialog.choice ?: return
+        if (choice == AudienceChoice.of(folder.own)) {
+            closeAudienceDialog(dialog.item)
+            return
+        }
+        updateAudienceDialog(dialog.item) { it.copy(working = true, forbidden = false) }
+        val outcome = try {
+            audiences.set(dialog.item.id, choice.toAudience())
+        } catch (e: Exception) {
+            updateAudienceDialog(dialog.item) { it.copy(working = false) }
+            throw e
+        }
+        when (outcome) {
+            is AudienceOutcome.Changed -> closeAudienceDialog(dialog.item)
+            AudienceOutcome.Forbidden -> updateAudienceDialog(dialog.item) { it.copy(working = false, forbidden = true) }
+        }
+    }
+
+    private fun updateAudienceDialog(item: WikiItem, update: (DialogState.FeedAudienceSetting) -> DialogState.FeedAudienceSetting) =
+        state.update { old ->
+            if (old is DialogState.FeedAudienceSetting && old.item.id == item.id) update(old) else old
+        }
+
+    private fun closeAudienceDialog(item: WikiItem) = state.update { old ->
+        if (old is DialogState.FeedAudienceSetting && old.item.id == item.id) null else old
     }
 
     private suspend fun startMove(item: WikiItem) {

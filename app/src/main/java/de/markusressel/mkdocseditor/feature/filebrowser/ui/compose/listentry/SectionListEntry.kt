@@ -1,6 +1,9 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.listentry
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -8,6 +11,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,7 +38,8 @@ internal fun SectionListEntry(
     item: SectionData,
     onClick: (SectionData) -> Unit,
     onLongClick: (SectionData) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    feedAudience: String? = null,
 ) {
     ElevatedCard(
         modifier = Modifier
@@ -51,12 +58,26 @@ internal fun SectionListEntry(
             modifier = Modifier.padding(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Image(
-                modifier = Modifier
-                    .size(32.dp),
-                asset = MaterialDesignIconic.Icon.gmi_folder,
-                colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.sectionBackgroundColor),
-            )
+            Box(modifier = Modifier.size(32.dp)) {
+                Image(
+                    modifier = Modifier.size(32.dp),
+                    asset = MaterialDesignIconic.Icon.gmi_folder,
+                    colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.sectionBackgroundColor),
+                )
+                if (feedAudience != null) {
+                    // only some accounts see its changes in "What's going on"
+                    Icon(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(16.dp)
+                            .background(MaterialTheme.colorScheme.surface, CircleShape)
+                            .padding(2.dp),
+                        imageVector = Icons.Outlined.VisibilityOff,
+                        contentDescription = stringResource(R.string.section_feed_audience_narrowed, feedAudience),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
 
             Column {
                 Text(
@@ -106,7 +127,8 @@ private fun SectionListEntryPreview() {
                 resources = listOf()
             ),
             onClick = {},
-            onLongClick = {}
+            onLongClick = {},
+            feedAudience = "only Anna, Ben",
         )
     }
 }

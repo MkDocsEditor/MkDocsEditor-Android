@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import de.markusressel.mkdocseditor.R
+import de.markusressel.mkdocseditor.auth.api.ServerFeature
+import de.markusressel.mkdocseditor.feature.common.data.ServerFeatures
 import de.markusressel.mkdocseditor.extensions.common.android.launch
 import de.markusressel.mkdocseditor.feature.activity.domain.LoadActivityUseCase
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedRow
@@ -37,6 +39,7 @@ internal class ActivityViewModel @Inject constructor(
     private val loadActivityUseCase: LoadActivityUseCase,
     private val mainNavigationRequests: MainNavigationRequests,
     private val wikiTreeHolder: WikiTreeHolder,
+    private val features: ServerFeatures,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(UiState())
@@ -50,6 +53,9 @@ internal class ActivityViewModel @Inject constructor(
     init {
         refresh()
         launch {
+            if (features.has(ServerFeature.FEED_AUDIENCE)) _uiState.update { it.copy(hiddenSupported = true) }
+        }
+        launch {
             // folders are found by their path, see [target]
             if (wikiTreeHolder.tree.value == null) wikiTreeHolder.loadStored()
             wikiTreeHolder.tree.collect { tree -> _uiState.update { it.copy(tree = tree) } }
@@ -62,6 +68,10 @@ internal class ActivityViewModel @Inject constructor(
             UiEvent.LoadOlder -> loadOlder()
             is UiEvent.EntryClicked -> launch { open(event.entry) }
             is UiEvent.GroupToggled -> toggle(event.row)
+            is UiEvent.ShowHiddenChanged -> {
+                _uiState.update { it.copy(showHidden = event.show) }
+                refresh()
+            }
         }
     }
 
@@ -70,7 +80,7 @@ internal class ActivityViewModel @Inject constructor(
         loadJob = launch {
             _uiState.update { it.copy(loading = true) }
             try {
-                val page = loadActivityUseCase(before = null)
+                val page = loadActivityUseCase(before = null, includeHidden = uiState.value.showHidden)
                 _uiState.update { it.copy(entries = page.entries, next = page.next, failed = false) }
             } catch (e: CancellationException) {
                 throw e
@@ -89,7 +99,7 @@ internal class ActivityViewModel @Inject constructor(
         loadJob = launch {
             _uiState.update { it.copy(loadingOlder = true) }
             try {
-                val page = loadActivityUseCase(before = next)
+                val page = loadActivityUseCase(before = next, includeHidden = uiState.value.showHidden)
                 _uiState.update { old -> old.copy(entries = (old.entries + page.entries).distinctBy { it.id }, next = page.next) }
             } catch (e: CancellationException) {
                 throw e
@@ -127,6 +137,8 @@ internal class ActivityViewModel @Inject constructor(
      * @param failed the newest page could not be loaded
      * @param expanded the entries of the groups the user opened, see the dashboard
      * @param tree to find folders, null while it is not known
+     * @param hiddenSupported the server hides the changes of some folders from some accounts, see [showHidden]
+     * @param showHidden also the entries hidden from the account, dimmed; not kept between visits, like on the web
      */
     data class UiState(
         val entries: List<FeedEntryModel> = emptyList(),
@@ -136,6 +148,8 @@ internal class ActivityViewModel @Inject constructor(
         val failed: Boolean = false,
         val expanded: Set<String> = emptySet(),
         val tree: WikiTree? = null,
+        val hiddenSupported: Boolean = false,
+        val showHidden: Boolean = false,
     ) {
         fun opens(entry: FeedEntryModel): Boolean = entry.target(tree) != null
 
@@ -150,6 +164,7 @@ internal class ActivityViewModel @Inject constructor(
         data object LoadOlder : UiEvent
         data class EntryClicked(val entry: FeedEntryModel) : UiEvent
         data class GroupToggled(val row: FeedRow) : UiEvent
+        data class ShowHiddenChanged(val show: Boolean) : UiEvent
     }
 
     sealed interface ActivityEvent {

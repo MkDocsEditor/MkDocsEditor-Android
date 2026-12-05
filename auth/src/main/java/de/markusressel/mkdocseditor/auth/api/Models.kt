@@ -246,6 +246,9 @@ object ServerFeature {
 
     /** the search history of each account, `GET /search-history/` and `POST /search-history/sync/` */
     const val SEARCH_HISTORY = "search-history"
+
+    /** folders have an audience in the feed, see `FeedAudienceApi`; `GET /feed/` takes `hidden=include` */
+    const val FEED_AUDIENCE = "feed-audience"
 }
 
 /** POST /auth/access-requests/. The token is only shown once. */

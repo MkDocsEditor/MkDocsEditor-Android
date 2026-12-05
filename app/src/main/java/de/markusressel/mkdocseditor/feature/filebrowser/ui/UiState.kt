@@ -1,6 +1,11 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui
 
 import de.markusressel.mkdocsrestclient.dashboard.PinsModel
+import de.markusressel.mkdocsrestclient.dashboard.FeedAudiencesModel
+import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudience
+import de.markusressel.mkdocseditor.feature.dashboard.domain.FolderAudience
+import de.markusressel.mkdocseditor.feature.dashboard.domain.audienceOf
+import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionData
 import de.markusressel.mkdocsrestclient.dashboard.PinScope
 import java.util.Date
 import androidx.annotation.StringRes
@@ -18,12 +23,16 @@ import de.markusressel.mkdocsrestclient.reference.MoveResultModel
 
 enum class NewItemKind { Document, Section }
 
-sealed interface DialogState {
+internal sealed interface DialogState {
     /** @param sectionId the folder the new item goes into */
     data class CreateItem(val kind: NewItemKind, val sectionId: String) : DialogState
 
-    /** what can be done with an item: rename, move, see what links to it, delete */
-    data class ItemActions(val item: WikiItem) : DialogState
+    /**
+     * what can be done with an item: rename, move, see what links to it, delete
+     *
+     * @param feedAudience offers to set who sees the changes of a folder in the feed
+     */
+    data class ItemActions(val item: WikiItem, val feedAudience: Boolean = false) : DialogState
 
     /**
      * Moving or renaming an item. The user picks a target (or a new name), then sees a preview
@@ -93,6 +102,57 @@ sealed interface DialogState {
             return list.any { it.documentId == item.id }
         }
     }
+
+    /**
+     * Who sees the changes of a folder in "What's going on". The pages stay visible for everyone.
+     *
+     * @param path of the folder, null while it is not known
+     * @param audiences null while loading
+     * @param unavailable the settings could not be loaded (no connection)
+     * @param choice what the dialog shows as chosen, null until [audiences] is there
+     * @param forbidden the last change was refused: only editors and admins change it
+     * @param working true while a change runs
+     */
+    data class FeedAudienceSetting(
+        val item: WikiItem,
+        val path: String? = null,
+        val audiences: FeedAudiencesModel? = null,
+        val unavailable: Boolean = false,
+        val choice: AudienceChoice? = null,
+        val forbidden: Boolean = false,
+        val working: Boolean = false,
+    ) : DialogState {
+        val folder: FolderAudience? get() = path?.let { audiences?.audiences?.audienceOf(it) }
+
+        /** readers get no accounts to choose from */
+        val mayChange: Boolean get() = audiences?.accounts?.isNotEmpty() == true
+
+        val canSave: Boolean
+            get() = mayChange && !working && choice != null && (choice !is AudienceChoice.Only || choice.accountIds.isNotEmpty())
+    }
+}
+
+/** the choice of the audience dialog */
+internal sealed interface AudienceChoice {
+    /** no setting of its own, like the folder above */
+    data object Inherit : AudienceChoice
+    data object Everyone : AudienceChoice
+    data class Only(val accountIds: Set<String>) : AudienceChoice
+
+    /** @return the setting to send, null to remove the own one */
+    fun toAudience(): FeedAudience? = when (this) {
+        Inherit -> null
+        Everyone -> FeedAudience.Everyone
+        is Only -> FeedAudience.Only(accountIds.sorted())
+    }
+
+    companion object {
+        fun of(own: FeedAudience?): AudienceChoice = when (own) {
+            null -> Inherit
+            FeedAudience.Everyone -> Everyone
+            is FeedAudience.Only -> Only(own.accountIds.toSet())
+        }
+    }
 }
 
 /**
@@ -135,7 +195,17 @@ internal data class UiState(
 
     /** the upload or download that runs */
     val transfer: TransferProgress? = null,
+
+    /** the audiences of the folders in the feed, null on a server without them or before they are known */
+    val feedAudiences: FeedAudiencesModel? = null,
 ) {
+    /** @return who sees the changes of [section], a subfolder of the open one, in the feed, null when everyone does */
+    fun narrowedFeedAudience(section: SectionData): FeedAudience.Only? {
+        val audiences = feedAudiences?.audiences?.takeIf { it.isNotEmpty() } ?: return null
+        val path = (currentSectionPath.drop(1).map { it.name } + section.name).joinToString("/")
+        return audiences.audienceOf(path).effective as? FeedAudience.Only
+    }
+
     val canGoUp: Boolean get() = currentSectionPath.size > 1
 
     /**
@@ -203,6 +273,7 @@ internal fun placeOfLoadFailure(contentShown: Boolean, userAsked: Boolean): Load
 internal sealed interface BrowserMessage {
     data object NotAvailableOffline : BrowserMessage
     data object RenamedWithoutLinks : BrowserMessage
+    data object AudienceChangeFailed : BrowserMessage
     data class Moved(val newPath: String, val documents: Int) : BrowserMessage
 
     /** a move failed after its dialog was closed */

@@ -142,6 +142,7 @@ class TreeChangesTest {
         assertEquals(ServerEvent.PinsChanged, serverEventOf("""{"type":"pins-changed"}"""))
         assertEquals(ServerEvent.FeedChanged, serverEventOf("""{"type":"feed-changed"}"""))
         assertEquals(ServerEvent.SearchHistoryChanged, serverEventOf("""{"type":"search-history-changed"}"""))
+        assertEquals(ServerEvent.FeedAudiencesChanged, serverEventOf("""{"type":"feed-audiences-changed"}"""))
         assertNull(serverEventOf("""{"type":"heartbeat"}"""))
         assertNull(serverEventOf("""{"type":"online","documents":[]}"""))
     }

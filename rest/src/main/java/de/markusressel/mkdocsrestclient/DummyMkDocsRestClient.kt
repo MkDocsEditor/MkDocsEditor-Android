@@ -2,6 +2,7 @@
 
 package de.markusressel.mkdocsrestclient
 
+import de.markusressel.mkdocsrestclient.dashboard.FeedAudiencesModel
 import de.markusressel.mkdocsrestclient.dashboard.FeedFilter
 import de.markusressel.mkdocsrestclient.dashboard.FeedPageModel
 import de.markusressel.mkdocsrestclient.history.BlameModel
@@ -283,6 +284,14 @@ class DummyMkDocsRestClient : IMkDocsRestClient {
 
     override suspend fun getFeed(before: String?, limit: Int, filter: FeedFilter?): Result<FeedPageModel, FuelError> =
         Result.success(FeedPageModel())
+
+    override suspend fun getFeedAudiences(): Result<FeedAudiencesModel, FuelError> = Result.success(FeedAudiencesModel())
+
+    override suspend fun setFeedAudience(sectionId: String, accountIds: List<String>?): Result<FeedAudiencesModel, FuelError> =
+        Result.error(FuelError.wrap(UnsupportedOperationException("not in the demo")))
+
+    override suspend fun removeFeedAudience(sectionId: String): Result<FeedAudiencesModel, FuelError> =
+        Result.error(FuelError.wrap(UnsupportedOperationException("not in the demo")))
 
     override suspend fun getSearchHistory(): Result<SearchHistoryModel, FuelError> = Result.success(SearchHistoryModel())
 

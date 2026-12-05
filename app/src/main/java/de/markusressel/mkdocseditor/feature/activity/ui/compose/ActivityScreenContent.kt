@@ -1,6 +1,14 @@
 package de.markusressel.mkdocseditor.feature.activity.ui.compose
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Switch
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -44,19 +52,47 @@ internal fun ActivityScreenContent(uiState: UiState, onUiEvent: (UiEvent) -> Uni
             onRefresh = { onUiEvent(UiEvent.Refresh) },
         ) {
             val now = remember(uiState.entries) { Date() }
+            val hiddenDescription = stringResource(R.string.activity_hidden_entry)
             LazyColumn(modifier = Modifier.fillMaxSize()) {
+                if (uiState.hiddenSupported) {
+                    item(key = "show-hidden") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("activity-show-hidden")
+                                .toggleable(
+                                    value = uiState.showHidden,
+                                    role = Role.Switch,
+                                    onValueChange = { onUiEvent(UiEvent.ShowHiddenChanged(it)) },
+                                )
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(modifier = Modifier.weight(1f), text = stringResource(R.string.activity_show_hidden))
+                            Switch(checked = uiState.showHidden, onCheckedChange = null)
+                        }
+                    }
+                }
                 if (!uiState.loading && uiState.entries.isEmpty()) {
                     item { Hint(if (uiState.failed) R.string.activity_failed else R.string.activity_empty) }
                 }
                 items(uiState.rows, key = { it.newest.id }) { row ->
-                    FeedRows(
-                        rows = listOf(row),
-                        now = now,
-                        isExpanded = uiState::isExpanded,
-                        onEntryClicked = { onUiEvent(UiEvent.EntryClicked(it)) },
-                        onToggle = { onUiEvent(UiEvent.GroupToggled(it)) },
-                        tappable = uiState::opens,
-                    )
+                    // the entries of a row are of one page, so all of them are hidden or none
+                    val hidden = row.newest.hidden
+                    Box(
+                        modifier = Modifier
+                            .alpha(if (hidden) HIDDEN_ALPHA else 1f)
+                            .semantics { if (hidden) stateDescription = hiddenDescription },
+                    ) {
+                        FeedRows(
+                            rows = listOf(row),
+                            now = now,
+                            isExpanded = uiState::isExpanded,
+                            onEntryClicked = { onUiEvent(UiEvent.EntryClicked(it)) },
+                            onToggle = { onUiEvent(UiEvent.GroupToggled(it)) },
+                            tappable = uiState::opens,
+                        )
+                    }
                 }
                 if (uiState.next != null) {
                     item {
@@ -71,6 +107,8 @@ internal fun ActivityScreenContent(uiState: UiState, onUiEvent: (UiEvent) -> Uni
         }
     }
 }
+
+private const val HIDDEN_ALPHA = 0.6f
 
 @Composable
 private fun Hint(text: Int) {
@@ -90,9 +128,11 @@ private fun ActivityScreenContentPreview() {
         ActivityScreenContent(
             uiState = UiState(
                 loading = false,
+                hiddenSupported = true,
+                showHidden = true,
                 entries = listOf(
                     FeedEntryModel(id = "1", time = Date(), kind = FeedKind.DELETED, itemType = "document", path = "Garten/Beet.md", authors = listOf(anna)),
-                    FeedEntryModel(id = "2", time = Date(), kind = FeedKind.CREATED, itemType = "section", documentId = "s1", path = "Garten", authors = listOf(anna)),
+                    FeedEntryModel(id = "2", time = Date(), kind = FeedKind.CREATED, itemType = "section", documentId = "s1", path = "Garten", authors = listOf(anna), hidden = true),
                 ),
             ),
             onUiEvent = {},

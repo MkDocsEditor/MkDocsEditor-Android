@@ -1,0 +1,127 @@
+package de.markusressel.mkdocseditor.feature.dashboard.domain
+
+import com.github.kittinunf.result.Result
+import de.markusressel.mkdocseditor.auth.api.ServerFeature
+import de.markusressel.mkdocseditor.feature.common.data.ServerFeatures
+import de.markusressel.mkdocsrestclient.IMkDocsRestClient
+import de.markusressel.mkdocsrestclient.dashboard.FeedAudienceModel
+import de.markusressel.mkdocsrestclient.dashboard.FeedAudiencesModel
+import timber.log.Timber
+import javax.inject.Inject
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** who sees the changes of a folder in "What's going on" */
+internal sealed interface FeedAudience {
+    data object Everyone : FeedAudience
+
+    /** @param accountIds never empty */
+    data class Only(val accountIds: List<String>) : FeedAudience
+}
+
+/**
+ * The audience of one folder
+ *
+ * @param own the setting of the folder itself, null when it has none
+ * @param inherited what it has without its own setting
+ * @param inheritedFrom the path of the folder [inherited] comes from, null when no folder above has a setting
+ */
+internal data class FolderAudience(
+    val own: FeedAudience?,
+    val inherited: FeedAudience,
+    val inheritedFrom: String?,
+) {
+    val effective: FeedAudience get() = own ?: inherited
+
+    val narrowed: Boolean get() = effective is FeedAudience.Only
+}
+
+internal fun FeedAudienceModel.audience(): FeedAudience =
+    if (everyone || accountIds.isEmpty()) FeedAudience.Everyone else FeedAudience.Only(accountIds)
+
+/**
+ * The nearest setting at or above a folder wins, as on the server
+ *
+ * @param path of the folder below the root, like `a/b`, empty for the root
+ */
+internal fun List<FeedAudienceModel>.audienceOf(path: String): FolderAudience {
+    val clean = path.trim('/')
+    val byPath = associateBy { it.path.trim('/') }
+    val own = byPath[clean]?.audience()
+    val above = clean.split('/').filter { it.isNotEmpty() }.let { parts ->
+        // the folders above, the nearest first, the root last
+        (parts.size - 1 downTo 0).map { parts.take(it).joinToString("/") }
+    }.takeIf { clean.isNotEmpty() }.orEmpty()
+    val parent = above.firstNotNullOfOrNull { byPath[it] }
+    return FolderAudience(
+        own = own,
+        inherited = parent?.audience() ?: FeedAudience.Everyone,
+        inheritedFrom = parent?.path?.trim('/'),
+    )
+}
+
+internal sealed interface AudienceOutcome {
+    data class Changed(val audiences: FeedAudiencesModel) : AudienceOutcome
+
+    /** only editors and admins change the audience */
+    data object Forbidden : AudienceOutcome
+}
+
+/**
+ * What the audience dialog of a folder and the marks of narrowed folders need. Only editors and admins get accounts to
+ * choose from, so that is how the dialog tells who may change it.
+ *
+ * @param permission editors and admins change the audience, like the pins for everyone
+ */
+internal class FeedAudienceActions @Inject constructor(
+    private val restClient: IMkDocsRestClient,
+    private val features: ServerFeatures,
+    val permission: FamilyPinPermission,
+) {
+    private val _latest = MutableStateFlow<FeedAudiencesModel?>(null)
+
+    /** the last settings the server answered with, null before the first answer */
+    val latest = _latest.asStateFlow()
+
+    suspend fun supported(): Boolean = features.has(ServerFeature.FEED_AUDIENCE)
+
+    /** @return the settings, null on a server without them or when they could not be loaded */
+    suspend fun current(): FeedAudiencesModel? {
+        if (!supported()) {
+            // another server may have been selected
+            _latest.value = null
+            return null
+        }
+        return restClient.getFeedAudiences().fold(
+            success = { model -> model.also { _latest.value = it } },
+            failure = {
+                Timber.w(it, "Could not load the feed audiences")
+                null
+            },
+        )
+    }
+
+    /**
+     * @param audience null removes the setting of the folder, so it inherits again
+     * @throws com.github.kittinunf.fuel.core.FuelError for every failure but a refusal
+     */
+    suspend fun set(sectionId: String, audience: FeedAudience?): AudienceOutcome {
+        val result = when (audience) {
+            null -> restClient.removeFeedAudience(sectionId)
+            FeedAudience.Everyone -> restClient.setFeedAudience(sectionId, null)
+            is FeedAudience.Only -> restClient.setFeedAudience(sectionId, audience.accountIds)
+        }
+        return when (result) {
+            is Result.Success -> {
+                _latest.value = result.value
+                AudienceOutcome.Changed(result.value)
+            }
+
+            is Result.Failure -> if (result.error.response.statusCode == HTTP_FORBIDDEN) AudienceOutcome.Forbidden else throw result.error
+        }
+    }
+
+    private companion object {
+        const val HTTP_FORBIDDEN = 403
+    }
+}
