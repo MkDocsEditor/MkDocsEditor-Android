@@ -6,6 +6,7 @@ import de.markusressel.mkdocseditor.feature.auth.common.data.AuthBackends
 import de.markusressel.mkdocseditor.feature.common.data.ServerFeatures
 import de.markusressel.mkdocseditor.feature.search.domain.SearchHistoryEntries
 import de.markusressel.mkdocseditor.feature.search.domain.SearchHistoryEntry
+import de.markusressel.mkdocseditor.feature.search.domain.SearchHistoryOutbox
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,32 +70,51 @@ internal class SearchHistoryRepository(
     private suspend fun current(): List<String> {
         val account = account()
         return if (account != null && store.isSynced(account)) {
-            storeLock.withLock { SearchHistoryEntries.shown(store.server(account), store.outbox(account)) }
+            storeLock.withLock { shown(account) }.map { it.term }
         } else {
             deviceHistory.load()
         }
     }
 
+    private fun shown(account: SearchHistoryAccount) = SearchHistoryEntries.shown(store.server(account), store.outbox(account))
+
     /** a search counts when it was submitted or led somewhere */
     suspend fun remember(term: String) {
         val cleaned = SearchHistoryEntries.cleaned(term)
         if (cleaned.isEmpty()) return
+        change(
+            onServer = { account -> SearchHistoryEntries.withUse(store.outbox(account), SearchHistoryEntry(cleaned, now())) },
+            // the first sync moves it to the server, if it has a history
+            onDevice = { deviceHistory.remember(cleaned) },
+        )
+    }
+
+    /** removes [term] from the history, on the other devices of the account too */
+    suspend fun forget(term: String) = change(
+        onServer = { account -> SearchHistoryEntries.withDeletion(store.outbox(account), shown(account), term, now()) },
+        onDevice = { deviceHistory.forget(term) },
+    )
+
+    /** removes every term, on the other devices of the account too */
+    suspend fun clear() = change(
+        onServer = { account -> SearchHistoryEntries.withClear(store.outbox(account), shown(account), now()) },
+        onDevice = { deviceHistory.clear() },
+    )
+
+    private suspend fun change(onServer: (SearchHistoryAccount) -> SearchHistoryOutbox, onDevice: () -> Unit) {
         val account = account()
         if (account != null && store.isSynced(account)) {
-            storeLock.withLock {
-                store.setOutbox(account, SearchHistoryEntries.added(store.outbox(account), SearchHistoryEntry(cleaned, now())))
-            }
+            storeLock.withLock { store.setOutbox(account, onServer(account)) }
         } else {
-            // the first sync moves it to the server, if it has a history
-            deviceHistory.remember(cleaned)
+            onDevice()
         }
         version.update { it + 1 }
         requestSync()
     }
 
     /**
-     * Sends the outbox of the signed in account and keeps the answer of the server. Only the sent searches leave the
-     * outbox, so a search made meanwhile is sent the next time.
+     * Sends the outbox of the signed in account and keeps the answer of the server. Only the sent changes leave the
+     * outbox, so a change made meanwhile is sent the next time.
      *
      * @return false when it should be tried again later
      */
@@ -119,7 +139,7 @@ internal class SearchHistoryRepository(
 
         storeLock.withLock {
             store.setServer(account, answer)
-            store.setOutbox(account, store.outbox(account) - sent.toSet())
+            store.setOutbox(account, store.outbox(account).without(sent))
         }
         version.update { it + 1 }
         true
@@ -128,7 +148,8 @@ internal class SearchHistoryRepository(
     private suspend fun moveDeviceHistory(account: SearchHistoryAccount) = storeLock.withLock {
         if (!store.deviceHistoryMoved) {
             val terms = SearchHistoryEntries.fromDevice(deviceHistory.load(), now())
-            store.setOutbox(account, SearchHistoryEntries.merged(store.outbox(account), terms))
+            val outbox = store.outbox(account)
+            store.setOutbox(account, outbox.copy(entries = SearchHistoryEntries.merged(outbox.entries, terms)))
             store.deviceHistoryMoved = true
         }
         store.markSynced(account)

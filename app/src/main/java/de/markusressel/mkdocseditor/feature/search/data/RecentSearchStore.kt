@@ -34,4 +34,10 @@ internal class RecentSearchStore(
         store.put(KEY, terms.joinToString("\n"))
         return terms
     }
+
+    fun forget(term: String) {
+        store.put(KEY, load().filterNot { it.equals(term.trim(), ignoreCase = true) }.joinToString("\n"))
+    }
+
+    fun clear() = store.remove(KEY)
 }

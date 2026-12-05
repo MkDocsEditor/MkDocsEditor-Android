@@ -7,6 +7,7 @@ import de.markusressel.mkdocseditor.feature.search.data.SearchHistoryServer
 import de.markusressel.mkdocseditor.feature.search.data.SearchHistoryStore
 import de.markusressel.mkdocseditor.feature.search.domain.SearchHistoryEntries
 import de.markusressel.mkdocseditor.feature.search.domain.SearchHistoryEntry
+import de.markusressel.mkdocseditor.feature.search.domain.SearchHistoryOutbox
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import java.io.IOException
@@ -20,20 +21,29 @@ class SearchHistoryRepositoryTest {
     private val anna = SearchHistoryAccount(1, "anna")
     private val ben = SearchHistoryAccount(1, "ben")
 
-    /** a server that merges like the backend: the newest use of a term wins */
+    /** a server that merges like the backend: the newest use, deletion or clear of a term wins */
     private class FakeServer : SearchHistoryServer {
         val history = mutableMapOf<SearchHistoryAccount, List<SearchHistoryEntry>>()
-        val requests = mutableListOf<Pair<SearchHistoryAccount, List<SearchHistoryEntry>>>()
+        private val deletedAt = mutableMapOf<Pair<SearchHistoryAccount, String>, Long>()
+        private val clearedAt = mutableMapOf<SearchHistoryAccount, Long>()
+        val requests = mutableListOf<Pair<SearchHistoryAccount, SearchHistoryOutbox>>()
         var signedIn: () -> SearchHistoryAccount? = { null }
         var offline = false
         var whileSending: suspend () -> Unit = {}
 
-        override suspend fun sync(entries: List<SearchHistoryEntry>): List<SearchHistoryEntry> {
+        override suspend fun sync(changes: SearchHistoryOutbox): List<SearchHistoryEntry> {
             if (offline) throw IOException("offline")
             val account = signedIn()!!
-            requests += account to entries
+            requests += account to changes
             whileSending()
-            return SearchHistoryEntries.merged(entries, history[account].orEmpty()).take(SearchHistoryEntries.LIMIT)
+            changes.deleted.forEach { deletion ->
+                val key = account to deletion.term.lowercase()
+                deletedAt[key] = maxOf(deletedAt[key] ?: 0, deletion.deletedAt)
+            }
+            changes.clearedAt?.let { clearedAt[account] = maxOf(clearedAt[account] ?: 0, it) }
+            return SearchHistoryEntries.merged(changes.entries, history[account].orEmpty())
+                .filter { it.usedAt > (clearedAt[account] ?: 0) && it.usedAt > (deletedAt[account to it.term.lowercase()] ?: 0) }
+                .take(SearchHistoryEntries.LIMIT)
                 .also { history[account] = it }
         }
     }
@@ -64,12 +74,12 @@ class SearchHistoryRepositoryTest {
         server.history[anna] = listOf(SearchHistoryEntry("from the laptop", 10))
 
         assertTrue(repository.sync())
-        assertEquals(listOf("newer", "older"), server.requests.single().second.map { it.term })
+        assertEquals(listOf("newer", "older"), server.requests.single().second.entries.map { it.term })
         assertEquals(listOf("newer", "older", "from the laptop"), terms())
 
         account = ben
         assertTrue(repository.sync())
-        assertEquals(emptyList(), server.requests.last().second)
+        assertEquals(SearchHistoryOutbox(), server.requests.last().second)
         assertEquals(emptyList(), terms())
     }
 
@@ -88,7 +98,7 @@ class SearchHistoryRepositoryTest {
         assertEquals(listOf("vesa mount"), server.history[anna]!!.map { it.term })
         // nothing left to send
         repository.sync()
-        assertEquals(emptyList(), server.requests.last().second)
+        assertEquals(SearchHistoryOutbox(), server.requests.last().second)
     }
 
     @Test
@@ -103,7 +113,7 @@ class SearchHistoryRepositoryTest {
 
         assertEquals(listOf("second", "first"), terms())
         repository.sync()
-        assertEquals(listOf("second"), server.requests.last().second.map { it.term })
+        assertEquals(listOf("second"), server.requests.last().second.entries.map { it.term })
     }
 
     @Test
@@ -139,6 +149,57 @@ class SearchHistoryRepositoryTest {
     }
 
     @Test
+    fun `a removed term leaves at once and on the server, also when the clock of this device is behind`() = runTest {
+        server.history[anna] = listOf(SearchHistoryEntry("vesa", 5_000), SearchHistoryEntry("ugreen", 4_000))
+        repository.sync()
+        // the laptop's clock was ahead
+        now = 2_000
+
+        repository.forget("VESA")
+        assertEquals(listOf("ugreen"), terms())
+        repository.sync()
+        assertEquals(5_001, server.requests.last().second.deleted.single().deletedAt)
+        assertEquals(listOf("ugreen"), server.history[anna]!!.map { it.term })
+        assertEquals(listOf("ugreen"), terms())
+
+        // a newer use brings it back
+        now = 6_000
+        repository.remember("vesa")
+        assertEquals(listOf("vesa", "ugreen"), terms())
+    }
+
+    @Test
+    fun `clearing removes every term, and only the newest clear is sent`() = runTest {
+        server.history[anna] = listOf(SearchHistoryEntry("vesa", 5_000))
+        repository.sync()
+        server.offline = true
+        now = 2_000
+
+        repository.clear()
+        assertEquals(emptyList(), terms())
+        now = 7_000
+        repository.remember("after")
+        repository.clear()
+        assertEquals(emptyList(), terms())
+
+        server.offline = false
+        repository.sync()
+        assertEquals(7_001, server.requests.last().second.clearedAt)
+        assertEquals(emptyList(), server.history[anna])
+    }
+
+    @Test
+    fun `on the device alone, removing and clearing change its own history`() = runTest {
+        account = null
+        repository.remember("a")
+        repository.remember("b")
+        repository.forget("A")
+        assertEquals(listOf("b"), terms())
+        repository.clear()
+        assertEquals(emptyList(), terms())
+    }
+
+    @Test
     fun `terms that differ in case, spaces or the composition of an accent are one`() {
         val composed = "Café"
         val decomposed = "café"
@@ -146,8 +207,8 @@ class SearchHistoryRepositoryTest {
             listOf(composed),
             SearchHistoryEntries.shown(
                 server = listOf(SearchHistoryEntry(decomposed, 1)),
-                outbox = listOf(SearchHistoryEntry(" $composed ", 2)),
-            ).map { SearchHistoryEntries.cleaned(it) },
+                outbox = SearchHistoryOutbox(entries = listOf(SearchHistoryEntry(" $composed ", 2))),
+            ).map { SearchHistoryEntries.cleaned(it.term) },
         )
     }
 }

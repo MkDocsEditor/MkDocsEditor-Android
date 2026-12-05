@@ -106,6 +106,8 @@ internal class SearchViewModel(
                 is UiEvent.SearchExpandedChanged -> onSearchExpandedChanged(event.isSearchExpanded)
                 is UiEvent.SearchRequested -> onSearchRequested(event.searchFilter)
                 is UiEvent.RecentSearchClicked -> onSearchRequested(event.term)
+                is UiEvent.RecentSearchRemoved -> searchHistory.forget(event.term)
+                UiEvent.RecentSearchesCleared -> searchHistory.clear()
                 is UiEvent.SearchResultClicked -> onSearchResultClicked(event.searchResultItem)
                 is UiEvent.SearchResultLongClicked -> onSearchResultLongClicked(event.searchResultItem)
             }
@@ -213,6 +215,8 @@ internal class SearchViewModel(
         data class SearchInputChanged(val searchFilter: String) : UiEvent()
         data class SearchRequested(val searchFilter: String) : UiEvent()
         data class RecentSearchClicked(val term: String) : UiEvent()
+        data class RecentSearchRemoved(val term: String) : UiEvent()
+        data object RecentSearchesCleared : UiEvent()
         data class SearchExpandedChanged(val isSearchExpanded: Boolean) : UiEvent()
 
         data class SearchResultClicked(val searchResultItem: SearchResultItem) : UiEvent()

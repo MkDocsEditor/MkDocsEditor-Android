@@ -4,8 +4,10 @@ import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import de.markusressel.mkdocseditor.auth.token.KeyValueStore
 import de.markusressel.mkdocseditor.auth.token.SharedPreferencesKeyValueStore
+import de.markusressel.mkdocseditor.feature.search.domain.SearchHistoryDeletion
 import de.markusressel.mkdocseditor.feature.search.domain.SearchHistoryEntries
 import de.markusressel.mkdocseditor.feature.search.domain.SearchHistoryEntry
+import de.markusressel.mkdocseditor.feature.search.domain.SearchHistoryOutbox
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -15,7 +17,7 @@ internal data class SearchHistoryAccount(val backendId: Long, val username: Stri
 }
 
 /**
- * The search history of each account on this device: the last answer of the server, and the outbox of the searches not
+ * The search history of each account on this device: the last answer of the server, and the outbox of the changes not
  * sent yet. Both stay when the user signs out, and are only sent again under the same account.
  */
 @Singleton
@@ -37,10 +39,17 @@ internal class SearchHistoryStore(
     fun setServer(account: SearchHistoryAccount, entries: List<SearchHistoryEntry>) =
         setEntries("${account.key}/server", entries)
 
-    fun outbox(account: SearchHistoryAccount): List<SearchHistoryEntry> = entries("${account.key}/outbox")
+    fun outbox(account: SearchHistoryAccount) = SearchHistoryOutbox(
+        entries = entries("${account.key}/outbox"),
+        deleted = entries("${account.key}/deleted").map { SearchHistoryDeletion(it.term, it.usedAt) },
+        clearedAt = store.get("${account.key}/cleared")?.toLongOrNull(),
+    )
 
-    fun setOutbox(account: SearchHistoryAccount, entries: List<SearchHistoryEntry>) =
-        setEntries("${account.key}/outbox", entries)
+    fun setOutbox(account: SearchHistoryAccount, outbox: SearchHistoryOutbox) {
+        setEntries("${account.key}/outbox", outbox.entries)
+        setEntries("${account.key}/deleted", outbox.deleted.map { SearchHistoryEntry(it.term, it.deletedAt) })
+        outbox.clearedAt?.let { store.put("${account.key}/cleared", it.toString()) } ?: store.remove("${account.key}/cleared")
+    }
 
     /** the history of this device from before the server kept one goes to the first account only */
     var deviceHistoryMoved: Boolean
