@@ -5,6 +5,7 @@ import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,9 +19,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -114,27 +117,37 @@ internal fun SearchScreenContent(
             isLoading = uiState.isLoading,
         ) {
             Column {
-                Text(
-                    modifier = Modifier.padding(8.dp),
-                    text = when {
-                        uiState.showRecentSearches -> stringResource(R.string.search_recent_header)
-                        uiState.isInputTooShort -> stringResource(
-                            R.string.search_input_too_short,
-                            SearchViewModel.MIN_SEARCH_LENGTH
-                        )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(8.dp),
+                        text = when {
+                            uiState.showRecentSearches -> stringResource(R.string.search_recent_header)
+                            uiState.isInputTooShort -> stringResource(
+                                R.string.search_input_too_short,
+                                SearchViewModel.MIN_SEARCH_LENGTH
+                            )
 
-                        else -> stringResource(
-                            R.string.search_result_count_header,
-                            uiState.currentSearchResults.size
-                        )
+                            else -> stringResource(
+                                R.string.search_result_count_header,
+                                uiState.currentSearchResults.size
+                            )
+                        }
+                    )
+                    if (uiState.showRecentSearches) {
+                        TextButton(onClick = { onUiEvent(UiEvent.RecentSearchesCleared) }) {
+                            Text(stringResource(R.string.search_recent_clear))
+                        }
                     }
-                )
+                }
 
                 if (uiState.showRecentSearches) {
                     RecentSearchList(
                         modifier = Modifier.fillMaxWidth(),
                         terms = uiState.recentSearches,
                         onTermClicked = { onUiEvent(UiEvent.RecentSearchClicked(it)) },
+                        onTermRemoved = { onUiEvent(UiEvent.RecentSearchRemoved(it)) },
                     )
                 } else {
                     SearchResultList(

@@ -23,6 +23,7 @@ import de.markusressel.mkdocseditor.network.domain.ScheduleOfflineCacheUpdateUse
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
+import de.markusressel.mkdocseditor.feature.search.data.SearchHistorySyncScheduler
 import de.markusressel.mkdocseditor.service.AccessRequestsWorker
 import de.markusressel.mkdocseditor.service.UnsyncedChangesScheduler
 import de.markusressel.mkdocseditor.service.WikiChangesPushStarter
@@ -63,6 +64,9 @@ class App : Application(), Configuration.Provider, SingletonImageLoader.Factory 
     internal lateinit var eventBusManager: EventBusManager
 
     @Inject
+    internal lateinit var searchHistorySyncScheduler: SearchHistorySyncScheduler
+
+    @Inject
     internal lateinit var wikiChangesSignInTrigger: WikiChangesSignInTrigger
 
     @Inject
@@ -101,6 +105,7 @@ class App : Application(), Configuration.Provider, SingletonImageLoader.Factory 
         scheduleOfflineCacheUpdate()
 
         unsyncedChangesScheduler.start(MainScope())
+        searchHistorySyncScheduler.start(MainScope())
 
         AccessRequestsWorker.schedule(this)
 

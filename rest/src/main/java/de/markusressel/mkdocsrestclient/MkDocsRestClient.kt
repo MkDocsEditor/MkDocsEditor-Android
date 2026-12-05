@@ -17,6 +17,8 @@ import de.markusressel.mkdocsrestclient.reference.ReferenceApi
 import de.markusressel.mkdocsrestclient.reference.ReferenceApiImpl
 import de.markusressel.mkdocsrestclient.resource.ResourceApi
 import de.markusressel.mkdocsrestclient.resource.ResourceApiImpl
+import de.markusressel.mkdocsrestclient.searchhistory.SearchHistoryApi
+import de.markusressel.mkdocsrestclient.searchhistory.SearchHistoryApiImpl
 import de.markusressel.mkdocsrestclient.section.SectionApi
 import de.markusressel.mkdocsrestclient.section.SectionApiImpl
 import de.markusressel.mkdocsrestclient.section.SectionModel
@@ -36,6 +38,7 @@ class MkDocsRestClient constructor(
     dashboardApi: DashboardApi = DashboardApiImpl(requestManager),
     qrCodeApi: QrCodeApi = QrCodeApiImpl(requestManager),
     historyApi: HistoryApi = HistoryApiImpl(requestManager),
+    searchHistoryApi: SearchHistoryApi = SearchHistoryApiImpl(requestManager),
 ) : IMkDocsRestClient,
     MkDocsApi by mkDocsApi,
     SectionApi by sectionApi,
@@ -44,7 +47,8 @@ class MkDocsRestClient constructor(
     ReferenceApi by referenceApi,
     DashboardApi by dashboardApi,
     QrCodeApi by qrCodeApi,
-    HistoryApi by historyApi {
+    HistoryApi by historyApi,
+    SearchHistoryApi by searchHistoryApi {
 
     override suspend fun isHostAlive(): Result<String, FuelError> {
         return requestManager.doStatusRequest("/alive/", Method.GET)

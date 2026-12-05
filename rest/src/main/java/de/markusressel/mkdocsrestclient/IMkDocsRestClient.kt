@@ -9,11 +9,12 @@ import de.markusressel.mkdocsrestclient.mkdocs.MkDocsApi
 import de.markusressel.mkdocsrestclient.qr.QrCodeApi
 import de.markusressel.mkdocsrestclient.reference.ReferenceApi
 import de.markusressel.mkdocsrestclient.resource.ResourceApi
+import de.markusressel.mkdocsrestclient.searchhistory.SearchHistoryApi
 import de.markusressel.mkdocsrestclient.section.SectionApi
 import de.markusressel.mkdocsrestclient.section.SectionModel
 
 interface IMkDocsRestClient : MkDocsApi, SectionApi, DocumentApi, ResourceApi, ReferenceApi, DashboardApi, QrCodeApi,
-    HistoryApi {
+    HistoryApi, SearchHistoryApi {
 
     /**
      * Check if the server is alive and reachable

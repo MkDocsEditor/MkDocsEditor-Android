@@ -33,7 +33,7 @@ class SearchViewModelSavedStateTest {
     private fun viewModel(handle: SavedStateHandle) = SearchViewModel(
         { listOf(result) },
         EventBusManager(),
-        RecentSearchStore(InMemoryKeyValues()),
+        searchHistoryOnDevice(RecentSearchStore(InMemoryKeyValues())),
         handle,
     )
 

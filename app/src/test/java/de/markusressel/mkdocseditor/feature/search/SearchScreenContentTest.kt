@@ -116,6 +116,15 @@ class SearchScreenContentTest {
     }
 
     @Test
+    fun `a recent search can be removed, and all of them cleared`() {
+        show(SearchViewModel.UiState(recentSearches = listOf("haftpflicht", "rezept")))
+        composeRule.onNodeWithContentDescription("Remove rezept from the history").performClick()
+        assertEquals(SearchViewModel.UiEvent.RecentSearchRemoved("rezept"), events.last())
+        composeRule.onNodeWithText("Clear").performClick()
+        assertEquals(SearchViewModel.UiEvent.RecentSearchesCleared, events.last())
+    }
+
+    @Test
     fun `without recent searches an empty input asks for more`() {
         show(SearchViewModel.UiState())
         composeRule.onNodeWithText("Type at least 2 characters to search").assertIsDisplayed()

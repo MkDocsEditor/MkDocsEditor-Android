@@ -243,6 +243,9 @@ object ServerFeature {
 
     /** presence carries the position as indexes too, so agents can see where people are */
     const val PRESENCE_INDEXES = "presence-indexes"
+
+    /** the search history of each account, `GET /search-history/` and `POST /search-history/sync/` */
+    const val SEARCH_HISTORY = "search-history"
 }
 
 /** POST /auth/access-requests/. The token is only shown once. */

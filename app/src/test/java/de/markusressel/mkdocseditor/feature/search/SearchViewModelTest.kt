@@ -29,7 +29,7 @@ class SearchViewModelTest {
     private val eventBus = EventBusManager()
     private val keyValues = InMemoryKeyValues()
     private val viewModel by lazy {
-        SearchViewModel({ emptyList() }, eventBus, RecentSearchStore(keyValues), SavedStateHandle())
+        SearchViewModel({ emptyList() }, eventBus, searchHistoryOnDevice(RecentSearchStore(keyValues)), SavedStateHandle())
     }
 
     @BeforeEach
