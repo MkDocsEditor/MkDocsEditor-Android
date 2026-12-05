@@ -163,6 +163,8 @@ internal class DashboardViewModel @Inject constructor(
                 ServerEvent.Connected -> refreshAll()
                 ServerEvent.TreeChanged -> refreshHomePage()
                 ServerEvent.PinsChanged, ServerEvent.FeedChanged -> refreshDashboard()
+                // the search screen follows it
+                ServerEvent.SearchHistoryChanged -> Unit
             }
         }
     }

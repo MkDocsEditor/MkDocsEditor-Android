@@ -7,37 +7,48 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import de.markusressel.mkdocseditor.event.BusEvent
 import de.markusressel.mkdocseditor.event.EventBusManager
 import de.markusressel.mkdocseditor.extensions.common.android.launch
-import de.markusressel.mkdocseditor.feature.search.data.RecentSearchStore
+import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ObserveServerEventsUseCase
+import de.markusressel.mkdocseditor.feature.search.data.SearchHistoryRepository
 import de.markusressel.mkdocseditor.feature.search.domain.SearchQuery
 import de.markusressel.mkdocseditor.feature.search.domain.SearchResultItem
 import de.markusressel.mkdocseditor.feature.search.domain.SearchUseCase
+import de.markusressel.mkdocsrestclient.sync.events.ServerEvent
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import javax.inject.Inject
 
+/** the server keeps 50, more would push the results down */
+private const val RECENT_SEARCHES_SHOWN = 10
+
 @HiltViewModel
 internal class SearchViewModel(
     private val search: suspend (String) -> List<SearchResultItem>,
     private val eventBusManager: EventBusManager,
-    private val recentSearchStore: RecentSearchStore,
+    private val searchHistory: SearchHistoryRepository,
     savedStateHandle: SavedStateHandle,
+    /** when the search history on the server may have changed */
+    searchHistoryChanges: suspend () -> Flow<ServerEvent> = { emptyFlow() },
 ) : ViewModel() {
 
     @Inject
     constructor(
         searchUseCase: SearchUseCase,
         eventBusManager: EventBusManager,
-        recentSearchStore: RecentSearchStore,
+        searchHistory: SearchHistoryRepository,
         savedStateHandle: SavedStateHandle,
-    ) : this(searchUseCase::invoke, eventBusManager, recentSearchStore, savedStateHandle)
+        observeServerEventsUseCase: ObserveServerEventsUseCase,
+    ) : this(searchUseCase::invoke, eventBusManager, searchHistory, savedStateHandle, { observeServerEventsUseCase() })
 
     private val _events = Channel<UiAction>(Channel.BUFFERED)
     val events = _events.receiveAsFlow()
@@ -46,7 +57,6 @@ internal class SearchViewModel(
 
     private val _uiState = MutableStateFlow(
         UiState(
-            recentSearches = recentSearchStore.load(),
             currentSearchFilter = savedSearchFilter,
             // a restored search shows its results, not the recent searches
             inputChanged = savedSearchFilter.isNotEmpty(),
@@ -55,6 +65,17 @@ internal class SearchViewModel(
     val uiState = _uiState.asStateFlow()
 
     init {
+        launch {
+            searchHistory.terms.collect { terms ->
+                _uiState.update { old -> old.copy(recentSearches = terms.take(RECENT_SEARCHES_SHOWN)) }
+            }
+        }
+        launch {
+            // also on each connect, as changes get lost while there is none
+            searchHistoryChanges()
+                .filter { it == ServerEvent.Connected || it == ServerEvent.SearchHistoryChanged }
+                .collect { searchHistory.sync() }
+        }
         launch {
             uiState.map {
                 it.currentSearchFilter
@@ -160,16 +181,15 @@ internal class SearchViewModel(
         _events.send(UiAction.NavigateBack)
     }
 
-    private fun onSearchRequested(query: String) {
+    private suspend fun onSearchRequested(query: String) {
         setSearch(query)
         rememberSearch(query)
     }
 
     /** a search counts when it was submitted or led somewhere, not for every typed character */
-    private fun rememberSearch(term: String) {
+    private suspend fun rememberSearch(term: String) {
         if (!term.isSearchable()) return
-        val terms = recentSearchStore.remember(term)
-        _uiState.update { old -> old.copy(recentSearches = terms) }
+        searchHistory.remember(term)
     }
 
     data class UiState(

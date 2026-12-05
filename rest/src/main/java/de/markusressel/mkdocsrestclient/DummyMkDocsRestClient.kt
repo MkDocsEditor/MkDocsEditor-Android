@@ -27,6 +27,8 @@ import de.markusressel.mkdocsrestclient.reference.MoveRequestModel
 import de.markusressel.mkdocsrestclient.reference.MoveResultModel
 import de.markusressel.mkdocsrestclient.reference.MovedListModel
 import de.markusressel.mkdocsrestclient.resource.ResourceModel
+import de.markusressel.mkdocsrestclient.searchhistory.SearchHistoryModel
+import de.markusressel.mkdocsrestclient.searchhistory.SearchHistorySyncModel
 import de.markusressel.mkdocsrestclient.section.SectionModel
 import java.util.Date
 import kotlin.reflect.KClass
@@ -281,6 +283,11 @@ class DummyMkDocsRestClient : IMkDocsRestClient {
 
     override suspend fun getFeed(before: String?, limit: Int, filter: FeedFilter?): Result<FeedPageModel, FuelError> =
         Result.success(FeedPageModel())
+
+    override suspend fun getSearchHistory(): Result<SearchHistoryModel, FuelError> = Result.success(SearchHistoryModel())
+
+    override suspend fun syncSearchHistory(changes: SearchHistorySyncModel): Result<SearchHistoryModel, FuelError> =
+        Result.success(SearchHistoryModel())
 
     override suspend fun getDocumentHistory(documentId: String, limit: Int): Result<List<HistoryEntryModel>, FuelError> =
         Result.success(emptyList())
