@@ -40,8 +40,23 @@ internal class SearchQuery(term: String) {
     ): Boolean = matches(name, title.orEmpty(), description.orEmpty(), *tags.toTypedArray(), if (searchExclude) "" else text)
 
     /** every place of any word in [text], as indices of [text]; these can overlap, so [matchesIn] is for showing them */
-    fun occurrencesIn(text: String): List<IntRange> {
-        if (words.isEmpty()) return emptyList()
+    fun occurrencesIn(text: String): List<IntRange> = placesIn(text, words)
+
+    /**
+     * the first place of all words next to each other in [text], in the order typed and with one space between them,
+     * as indices of [text]. The web client looks for the same.
+     */
+    fun phraseIn(text: String): IntRange? =
+        if (words.isEmpty()) null else placesIn(text, listOf(words.joinToString(" "))).firstOrNull()
+
+    /** how many different words are in [text] */
+    fun wordCountIn(text: String): Int {
+        val folded = foldForSearch(text)
+        return words.count { folded.contains(it) }
+    }
+
+    private fun placesIn(text: String, needles: List<String>): List<IntRange> {
+        if (needles.isEmpty()) return emptyList()
         var starts = IntArray(text.length)
         var ends = IntArray(text.length)
         val folded = foldForSearch(text) { foldedStart, foldedEnd, start, end ->
@@ -56,13 +71,16 @@ internal class SearchQuery(term: String) {
             // a separate accent belongs to the letter before it
             if (foldedStart == foldedEnd && foldedStart > 0) ends[foldedStart - 1] = end
         }
-        return words.flatMap { word ->
-            generateSequence(folded.indexOf(word)) { folded.indexOf(word, it + word.length) }
+        return needles.flatMap { needle ->
+            generateSequence(folded.indexOf(needle)) { folded.indexOf(needle, it + needle.length) }
                 .takeWhile { it >= 0 }
-                .map { starts[it] until ends[it + word.length - 1] }
+                .map { starts[it] until ends[it + needle.length - 1] }
                 .toList()
         }
     }
+
+    /** more than one word, so a phrase says more than any of its words */
+    val hasSeveralWords: Boolean get() = words.size > 1
 
     /** the places of the words in [text] in text order, as indices of [text], without overlaps */
     fun matchesIn(text: String): List<IntRange> = merged(occurrencesIn(text))
