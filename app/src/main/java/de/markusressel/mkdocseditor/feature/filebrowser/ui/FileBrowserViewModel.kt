@@ -156,7 +156,9 @@ internal class FileBrowserViewModel @Inject constructor(
 
         launch {
             feedAudienceActions.latest.collect { latest ->
-                _uiState.update { old -> old.copy(feedAudiences = latest) }
+                // readers get no accounts to choose from; while the role is not known, the server decides
+                val mayChange = latest != null && latest.accounts.isNotEmpty() && feedAudienceActions.permission.known() != false
+                _uiState.update { old -> old.copy(feedAudiences = latest, mayChangeFeedAudience = mayChange) }
             }
         }
 
@@ -338,6 +340,12 @@ internal class FileBrowserViewModel @Inject constructor(
                 is UiEvent.DeleteConfirmed -> reportingErrors { itemActions.applyDelete() }
 
                 is UiEvent.PinChanged -> reportingErrors { itemActions.setPinned(event.scope, event.pinned) }
+
+                is UiEvent.OpenFolderAudienceClicked -> uiState.value.currentSectionPath.lastOrNull()?.let { open ->
+                    // the dialog only needs the id and the name of the folder
+                    val section = SectionData(0, open.id, open.name, emptyList(), emptyList(), emptyList())
+                    itemActions.onActionClicked(WikiItem.Section(section), ItemAction.FeedAudience)
+                }
 
                 is UiEvent.AudienceChosen -> itemActions.chooseAudience(event.choice)
                 is UiEvent.AudienceSaveClicked -> try {
@@ -562,6 +570,8 @@ internal sealed class UiEvent {
 
     data class PinChanged(val scope: PinScope, val pinned: Boolean) : UiEvent()
 
+    /** the mark of a narrowed open folder */
+    data object OpenFolderAudienceClicked : UiEvent()
     data class AudienceChosen(val choice: AudienceChoice) : UiEvent()
     data object AudienceSaveClicked : UiEvent()
 
