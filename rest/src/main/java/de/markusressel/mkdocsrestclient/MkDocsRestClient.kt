@@ -5,6 +5,8 @@ import com.github.kittinunf.fuel.core.Method
 import com.github.kittinunf.result.Result
 import de.markusressel.mkdocsrestclient.dashboard.DashboardApi
 import de.markusressel.mkdocsrestclient.dashboard.DashboardApiImpl
+import de.markusressel.mkdocsrestclient.dashboard.FeedAudienceApi
+import de.markusressel.mkdocsrestclient.dashboard.FeedAudienceApiImpl
 import de.markusressel.mkdocsrestclient.document.DocumentApi
 import de.markusressel.mkdocsrestclient.document.DocumentApiImpl
 import de.markusressel.mkdocsrestclient.history.HistoryApi
@@ -39,6 +41,7 @@ class MkDocsRestClient constructor(
     qrCodeApi: QrCodeApi = QrCodeApiImpl(requestManager),
     historyApi: HistoryApi = HistoryApiImpl(requestManager),
     searchHistoryApi: SearchHistoryApi = SearchHistoryApiImpl(requestManager),
+    feedAudienceApi: FeedAudienceApi = FeedAudienceApiImpl(requestManager),
 ) : IMkDocsRestClient,
     MkDocsApi by mkDocsApi,
     SectionApi by sectionApi,
@@ -48,7 +51,8 @@ class MkDocsRestClient constructor(
     DashboardApi by dashboardApi,
     QrCodeApi by qrCodeApi,
     HistoryApi by historyApi,
-    SearchHistoryApi by searchHistoryApi {
+    SearchHistoryApi by searchHistoryApi,
+    FeedAudienceApi by feedAudienceApi {
 
     override suspend fun isHostAlive(): Result<String, FuelError> {
         return requestManager.doStatusRequest("/alive/", Method.GET)

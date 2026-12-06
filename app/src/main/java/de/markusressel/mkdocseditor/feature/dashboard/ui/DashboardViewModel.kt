@@ -162,7 +162,7 @@ internal class DashboardViewModel @Inject constructor(
             when (event) {
                 ServerEvent.Connected -> refreshAll()
                 ServerEvent.TreeChanged -> refreshHomePage()
-                ServerEvent.PinsChanged, ServerEvent.FeedChanged -> refreshDashboard()
+                ServerEvent.PinsChanged, ServerEvent.FeedChanged, ServerEvent.FeedAudiencesChanged -> refreshDashboard()
                 // the search screen follows it
                 ServerEvent.SearchHistoryChanged -> Unit
             }

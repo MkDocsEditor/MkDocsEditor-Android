@@ -4,6 +4,8 @@ import kotlinx.coroutines.flow.filterNotNull
 import de.markusressel.mkdocseditor.feature.main.data.MainNavigationRequests
 import de.markusressel.mkdocsrestclient.dashboard.PinScope
 import de.markusressel.mkdocseditor.feature.dashboard.domain.PinActions
+import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudienceActions
+import de.markusressel.mkdocsrestclient.sync.events.ServerEvent
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.SyncStatusStore
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.ObserveStoredFolderUseCase
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ObserveServerEventsUseCase
@@ -51,11 +53,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -85,6 +88,7 @@ internal class FileBrowserViewModel @Inject constructor(
     private val observeStoredFolderUseCase: ObserveStoredFolderUseCase,
     deleteItemUseCase: DeleteItemUseCase,
     pinActions: PinActions,
+    private val feedAudienceActions: FeedAudienceActions,
     private val uploadResourceUseCase: UploadResourceUseCase,
     private val findParentSectionOfDocumentUseCase: FindParentSectionOfDocumentUseCase,
     private val findParentSectionOfResourceUseCase: FindParentSectionOfResourceUseCase,
@@ -121,6 +125,7 @@ internal class FileBrowserViewModel @Inject constructor(
         reload = ::reload,
         deleteItem = { item, force -> deleteItemUseCase(item, force) },
         pins = pinActions,
+        audiences = feedAudienceActions,
     )
 
     /** every new value loads the open folder again */
@@ -148,6 +153,12 @@ internal class FileBrowserViewModel @Inject constructor(
 
     init {
         followParentFolder()
+
+        launch {
+            feedAudienceActions.latest.collect { latest ->
+                _uiState.update { old -> old.copy(feedAudiences = latest) }
+            }
+        }
 
         launch {
             // a link on the dashboard to a folder
@@ -328,6 +339,16 @@ internal class FileBrowserViewModel @Inject constructor(
 
                 is UiEvent.PinChanged -> reportingErrors { itemActions.setPinned(event.scope, event.pinned) }
 
+                is UiEvent.AudienceChosen -> itemActions.chooseAudience(event.choice)
+                is UiEvent.AudienceSaveClicked -> try {
+                    itemActions.saveAudience()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.w(e) { "Could not change the feed audience" }
+                    _events.send(FileBrowserEvent.Toast(BrowserMessage.AudienceChangeFailed))
+                }
+
                 is UiEvent.DismissDialog -> itemActions.dismiss()
 
                 is UiEvent.TopAppBarActionClicked -> onTopAppBarActionClicked(event.action)
@@ -389,7 +410,16 @@ internal class FileBrowserViewModel @Inject constructor(
         }
     }
 
-    private fun showItemActions(item: WikiItem) = showDialog(DialogState.ItemActions(item))
+    private suspend fun showItemActions(item: WikiItem) {
+        showDialog(DialogState.ItemActions(item))
+        // readers can not change it; while the role is not known, the server decides
+        if (item is WikiItem.Section && feedAudienceActions.supported() && feedAudienceActions.permission.known() != false) {
+            _uiState.update { old ->
+                val dialog = old.currentDialogState
+                if (dialog is DialogState.ItemActions && dialog.item == item) old.copy(currentDialogState = dialog.copy(feedAudience = true)) else old
+            }
+        }
+    }
 
     private fun showDialog(dialogState: DialogState?) {
         _uiState.update { old -> old.copy(currentDialogState = dialogState) }
@@ -413,17 +443,37 @@ internal class FileBrowserViewModel @Inject constructor(
 
     /**
      * Keeps the stored tree up to date until cancelled, for changes made elsewhere. It only writes to the store, so the
-     * open folder follows through its stream without a loading indicator, and a failure stays quiet.
+     * open folder follows through its stream without a loading indicator, and a failure stays quiet. The audiences of the
+     * folders in the feed follow too, for the marks of narrowed folders.
      */
-    internal suspend fun followTreeChanges() {
-        observeServerEventsUseCase.treeChanges().conflate().collect {
-            try {
-                dataRepository.sectionStore.fresh(ROOT_SECTION_ID)
-                onBackendAnswered()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Timber.w(e) { "Could not follow a change of the tree" }
+    internal suspend fun followTreeChanges() = coroutineScope {
+        val treeChanges = Channel<Unit>(Channel.CONFLATED)
+        val audienceChanges = Channel<Unit>(Channel.CONFLATED)
+        launch {
+            for (change in treeChanges) {
+                try {
+                    dataRepository.sectionStore.fresh(ROOT_SECTION_ID)
+                    onBackendAnswered()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.w(e) { "Could not follow a change of the tree" }
+                }
+            }
+        }
+        launch {
+            for (change in audienceChanges) feedAudienceActions.current()
+        }
+        observeServerEventsUseCase().collect { event ->
+            when (event) {
+                // the settings name folders by path, so a move changes them too
+                ServerEvent.Connected, ServerEvent.TreeChanged -> {
+                    treeChanges.trySend(Unit)
+                    audienceChanges.trySend(Unit)
+                }
+
+                ServerEvent.FeedAudiencesChanged -> audienceChanges.trySend(Unit)
+                else -> {}
             }
         }
     }
@@ -512,6 +562,9 @@ internal sealed class UiEvent {
 
     data class PinChanged(val scope: PinScope, val pinned: Boolean) : UiEvent()
 
+    data class AudienceChosen(val choice: AudienceChoice) : UiEvent()
+    data object AudienceSaveClicked : UiEvent()
+
     data class TopAppBarActionClicked(val action: TopAppBarAction.FileBrowser) : UiEvent()
 
     data object DismissDialog : UiEvent()
@@ -519,7 +572,7 @@ internal sealed class UiEvent {
     data object SignInClicked : UiEvent()
 }
 
-internal enum class ItemAction { Rename, Move, UsedBy, Pin, Delete }
+internal enum class ItemAction { Rename, Move, UsedBy, Pin, FeedAudience, Delete }
 
 internal sealed class FileBrowserEvent {
     data object OpenSearch : FileBrowserEvent()

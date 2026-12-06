@@ -105,6 +105,8 @@ object FileBrowserScreen : Screen {
                 onDeleteConfirmed = { viewModel.onUiEvent(UiEvent.DeleteConfirmed) },
                 onDismissRequest = { viewModel.onUiEvent(UiEvent.DismissDialog) },
                 onPinChanged = { scope, pinned -> viewModel.onUiEvent(UiEvent.PinChanged(scope, pinned)) },
+                onAudienceChosen = { viewModel.onUiEvent(UiEvent.AudienceChosen(it)) },
+                onAudienceSaved = { viewModel.onUiEvent(UiEvent.AudienceSaveClicked) },
             )
         }
     }

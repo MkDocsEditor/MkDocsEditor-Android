@@ -26,6 +26,7 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.BrowserMessage
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.DialogState
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.ItemAction
+import de.markusressel.mkdocseditor.feature.filebrowser.ui.AudienceChoice
 
 /**
  * The dialogs of [de.markusressel.mkdocseditor.feature.filebrowser.ui.ItemActions], in the file browser and in the editor.
@@ -42,12 +43,15 @@ internal fun ItemDialogs(
     onDeleteConfirmed: () -> Unit,
     onDismissRequest: () -> Unit,
     onPinChanged: (PinScope, pinned: Boolean) -> Unit = { _, _ -> },
+    onAudienceChosen: (AudienceChoice) -> Unit = {},
+    onAudienceSaved: () -> Unit = {},
 ) {
     when (dialogState) {
         is DialogState.ItemActions -> ItemActionsDialog(
             item = dialogState.item,
             onAction = { onAction(dialogState.item, it) },
             onDismissRequest = onDismissRequest,
+            feedAudience = dialogState.feedAudience,
         )
 
         is DialogState.Move -> MoveDialog(
@@ -67,6 +71,8 @@ internal fun ItemDialogs(
         is DialogState.DeleteConfirmation -> DeleteItemDialog(dialogState, onDeleteConfirmed, onDismissRequest)
 
         is DialogState.Pin -> PinDialog(dialogState, onPinChanged, onDismissRequest)
+
+        is DialogState.FeedAudienceSetting -> FeedAudienceDialog(dialogState, onAudienceChosen, onAudienceSaved, onDismissRequest)
 
         else -> {}
     }
@@ -186,6 +192,7 @@ private fun PinSwitch(@StringRes label: Int, checked: Boolean?, enabled: Boolean
 internal fun BrowserMessage.text(context: Context): String = when (this) {
     BrowserMessage.NotAvailableOffline -> context.getString(R.string.document_not_available_offline)
     BrowserMessage.RenamedWithoutLinks -> context.getString(R.string.renamed_without_links)
+    BrowserMessage.AudienceChangeFailed -> context.getString(R.string.feed_audience_change_failed)
     is BrowserMessage.Moved -> context.resources.getQuantityString(R.plurals.moved_to, documents, newPath, documents)
     is BrowserMessage.MoveFailed -> context.getString(R.string.move_failed_later, name, context.getString(reason))
 }

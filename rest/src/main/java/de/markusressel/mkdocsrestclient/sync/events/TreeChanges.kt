@@ -46,6 +46,7 @@ enum class ServerEvent(internal val type: String?) {
     PinsChanged("pins-changed"),
     FeedChanged("feed-changed"),
     SearchHistoryChanged("search-history-changed"),
+    FeedAudiencesChanged("feed-audiences-changed"),
 }
 
 /** @return the change this message of the events websocket reports, null for other messages */

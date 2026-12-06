@@ -182,6 +182,8 @@ internal fun FileBrowserScreenContent(
                                 content = folder,
                                 isLoading = uiState.isLoading,
                                 unsyncedDocumentIds = uiState.unsyncedDocumentIds,
+                                narrowedFeedAudience = uiState::narrowedFeedAudience,
+                                feedAccounts = uiState.feedAudiences?.accounts.orEmpty(),
                                 onDocumentClicked = { onUiEvent(UiEvent.DocumentClicked(it)) },
                                 onDocumentLongClicked = { onUiEvent(UiEvent.DocumentLongClicked(it)) },
                                 onResourceClicked = { onUiEvent(UiEvent.ResourceClicked(it)) },

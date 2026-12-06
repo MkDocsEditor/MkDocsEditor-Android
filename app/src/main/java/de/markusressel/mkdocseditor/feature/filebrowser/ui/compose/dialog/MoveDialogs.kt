@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.PushPin
@@ -72,6 +73,7 @@ internal fun ItemActionsDialog(
     item: WikiItem,
     onAction: (ItemAction) -> Unit,
     onDismissRequest: () -> Unit,
+    feedAudience: Boolean = false,
 ) {
     Dialog(onDismissRequest = onDismissRequest) {
         Card(
@@ -94,6 +96,11 @@ internal fun ItemActionsDialog(
                 ActionEntry(Icons.Outlined.Link, R.string.item_action_used_by, "action-used-by") { onAction(ItemAction.UsedBy) }
                 if (item is WikiItem.Document) {
                     ActionEntry(Icons.Outlined.PushPin, R.string.item_action_pin, "action-pin") { onAction(ItemAction.Pin) }
+                }
+                if (feedAudience) {
+                    ActionEntry(Icons.Outlined.Group, R.string.item_action_feed_audience, "action-feed-audience") {
+                        onAction(ItemAction.FeedAudience)
+                    }
                 }
                 ActionEntry(Icons.Outlined.Delete, R.string.item_action_delete, "action-delete") { onAction(ItemAction.Delete) }
             }

@@ -1,5 +1,8 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui.compose
 
+import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudience
+import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.feedAudienceText
+import de.markusressel.mkdocsrestclient.dashboard.FeedAuthorModel
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,6 +54,8 @@ internal fun FileBrowserList(
     modifier: Modifier = Modifier,
     isLoading: Boolean = false,
     unsyncedDocumentIds: Set<String> = emptySet(),
+    narrowedFeedAudience: (SectionData) -> FeedAudience.Only? = { null },
+    feedAccounts: List<FeedAuthorModel> = emptyList(),
     state: LazyListState = rememberLazyListState(),
 ) {
     LazyColumn(
@@ -77,7 +82,12 @@ internal fun FileBrowserList(
             item(key = "sections") { ListHeadline(R.string.file_browser_sections_headline, Modifier.animateItem()) }
             items(content.sections, key = { "section-${it.id}" }) { section ->
                 Box(Modifier.animateItem()) {
-                    SectionListEntry(item = section, onClick = onSectionClicked, onLongClick = onSectionLongClicked)
+                    SectionListEntry(
+                        item = section,
+                        onClick = onSectionClicked,
+                        onLongClick = onSectionLongClicked,
+                        feedAudience = narrowedFeedAudience(section)?.let { feedAudienceText(it, feedAccounts) },
+                    )
                 }
             }
         }

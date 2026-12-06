@@ -89,6 +89,8 @@ data class FeedRangeModel(
  * @param title the page name of the document at [path], null without one or from a backend without `page-meta`
  * @param oldPath only for [FeedKind.MOVED]
  * @param summary only for [FeedKind.EDITED]
+ * @param hidden the account would not see this entry without [FeedFilter.includeHidden], because of the audience of
+ * its folder
  */
 @JsonClass(generateAdapter = true)
 data class FeedEntryModel(
@@ -102,6 +104,7 @@ data class FeedEntryModel(
     val authors: List<FeedAuthorModel> = emptyList(),
     val summary: FeedSummaryModel? = null,
     val title: String? = null,
+    val hidden: Boolean = false,
 )
 
 /**
@@ -123,18 +126,22 @@ data class FeedPageModel(
  * @param itemType `document` or `section`
  * @param exists only entries whose item is in the tree now, so never `deleted` ones
  * @param authors of [FeedAuthorClass]: entries with at least one such author
+ * @param includeHidden also the entries of folders whose audience leaves the account out, only for a server with the
+ * feature `feed-audience`
  */
 data class FeedFilter(
     val kinds: Set<String> = emptySet(),
     val itemType: String? = null,
     val exists: Boolean = false,
     val authors: Set<String> = emptySet(),
+    val includeHidden: Boolean = false,
 ) {
     internal fun parameters(): List<Pair<String, String>> = listOfNotNull(
         kinds.takeIf { it.isNotEmpty() }?.let { "kind" to it.sorted().joinToString(",") },
         itemType?.let { "itemType" to it },
         if (exists) "exists" to "true" else null,
         authors.takeIf { it.isNotEmpty() }?.let { "author" to it.sorted().joinToString(",") },
+        if (includeHidden) "hidden" to "include" else null,
     )
 }
 

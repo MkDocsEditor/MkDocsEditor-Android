@@ -15,6 +15,12 @@ import de.markusressel.mkdocseditor.feature.auth.FakeAuthBackends
 import de.markusressel.mkdocseditor.feature.auth.backendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.toBackendRef
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FamilyPinPermission
+import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudienceActions
+import de.markusressel.mkdocseditor.feature.common.data.ServerFeatures
+import de.markusressel.mkdocseditor.auth.api.ServerFeature
+import de.markusressel.mkdocseditor.auth.api.ServerInfo
+import de.markusressel.mkdocsrestclient.dashboard.FeedAudienceModel
+import de.markusressel.mkdocsrestclient.dashboard.FeedAudiencesModel
 import de.markusressel.mkdocseditor.feature.dashboard.domain.PinActions
 import de.markusressel.mkdocseditor.feature.dashboard.domain.SetPinUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DocumentData
@@ -100,6 +106,7 @@ class ItemActionsTest {
         delete: (force: Boolean) -> DeleteOutcome = { DeleteOutcome.Deleted },
         ownConnection: Boolean = false,
         pinClient: IMkDocsRestClient? = null,
+        audienceClient: IMkDocsRestClient? = null,
     ): ItemActions {
         val client = object : IMkDocsRestClient by DummyMkDocsRestClient() {
             override suspend fun move(request: MoveRequestModel) = move(request)
@@ -117,6 +124,7 @@ class ItemActionsTest {
             ownConnection = ownConnection,
             onDeleted = { deleted += it },
             pins = pinClient?.let { PinActions(it, SetPinUseCase(it), FamilyPinPermission(authRepository, backends)) },
+            audiences = audienceClient?.let { FeedAudienceActions(it, ServerFeatures(backends, authRepository), FamilyPinPermission(authRepository, backends)) },
         )
     }
 
@@ -508,5 +516,135 @@ class ItemActionsTest {
         val root = section("root", "root")
         assertNotNull(LoadWikiTreeUseCase(fresh = { error("down") }, cached = { root })())
         assertNull(LoadWikiTreeUseCase(fresh = { error("down") }, cached = { error("empty") })())
+    }
+
+    /** the audiences of a server; a reader gets no accounts and a 403 for changes */
+    private inner class AudienceServer(private val editor: Boolean, var audiences: List<FeedAudienceModel> = emptyList()) :
+        IMkDocsRestClient by DummyMkDocsRestClient() {
+        val requests = mutableListOf<String>()
+        private val accounts = listOf(
+            FeedAuthorModel(accountId = "a1", username = "anna", displayName = "Anna", color = "#1971c2"),
+            FeedAuthorModel(accountId = "a2", username = "ben", displayName = "Ben", color = "#2f9e44"),
+        )
+
+        private fun answer() = FeedAudiencesModel(audiences, if (editor) accounts else emptyList())
+
+        override suspend fun getFeedAudiences(): FuelResult<FeedAudiencesModel, FuelError> = FuelResult.success(answer())
+
+        override suspend fun setFeedAudience(sectionId: String, accountIds: List<String>?) =
+            change("PUT $sectionId ${accountIds ?: "everyone"}") {
+                it + FeedAudienceModel(sectionId, pathOf(sectionId), everyone = accountIds == null, accountIds = accountIds.orEmpty())
+            }
+
+        override suspend fun removeFeedAudience(sectionId: String) = change("DELETE $sectionId") { it }
+
+        private fun change(request: String, update: (List<FeedAudienceModel>) -> List<FeedAudienceModel>): FuelResult<FeedAudiencesModel, FuelError> {
+            requests += request
+            if (!editor) return FuelResult.error(fuelError(403, """{"code":"forbidden"}"""))
+            val sectionId = request.split(" ")[1]
+            audiences = update(audiences.filter { it.sectionId != sectionId })
+            return FuelResult.success(answer())
+        }
+    }
+
+    private val sub = section("s-team", "Team")
+    private val orga = section("s-orga", "Orga", subsections = listOf(sub))
+    private val audienceTree = WikiTree(section("root", "root", subsections = listOf(orga)))
+    private fun pathOf(sectionId: String) = audienceTree.pathOf(requireNotNull(audienceTree.section(sectionId)))
+
+    private val audienceDialog get() = assertIs<DialogState.FeedAudienceSetting>(state.value.currentDialogState)
+
+    private fun audienceActions(server: AudienceServer): ItemActions {
+        authApi.onServerInfo = { ServerInfo(name = "Wiki", features = listOf(ServerFeature.FEED_AUDIENCE)) }
+        return actions(tree = { audienceTree }, audienceClient = server)
+    }
+
+    @Test
+    fun `a subfolder shows the audience it inherits, and gets accounts of its own`() = runTest {
+        val server = AudienceServer(editor = true, audiences = listOf(FeedAudienceModel("s-orga", "Orga", accountIds = listOf("a1", "a2"))))
+        val actions = audienceActions(server)
+
+        actions.onActionClicked(WikiItem.Section(sub), ItemAction.FeedAudience)
+        assertEquals("Orga/Team", audienceDialog.path)
+        assertEquals(AudienceChoice.Inherit, audienceDialog.choice)
+        assertEquals("Orga", audienceDialog.folder?.inheritedFrom)
+        assertTrue(audienceDialog.mayChange)
+
+        actions.chooseAudience(AudienceChoice.Only(setOf("a2", "a1")))
+        actions.saveAudience()
+
+        assertEquals(listOf("PUT s-team [a1, a2]"), server.requests)
+        assertNull(state.value.currentDialogState)
+    }
+
+    @Test
+    fun `everyone opens up a subfolder, and inheriting again removes its own setting`() = runTest {
+        val server = AudienceServer(editor = true, audiences = listOf(FeedAudienceModel("s-orga", "Orga", accountIds = listOf("a1"))))
+        val actions = audienceActions(server)
+
+        actions.onActionClicked(WikiItem.Section(sub), ItemAction.FeedAudience)
+        actions.chooseAudience(AudienceChoice.Everyone)
+        actions.saveAudience()
+
+        actions.onActionClicked(WikiItem.Section(sub), ItemAction.FeedAudience)
+        assertEquals(AudienceChoice.Everyone, audienceDialog.choice)
+        actions.chooseAudience(AudienceChoice.Inherit)
+        actions.saveAudience()
+
+        assertEquals(listOf("PUT s-team everyone", "DELETE s-team"), server.requests)
+        assertEquals(listOf("s-orga"), server.audiences.map { it.sectionId })
+    }
+
+    @Test
+    fun `saving what the folder has already sends nothing, and no account at all can not be saved`() = runTest {
+        val server = AudienceServer(editor = true)
+        val actions = audienceActions(server)
+
+        actions.onActionClicked(WikiItem.Section(orga), ItemAction.FeedAudience)
+        actions.chooseAudience(AudienceChoice.Only(emptySet()))
+        assertFalse(audienceDialog.canSave)
+        actions.saveAudience()
+        assertNotNull(state.value.currentDialogState)
+
+        actions.chooseAudience(AudienceChoice.Inherit)
+        actions.saveAudience()
+
+        assertEquals(emptyList(), server.requests)
+        assertNull(state.value.currentDialogState)
+    }
+
+    @Test
+    fun `a reader sees the audience but can not change it`() = runTest {
+        val server = AudienceServer(editor = false, audiences = listOf(FeedAudienceModel("s-orga", "Orga", accountIds = listOf("a1"))))
+        val actions = audienceActions(server)
+
+        actions.onActionClicked(WikiItem.Section(orga), ItemAction.FeedAudience)
+        assertFalse(audienceDialog.mayChange)
+        actions.chooseAudience(AudienceChoice.Everyone)
+        actions.saveAudience()
+
+        assertIs<AudienceChoice.Only>(audienceDialog.choice)
+        assertEquals(emptyList(), server.requests)
+    }
+
+    @Test
+    fun `a refusal of the server keeps the dialog open and says so`() = runTest {
+        val server = AudienceServer(editor = true)
+        val actions = audienceActions(server)
+        actions.onActionClicked(WikiItem.Section(orga), ItemAction.FeedAudience)
+        actions.chooseAudience(AudienceChoice.Only(setOf("a1")))
+        // the role was taken away while the dialog was open
+        val refusing = AudienceServer(editor = false)
+        audienceActions(refusing).saveAudience()
+
+        assertTrue(audienceDialog.forbidden)
+        assertFalse(audienceDialog.working)
+    }
+
+    @Test
+    fun `the audience of a folder can not be loaded on a server without it`() = runTest {
+        val actions = actions(tree = { audienceTree }, audienceClient = AudienceServer(editor = true))
+        actions.onActionClicked(WikiItem.Section(orga), ItemAction.FeedAudience)
+        assertTrue(audienceDialog.unavailable)
     }
 }
