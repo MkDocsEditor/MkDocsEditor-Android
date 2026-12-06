@@ -198,7 +198,20 @@ internal data class UiState(
 
     /** the audiences of the folders in the feed, null on a server without them or before they are known */
     val feedAudiences: FeedAudiencesModel? = null,
+    /** the account may be an editor or admin, so the mark of the open folder opens the audience dialog */
+    val mayChangeFeedAudience: Boolean = false,
 ) {
+    /**
+     * @return who sees the changes of the open folder in the feed, null when everyone does, or when [sectionId] is not
+     * the open folder (the content of the last one stays while the next loads)
+     */
+    fun openFolderFeedAudience(sectionId: String): FeedAudience.Only? {
+        val audiences = feedAudiences?.takeIf { it.audiences.isNotEmpty() } ?: return null
+        if (currentSectionPath.lastOrNull()?.id != sectionId) return null
+        val path = currentSectionPath.drop(1).joinToString("/") { it.name }
+        return audiences.audienceOf(path).effective as? FeedAudience.Only
+    }
+
     /** @return who sees the changes of [section], a subfolder of the open one, in the feed, null when everyone does */
     fun narrowedFeedAudience(section: SectionData): FeedAudience.Only? {
         val audiences = feedAudiences?.takeIf { it.audiences.isNotEmpty() } ?: return null

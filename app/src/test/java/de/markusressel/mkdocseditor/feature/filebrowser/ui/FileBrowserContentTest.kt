@@ -8,7 +8,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudience
 import de.markusressel.mkdocseditor.feature.filebrowser.data.FolderContent
+import de.markusressel.mkdocsrestclient.dashboard.FeedAuthorModel
 import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionData
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.FileBrowserList
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.CreateItemForm
@@ -29,12 +31,20 @@ class FileBrowserContentTest {
     private fun section(name: String, subsections: List<SectionData> = emptyList()) =
         SectionData(0, "s-$name", name, subsections, emptyList(), emptyList())
 
-    private fun showList(content: FolderContent?, isLoading: Boolean = false) {
+    private fun showList(
+        content: FolderContent?,
+        isLoading: Boolean = false,
+        folderFeedAudience: FeedAudience.Only? = null,
+        onFolderFeedAudienceClicked: (() -> Unit)? = null,
+    ) {
         composeRule.setContent {
             MkDocsEditorTheme {
                 FileBrowserList(
                     content = content,
                     isLoading = isLoading,
+                    feedAccounts = listOf(FeedAuthorModel(accountId = "a1", username = "anna", displayName = "Anna", color = "#1971c2")),
+                    folderFeedAudience = folderFeedAudience,
+                    onFolderFeedAudienceClicked = onFolderFeedAudienceClicked,
                     onDocumentClicked = {},
                     onDocumentLongClicked = {},
                     onResourceClicked = {},
@@ -107,5 +117,21 @@ class FileBrowserContentTest {
         composeRule.onNodeWithText("Create").assertIsEnabled().performClick()
 
         assertEquals(listOf("new"), created)
+    }
+
+    @Test
+    fun `a narrowed open folder says who sees its changes, and an editor can change it from there`() {
+        var clicks = 0
+        showList(content = FolderContent(), folderFeedAudience = FeedAudience.Only(listOf("a1"))) { clicks++ }
+        composeRule.onNodeWithText("Changes shown in What’s going on: only Anna").assertExists()
+        composeRule.onNodeWithText("Change").performClick()
+        assertEquals(1, clicks)
+    }
+
+    @Test
+    fun `a reader sees the mark of the open folder without a way to change it`() {
+        showList(content = FolderContent(), folderFeedAudience = FeedAudience.Only(listOf("a1")))
+        composeRule.onNodeWithText("Changes shown in What’s going on: only Anna").assertExists()
+        composeRule.onNodeWithText("Change").assertDoesNotExist()
     }
 }

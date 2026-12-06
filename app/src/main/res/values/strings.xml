@@ -398,6 +398,7 @@
     </plurals>
     <string name="feed_audience_inactive_account">An account that is no longer active</string>
     <string name="feed_audience_pick_one">Choose at least one account.</string>
+    <string name="feed_audience_change">Change</string>
     <string name="feed_audience_change_failed">Could not change who sees the changes of the folder</string>
     <string name="feed_audience_unavailable">The setting could not be loaded.</string>
     <string name="feed_audience_forbidden">Only editors and admins can change this.</string>

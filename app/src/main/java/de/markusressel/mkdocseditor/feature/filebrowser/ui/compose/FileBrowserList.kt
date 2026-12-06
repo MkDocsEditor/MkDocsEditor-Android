@@ -4,7 +4,16 @@ import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudience
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.feedAudienceText
 import de.markusressel.mkdocsrestclient.dashboard.FeedAuthorModel
 import androidx.annotation.StringRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Icon
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -41,6 +50,8 @@ import java.util.Date
 /**
  * @param content what is in the folder, null while that is unknown
  * @param isLoading whether the folder is loading: an unknown folder is not an empty one
+ * @param folderFeedAudience who sees the changes of the open folder in the feed, null when everyone does
+ * @param onFolderFeedAudienceClicked opens the audience dialog of the open folder, null for a reader
  */
 @Composable
 internal fun FileBrowserList(
@@ -56,6 +67,8 @@ internal fun FileBrowserList(
     unsyncedDocumentIds: Set<String> = emptySet(),
     narrowedFeedAudience: (SectionData) -> FeedAudience.Only? = { null },
     feedAccounts: List<FeedAuthorModel> = emptyList(),
+    folderFeedAudience: FeedAudience.Only? = null,
+    onFolderFeedAudienceClicked: (() -> Unit)? = null,
     state: LazyListState = rememberLazyListState(),
 ) {
     LazyColumn(
@@ -65,6 +78,12 @@ internal fun FileBrowserList(
         // the last entry can be scrolled out from under the button
         contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 128.dp),
     ) {
+        if (folderFeedAudience != null) {
+            item(key = "feed-audience") {
+                FolderFeedAudienceMark(feedAudienceText(folderFeedAudience, feedAccounts), onFolderFeedAudienceClicked)
+            }
+        }
+
         if (content == null || content.isEmpty) {
             if (content != null || !isLoading) {
                 item(key = "empty") {
@@ -213,3 +232,41 @@ private fun FileBrowserListPreview() {
     }
 }
 
+
+/** only some accounts see the changes of the open folder in "What's going on" */
+@Composable
+private fun FolderFeedAudienceMark(audience: String, onClick: (() -> Unit)?) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("folder-feed-audience")
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            modifier = Modifier.size(20.dp),
+            imageVector = Icons.Outlined.VisibilityOff,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 12.dp),
+            text = stringResource(R.string.section_feed_audience_narrowed, audience),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (onClick != null) {
+            Text(
+                modifier = Modifier.padding(start = 8.dp),
+                text = stringResource(R.string.feed_audience_change),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+}
