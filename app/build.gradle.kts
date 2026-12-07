@@ -219,6 +219,7 @@ dependencies {
     implementation(libs.androidx.collection.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.lifecycle.common.java8)
 
     implementation(libs.androidx.paging.runtime.ktx)

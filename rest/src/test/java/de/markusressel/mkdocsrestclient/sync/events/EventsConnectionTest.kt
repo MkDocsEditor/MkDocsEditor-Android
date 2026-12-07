@@ -2,13 +2,10 @@ package de.markusressel.mkdocsrestclient.sync.events
 
 import de.markusressel.mkdocsrestclient.AuthorizationProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.currentTime
-import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import java.net.ServerSocket
@@ -26,7 +23,7 @@ private const val WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 private const val TIMEOUT_MS = 5_000L
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class TreeChangesTest {
+class EventsConnectionTest {
 
     private val server = ServerSocket(0)
     private val url = "ws://127.0.0.1:${server.localPort}/events/ws/"
@@ -62,7 +59,7 @@ class TreeChangesTest {
         var refused = 0
 
         val changes = withTimeout(TIMEOUT_MS) {
-            treeChanges(url, AuthorizationProvider.NONE, onRefused = { refused++ }).toList()
+            eventsConnection(url, AuthorizationProvider.NONE, onRefused = { refused++ }).toList()
         }
 
         assertEquals(1, refused)
@@ -88,7 +85,7 @@ class TreeChangesTest {
             socket.getOutputStream().flush()
         }
 
-        assertEquals(listOf(Unit), assertRefusalEndsTheFlowQuietly())
+        assertEquals(listOf<ServerEvent>(ServerEvent.Connected), assertRefusalEndsTheFlowQuietly())
     }
 
     @Test
@@ -105,35 +102,45 @@ class TreeChangesTest {
         }
     }
 
-    @Test
-    fun `a connection that stayed up starts over with the shortest wait`() = runTest {
-        val connectedAt = mutableListOf<Long>()
-        val connections = flow {
-            connectedAt += currentTime
-            if (connectedAt.size == 3) {
-                emit(Unit)
-                delay(30_000)
-            }
-            if (connectedAt.size < 4) throw IOException("gone")
-        }
-
-        connections.retryingWithGrowingDelay(now = { currentTime }).toList()
-
-        assertEquals(listOf(0L, 1_000L, 3_000L, 34_000L), connectedAt)
+    private fun Socket.sendText(text: String) {
+        val bytes = text.toByteArray()
+        // a text frame from the server is not masked
+        getOutputStream().write(byteArrayOf(0x81.toByte(), bytes.size.toByte()) + bytes)
+        getOutputStream().flush()
     }
 
     @Test
-    fun `a connection that closes at once does not shorten the wait`() = runTest {
-        val connectedAt = mutableListOf<Long>()
-        val connections = flow {
-            connectedAt += currentTime
-            emit(Unit)
-            if (connectedAt.size < 4) throw IOException("gone")
+    fun `a change a newer server knows and this app does not is passed over, and the connection stays`() {
+        onConnection { socket, headers ->
+            socket.acceptUpgrade(headers)
+            socket.sendText("""{"type":"wiki-renamed","name":"Neu"}""")
+            socket.sendText("""{"type":"tree-changed"}""")
         }
 
-        connections.retryingWithGrowingDelay(now = { currentTime }).toList()
+        val events = runBlocking {
+            withTimeout(TIMEOUT_MS) { eventsConnection(url, AuthorizationProvider.NONE, onRefused = {}).take(2).toList() }
+        }
 
-        assertEquals(listOf(0L, 1_000L, 3_000L, 7_000L), connectedAt)
+        assertEquals(listOf(ServerEvent.Connected, ServerEvent.TreeChanged), events)
+    }
+
+    @Test
+    fun `every message counts as a sign of life, also the heartbeat`() {
+        onConnection { socket, headers ->
+            socket.acceptUpgrade(headers)
+            socket.sendText("""{"type":"heartbeat"}""")
+            socket.sendText("""{"type":"tree-changed"}""")
+        }
+        var received = 0
+
+        runBlocking {
+            withTimeout(TIMEOUT_MS) {
+                eventsConnection(url, AuthorizationProvider.NONE, onRefused = {}, onReceived = { received++ }).take(2).toList()
+            }
+        }
+
+        // the open connection, the heartbeat and the change
+        assertEquals(3, received)
     }
 
     @Test
@@ -145,6 +152,7 @@ class TreeChangesTest {
         assertEquals(ServerEvent.FeedAudiencesChanged, serverEventOf("""{"type":"feed-audiences-changed"}"""))
         assertNull(serverEventOf("""{"type":"heartbeat"}"""))
         assertNull(serverEventOf("""{"type":"online","documents":[]}"""))
+        assertNull(serverEventOf("""{"type":"some-change-of-a-newer-server"}"""))
     }
 
     @Test
@@ -158,5 +166,31 @@ class TreeChangesTest {
         assertEquals(2_000, reconnectDelayMs(1))
         assertEquals(30_000, reconnectDelayMs(5))
         assertEquals(30_000, reconnectDelayMs(1_000))
+    }
+
+    @Test
+    fun `every kind of change can be read from a message`() {
+        val declared = ServerEvent.Change::class.sealedSubclasses.mapNotNull { it.objectInstance }.toSet()
+        assertEquals(declared, ServerEvent.Change.all.toSet())
+        declared.forEach { assertEquals(it, serverEventOf("""{"type":"${it.type}"}""")) }
+    }
+
+    @Test
+    fun `changes that are not taken fast enough end the connection instead of getting lost`() {
+        onConnection { socket, headers ->
+            socket.acceptUpgrade(headers)
+            repeat(200) { socket.sendText("""{"type":"tree-changed"}""") }
+        }
+
+        assertFailsWith<IOException> {
+            runBlocking {
+                withTimeout(TIMEOUT_MS) {
+                    eventsConnection(url, AuthorizationProvider.NONE, onRefused = {}).collect {
+                        // a collector that is stuck while the messages come in
+                        if (it == ServerEvent.Connected) Thread.sleep(1_000)
+                    }
+                }
+            }
+        }
     }
 }

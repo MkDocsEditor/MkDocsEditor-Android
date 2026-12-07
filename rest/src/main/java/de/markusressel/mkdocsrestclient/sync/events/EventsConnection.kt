@@ -14,12 +14,6 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import timber.log.Timber
@@ -30,77 +24,80 @@ import java.util.concurrent.atomic.AtomicLong
 private const val HELLO = """{"type":"hello","client":"MkDocsEditor-Android"}"""
 private const val HEARTBEAT = """{"type":"heartbeat"}"""
 private const val HTTP_UNAUTHORIZED = 401
-private const val STABLE_CONNECTION_MS = RECONNECT_MAX_DELAY_MS
 
 private val envelopes = moshi.adapter(MessageEnvelope::class.java)
 
 /**
- * What the events websocket says may have changed on the server
- *
- * @param type the `type` of the message, null for [Connected]
+ * What the events websocket says may have changed on the server. A new kind of change is a new [Change], so every
+ * place that has to know about it fails to compile until it does.
  */
-enum class ServerEvent(internal val type: String?) {
-    /** a new connection: everything may have changed while there was none */
-    Connected(null),
-    TreeChanged("tree-changed"),
-    PinsChanged("pins-changed"),
-    FeedChanged("feed-changed"),
-    SearchHistoryChanged("search-history-changed"),
-    FeedAudiencesChanged("feed-audiences-changed"),
+sealed interface ServerEvent {
+    /**
+     * A new connection, or a new subscriber of an open one. Changes get lost while there is no connection, so this
+     * means: load again what you show.
+     */
+    data object Connected : ServerEvent
+
+    /** a change the server reported, see docs/sync-protocol.md "Events websocket" */
+    sealed class Change(internal val type: String) : ServerEvent {
+        internal companion object {
+            /** every change that can be read from a message */
+            val all: List<Change> get() = listOf(TreeChanged, PinsChanged, FeedChanged, SearchHistoryChanged, FeedAudiencesChanged)
+        }
+    }
+
+    data object TreeChanged : Change("tree-changed")
+    data object PinsChanged : Change("pins-changed")
+    data object FeedChanged : Change("feed-changed")
+    data object SearchHistoryChanged : Change("search-history-changed")
+    data object FeedAudiencesChanged : Change("feed-audiences-changed")
 }
 
-/** @return the change this message of the events websocket reports, null for other messages */
-internal fun serverEventOf(message: String): ServerEvent? = try {
+/**
+ * @return the change this message of the events websocket reports, null for other messages, also for changes of a newer
+ * server that this app does not know yet
+ */
+internal fun serverEventOf(message: String): ServerEvent.Change? = try {
     val type = envelopes.fromJson(message)?.type
-    ServerEvent.entries.firstOrNull { it.type != null && it.type == type }
+    ServerEvent.Change.all.firstOrNull { it.type == type }
 } catch (e: Exception) {
     Timber.w(e, "Unreadable message of the events websocket")
     null
 }
 
 /** @return how long to wait before the given attempt to connect again */
-internal fun reconnectDelayMs(attempt: Long): Long =
+fun reconnectDelayMs(attempt: Long): Long =
     (RECONNECT_BASE_DELAY_MS shl attempt.coerceAtMost(5).toInt()).coerceAtMost(RECONNECT_MAX_DELAY_MS)
 
+/** a connection that stayed up this long starts the waits before reconnecting over */
+const val STABLE_CONNECTION_MS = RECONNECT_MAX_DELAY_MS
+
+/** a server this silent is gone: it answers each heartbeat, and the client sends one every [HEARTBEAT_INTERVAL_MS] */
+const val EVENTS_SERVER_TIMEOUT_MS = SERVER_TIMEOUT_MS
+
 /**
- * Emits whenever the tree on the server may have changed: on each `tree-changed` and after each connect, because changes
- * are lost while disconnected. Stays connected and reconnects until it is cancelled. When the server refuses the session
- * it completes instead of failing, because connecting again does not help until the user signs in.
+ * One connection to the events websocket: emits [ServerEvent.Connected] when it is open, then the changes. Fails when
+ * the connection is lost, so the caller decides when to connect again. When the server refuses the session it completes
+ * instead, because connecting again does not help until the user signs in.
  *
  * @param url the url of the events websocket, see docs/sync-protocol.md "Events websocket"
  * @param onRefused called on another thread, right before this flow completes because of a refused session
+ * @param onReceived called on another thread for every message, also the heartbeats, so the caller can tell a silent
+ * connection
  */
-fun treeChanges(url: String, authorizationProvider: AuthorizationProvider, onRefused: () -> Unit): Flow<Unit> =
-    serverEvents(url, authorizationProvider, onRefused)
-        .filter { it == ServerEvent.Connected || it == ServerEvent.TreeChanged }
-        .map { }
-
-/** Like [treeChanges], with every kind of [ServerEvent] */
-fun serverEvents(url: String, authorizationProvider: AuthorizationProvider, onRefused: () -> Unit): Flow<ServerEvent> =
-    connectOnce(url, authorizationProvider, onRefused).retryingWithGrowingDelay()
-
-/**
- * Collects again after each failure, each time a bit later. Only a connection that stayed up starts over with the shortest
- * wait: a server that accepts and closes at once must not get a new connection and tree fetch every second.
- */
-internal fun <T> Flow<T>.retryingWithGrowingDelay(now: () -> Long = ::nowMs): Flow<T> = flow {
-    var failures = 0L
-    var workingSince: Long? = null
-    emitAll(
-        onEach { if (workingSince == null) workingSince = now() }.retryWhen { _, _ ->
-            if (workingSince?.let { now() - it >= STABLE_CONNECTION_MS } == true) failures = 0
-            workingSince = null
-            delay(reconnectDelayMs(failures++))
-            true
-        }
-    )
-}
+fun eventsConnection(
+    url: String,
+    authorizationProvider: AuthorizationProvider,
+    onRefused: () -> Unit,
+    onReceived: () -> Unit = {},
+): Flow<ServerEvent> = connectOnce(url, authorizationProvider, onRefused, onReceived)
 
 /** @param serverTimeoutMs a server this silent is gone, even if the socket doesn't know yet: it sends heartbeats itself */
 internal fun connectOnce(
     url: String,
     authorizationProvider: AuthorizationProvider,
     onRefused: () -> Unit,
+    onReceived: () -> Unit = {},
     heartbeatIntervalMs: Long = HEARTBEAT_INTERVAL_MS,
     serverTimeoutMs: Long = SERVER_TIMEOUT_MS,
 ): Flow<ServerEvent> = callbackFlow {
@@ -109,13 +106,17 @@ internal fun connectOnce(
     connection.setListener(object : WebsocketConnectionListener {
         override fun onOpen() {
             lastReceivedAt.set(nowMs())
+            onReceived()
             connection.send(HELLO)
             trySend(ServerEvent.Connected)
         }
 
         override fun onMessage(text: String) {
             lastReceivedAt.set(nowMs())
-            serverEventOf(text)?.let { trySend(it) }
+            onReceived()
+            val change = serverEventOf(text) ?: return
+            // a lost change is never silent: a new connection makes everyone load again
+            if (trySend(change).isFailure) close(IOException("The events of the websocket are not taken fast enough"))
         }
 
         override fun onClosed(code: Int?, httpStatus: Int?, throwable: Throwable?) {

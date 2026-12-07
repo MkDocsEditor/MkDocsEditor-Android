@@ -1,8 +1,9 @@
 package de.markusressel.mkdocseditor.feature.editor.ui
 
+import kotlinx.coroutines.flow.conflate
 import de.markusressel.mkdocsrestclient.sync.events.ServerEvent
 import de.markusressel.mkdocseditor.feature.dashboard.domain.pageBarAudience
-import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ObserveServerEventsUseCase
+import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ServerEvents
 import de.markusressel.kodeeditor.library.compose.layout.KodeEditorLayout
 import de.markusressel.kodeeditor.library.compose.reveal.KodeEditorReveal
 import de.markusressel.mkdocseditor.feature.editor.domain.placeIn
@@ -164,7 +165,7 @@ internal class CodeEditorViewModel @Inject constructor(
     deleteItemUseCase: DeleteItemUseCase,
     pinActions: PinActions,
     private val feedAudienceActions: FeedAudienceActions,
-    private val observeServerEventsUseCase: ObserveServerEventsUseCase,
+    private val serverEvents: ServerEvents,
 ) : ViewModel() {
 
     /** whether the server has settings for single pages, known after the first answer */
@@ -545,15 +546,9 @@ internal class CodeEditorViewModel @Inject constructor(
 
     /** a change from another device shows in the bar and the open sheet */
     private fun followFeedAudienceChanges() = launch {
-        val changes = Channel<Unit>(Channel.CONFLATED)
-        launch { for (change in changes) feedAudienceActions.current() }
-        observeServerEventsUseCase().collect { event ->
-            when (event) {
-                // the settings name pages by path, so a move changes them too
-                ServerEvent.Connected, ServerEvent.TreeChanged, ServerEvent.FeedAudiencesChanged -> changes.trySend(Unit)
-                else -> Unit
-            }
-        }
+        // the settings name pages by path, so a move changes them too
+        serverEvents.resyncOn(ServerEvent.TreeChanged::class, ServerEvent.FeedAudiencesChanged::class).conflate()
+            .collect { feedAudienceActions.current() }
     }
 
     /** loads who sees the activity of the pages, when the page is opened and shown again */
