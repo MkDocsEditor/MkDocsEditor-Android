@@ -3,7 +3,7 @@ package de.markusressel.mkdocseditor.feature.dashboard.domain
 import com.github.kittinunf.result.Result
 import de.markusressel.mkdocseditor.auth.api.ServerFeature
 import de.markusressel.mkdocseditor.feature.common.data.ServerFeatures
-import de.markusressel.mkdocseditor.feature.notifications.domain.SignedInAccount
+import de.markusressel.mkdocseditor.auth.domain.AuthRepository
 import de.markusressel.mkdocseditor.feature.notifications.domain.WikiChangesServer
 import de.markusressel.mkdocseditor.feature.auth.common.data.AuthBackends
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
@@ -93,6 +93,7 @@ internal class FeedAudienceActions @Inject constructor(
     val permission: FamilyPinPermission,
     private val server: WikiChangesServer,
     private val backends: AuthBackends,
+    private val authRepository: AuthRepository,
 ) {
     private val _latest = MutableStateFlow<FeedAudiencesModel?>(null)
 
@@ -117,18 +118,21 @@ internal class FeedAudienceActions @Inject constructor(
         )
     }
 
-    /** the own account of a server, once it is known; it does not change while the session lasts */
-    private var ownAccount: SignedInAccount? = null
+    /** the own account, once it is known, and the session it belongs to: signing in as someone else changes it */
+    private var ownAccount: Pair<OwnAccountKey, String>? = null
+
+    private data class OwnAccountKey(val backendId: Long, val username: String)
 
     /**
      * @return the id of the signed-in account, null when it is not known (offline, or no session); "People" starts with
-     * it. Asked for once per server.
+     * it. Asked for once per session.
      */
     suspend fun ownAccountId(): String? {
         val selected = backends.selected()?.id ?: return null
-        ownAccount?.takeIf { it.backendId == selected }?.let { return it.accountId }
+        val key = OwnAccountKey(selected, authRepository.session(selected)?.username ?: return null)
+        ownAccount?.takeIf { it.first == key }?.let { return it.second }
         return try {
-            server.signedInAccount()?.takeIf { it.backendId == selected }?.also { ownAccount = it }?.accountId
+            server.signedInAccount()?.takeIf { it.backendId == selected }?.accountId?.also { ownAccount = key to it }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
