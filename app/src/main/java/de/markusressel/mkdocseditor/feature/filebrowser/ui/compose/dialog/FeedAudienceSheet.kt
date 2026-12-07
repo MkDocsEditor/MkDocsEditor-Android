@@ -200,9 +200,12 @@ private fun ChoiceButtons(choice: AudienceChoice, enabled: Boolean, onChoice: (A
 @Composable
 private fun inheritedText(folder: FolderAudience, accounts: List<FeedAuthorModel>): String {
     val inherited = feedAudienceText(folder.inherited, accounts)
-    return folder.inheritedFrom
-        ?.let { stringResource(R.string.feed_audience_from, it, inherited) }
-        ?: stringResource(R.string.feed_audience_from_top, inherited)
+    return when (val from = folder.inheritedFrom) {
+        null -> stringResource(R.string.feed_audience_from_top, inherited)
+        // the root has a setting of its own
+        "" -> stringResource(R.string.feed_audience_from_wiki, inherited)
+        else -> stringResource(R.string.feed_audience_from, from, inherited)
+    }
 }
 
 /** the active accounts, and those of the setting that are no longer active, so they are not dropped unseen */

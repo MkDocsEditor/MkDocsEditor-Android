@@ -1,5 +1,8 @@
 package de.markusressel.mkdocseditor.feature.editor.ui
 
+import de.markusressel.mkdocsrestclient.sync.events.ServerEvent
+import de.markusressel.mkdocseditor.feature.dashboard.domain.pageBarAudience
+import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ObserveServerEventsUseCase
 import de.markusressel.kodeeditor.library.compose.layout.KodeEditorLayout
 import de.markusressel.kodeeditor.library.compose.reveal.KodeEditorReveal
 import de.markusressel.mkdocseditor.feature.editor.domain.placeIn
@@ -161,7 +164,11 @@ internal class CodeEditorViewModel @Inject constructor(
     deleteItemUseCase: DeleteItemUseCase,
     pinActions: PinActions,
     private val feedAudienceActions: FeedAudienceActions,
+    private val observeServerEventsUseCase: ObserveServerEventsUseCase,
 ) : ViewModel() {
+
+    /** whether the server has settings for single pages, known after the first answer */
+    private val pageAudiencesSupported = MutableStateFlow(false)
 
     /** this app as a client instance, see [ClientInstanceId] */
     private val instanceId: String = clientInstanceId.value
@@ -370,8 +377,11 @@ internal class CodeEditorViewModel @Inject constructor(
 
         launch {
             // readers can not change it; while the role is not known, the server decides
-            val available = feedAudienceActions.pagesSupported() && feedAudienceActions.permission.known() != false
+            val pages = feedAudienceActions.pagesSupported()
+            pageAudiencesSupported.value = pages
+            val available = pages && feedAudienceActions.permission.known() != false
             _uiState.update { it.copy(feedAudienceAvailable = available) }
+            if (pages) followFeedAudienceChanges()
         }
         followPageFeedAudience()
 
@@ -516,14 +526,33 @@ internal class CodeEditorViewModel @Inject constructor(
     private fun followPageFeedAudience() = launch {
         // the open sheet follows changes made elsewhere
         launch { feedAudienceActions.latest.filterNotNull().collect(itemActions::audiencesChanged) }
-        combine(feedAudienceActions.latest, wikiTreeHolder.tree, session.documentId, _uiState.map { it.itemDialog }) { latest, tree, documentId, dialog ->
+        combine(
+            feedAudienceActions.latest,
+            wikiTreeHolder.tree,
+            session.documentId,
+            // the state changes with every keystroke, the dialog does not
+            _uiState.map { it.itemDialog }.distinctUntilChanged(),
+            pageAudiencesSupported,
+        ) { latest, tree, documentId, dialog, pages ->
             val document = documentId?.let { tree?.documentById(it) }
             val audience = if (latest == null || document == null) null else latest.audienceOfItem(tree!!.pathOf(WikiItem.Document(document)), page = true)
             val sheetOpen = dialog is FileBrowserDialogState.FeedAudienceSetting && dialog.item is WikiItem.Document && dialog.item.id == documentId
-            val shown = audience?.takeIf { it.own != null || it.narrowed || sheetOpen }?.effective
-            shown to latest?.accounts.orEmpty()
+            pageBarAudience(audience, pagesSupported = pages, sheetOpen = sheetOpen) to latest?.accounts.orEmpty()
         }.distinctUntilChanged().collect { (shown, accounts) ->
             _uiState.update { it.copy(pageFeedAudience = shown, feedAccounts = accounts) }
+        }
+    }
+
+    /** a change from another device shows in the bar and the open sheet */
+    private fun followFeedAudienceChanges() = launch {
+        val changes = Channel<Unit>(Channel.CONFLATED)
+        launch { for (change in changes) feedAudienceActions.current() }
+        observeServerEventsUseCase().collect { event ->
+            when (event) {
+                // the settings name pages by path, so a move changes them too
+                ServerEvent.Connected, ServerEvent.TreeChanged, ServerEvent.FeedAudiencesChanged -> changes.trySend(Unit)
+                else -> Unit
+            }
         }
     }
 

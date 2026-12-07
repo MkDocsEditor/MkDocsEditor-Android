@@ -189,7 +189,7 @@ internal class ItemActions(
     private suspend fun sendPendingAudience(audiences: FeedAudienceActions, item: WikiItem) {
         // sent already together with an earlier one
         val pending = pendingAudiences.remove(item.key) ?: return
-        val known = audiences.latest.value ?: (state.value as? DialogState.FeedAudienceSetting)?.takeIf { it.item.id == item.id }?.audiences
+        val known = audiences.latest.value ?: (state.value as? DialogState.FeedAudienceSetting)?.takeIf { it.item.key == item.key }?.audiences
         if (known != null && pending.choice == AudienceChoice.of(known.audienceOfItem(pending.path, pending.page).own)) return
         sendingAudiences += item.key
         try {
@@ -247,7 +247,8 @@ internal class ItemActions(
 
     private fun updateAudienceDialog(item: WikiItem, update: (DialogState.FeedAudienceSetting) -> DialogState.FeedAudienceSetting) =
         state.update { old ->
-            if (old is DialogState.FeedAudienceSetting && old.item.id == item.id) update(old) else old
+            // a section and a page may share an id
+            if (old is DialogState.FeedAudienceSetting && old.item.key == item.key) update(old) else old
         }
 
     private suspend fun startMove(item: WikiItem) {
