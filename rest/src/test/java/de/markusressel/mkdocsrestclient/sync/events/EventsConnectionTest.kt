@@ -174,4 +174,23 @@ class EventsConnectionTest {
         assertEquals(declared, ServerEvent.Change.all.toSet())
         declared.forEach { assertEquals(it, serverEventOf("""{"type":"${it.type}"}""")) }
     }
+
+    @Test
+    fun `changes that are not taken fast enough end the connection instead of getting lost`() {
+        onConnection { socket, headers ->
+            socket.acceptUpgrade(headers)
+            repeat(200) { socket.sendText("""{"type":"tree-changed"}""") }
+        }
+
+        assertFailsWith<IOException> {
+            runBlocking {
+                withTimeout(TIMEOUT_MS) {
+                    eventsConnection(url, AuthorizationProvider.NONE, onRefused = {}).collect {
+                        // a collector that is stuck while the messages come in
+                        if (it == ServerEvent.Connected) Thread.sleep(1_000)
+                    }
+                }
+            }
+        }
+    }
 }

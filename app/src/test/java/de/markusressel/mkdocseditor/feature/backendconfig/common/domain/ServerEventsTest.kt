@@ -1,5 +1,10 @@
 package de.markusressel.mkdocseditor.feature.backendconfig.common.domain
 
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.eventSessions
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
+import de.markusressel.mkdocseditor.feature.auth.backendConfig
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.CompletableDeferred
 import de.markusressel.mkdocsrestclient.sync.events.ServerEvent
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -52,12 +57,16 @@ class ServerEventsTest {
         /** each try to connect fails */
         var failing = false
 
+        /** how long the server takes to accept a socket */
+        var handshakeMs = 0L
+
         lateinit var scope: TestScope
 
         override fun connect(session: EventSession, onReceived: () -> Unit): Flow<ServerEvent> = channelFlow {
             val socket = FakeSocket(session, scope.currentTime, onReceived).also { sockets += it }
             try {
                 if (failing) throw IOException("no connection")
+                delay(handshakeMs)
                 send(ServerEvent.Connected)
                 launch {
                     while (true) {
@@ -76,10 +85,10 @@ class ServerEventsTest {
 
     private val connector = FakeConnector()
 
-    private fun TestScope.serverEvents(): ServerEvents {
+    private fun TestScope.serverEvents(sessions: EventSessions = EventSessions { session }): ServerEvents {
         connector.scope = this
         return ServerEvents(
-            sessions = { session },
+            sessions = sessions,
             connector = connector,
             appForeground = { foreground },
             defaultNetwork = { network },
@@ -331,5 +340,101 @@ class ServerEventsTest {
         val again = collect(events.all)
         assertEquals(1, connector.sockets.size)
         assertEquals(listOf<ServerEvent>(ServerEvent.Connected), again)
+    }
+
+    @Test
+    fun `a subscriber that is stuck holds up neither the socket nor the others, and loads again afterwards`() = runTest {
+        val events = serverEvents()
+        val gate = CompletableDeferred<Unit>()
+        val stuck = mutableListOf<ServerEvent>()
+        backgroundScope.launch { events.all.collect { stuck += it; gate.await() } }
+        val others = collect(events.all)
+
+        val socket = connector.open.single()
+        repeat(200) { socket.send(ServerEvent.TreeChanged) }
+        runCurrent()
+        assertEquals(201, others.size)
+
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(1, connector.sockets.size)
+        assertTrue(stuck.size < 201)
+        // what did not fit comes as one resync
+        assertEquals(ServerEvent.Connected, stuck.last())
+    }
+
+    @Test
+    fun `a slow handshake is not taken for a silent socket`() = runTest {
+        connector.handshakeMs = 20_000
+        connector.heartbeats = false
+        val events = serverEvents()
+        val received = collect(events.all)
+
+        advanceTimeBy(12_000)
+        foreground.value = false
+        advanceTimeBy(500)
+        foreground.value = true
+        advanceTimeBy(STALE_PROBE_MS + 1)
+        advanceTimeBy(8_000)
+
+        assertEquals(1, connector.sockets.size)
+        assertEquals(listOf<ServerEvent>(ServerEvent.Connected), received)
+    }
+
+    @Test
+    fun `without subscribers after the grace, coming back connects only when someone subscribes`() = runTest {
+        val events = serverEvents()
+        val screen = backgroundScope.launch { events.all.collect {} }
+        runCurrent()
+
+        foreground.value = false
+        screen.cancel()
+        advanceTimeBy(BACKGROUND_GRACE_MS + 1)
+        assertEquals(0, connector.open.size)
+
+        foreground.value = true
+        advanceTimeBy(LAST_SUBSCRIBER_LINGER_MS + 1)
+        assertEquals(1, connector.sockets.size)
+
+        val again = collect(events.all)
+        assertEquals(2, connector.sockets.size)
+        assertEquals(listOf<ServerEvent>(ServerEvent.Connected), again)
+    }
+
+    @Test
+    fun `a subscriber that leaves before the socket is open is not counted any more`() = runTest {
+        connector.handshakeMs = 3_000
+        val events = serverEvents()
+        val early = backgroundScope.launch { events.all.collect {} }
+        advanceTimeBy(1_000)
+        early.cancel()
+
+        advanceTimeBy(LAST_SUBSCRIBER_LINGER_MS + 1)
+        assertEquals(0, connector.open.size)
+        advanceTimeBy(60_000)
+        assertEquals(1, connector.sockets.size)
+    }
+
+    @Test
+    fun `a refused session is tried once more after signing in on that server, and not for another server`() = runTest {
+        val selected = MutableStateFlow<BackendConfig?>(backendConfig(1))
+        val sessionChanges = MutableSharedFlow<Long>(extraBufferCapacity = 8)
+        val events = serverEvents(EventSessions { eventSessions(selected, sessionChanges) })
+        collect(events.all)
+
+        connector.open.single().refuse()
+        advanceTimeBy(120_000)
+        assertEquals(1, connector.sockets.size)
+
+        sessionChanges.emit(2)
+        advanceTimeBy(120_000)
+        assertEquals(1, connector.sockets.size)
+
+        sessionChanges.emit(1)
+        runCurrent()
+        assertEquals(2, connector.sockets.size)
+        connector.open.single().refuse()
+        advanceTimeBy(120_000)
+        assertEquals(2, connector.sockets.size)
     }
 }

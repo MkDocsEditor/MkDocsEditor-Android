@@ -1,5 +1,7 @@
 package de.markusressel.mkdocseditor.feature.dashboard.ui
 
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
@@ -161,13 +163,14 @@ internal class DashboardViewModel @Inject constructor(
      * get lost while there is none.
      */
     internal suspend fun followServerEvents() {
-        // a new connection loads everything, the dashboard included, so it does not listen to it twice
+        // a new connection loads everything, the dashboard included, so it does not listen to it twice. Changes that
+        // come while a refresh runs make one refresh of each kind afterwards.
         val refreshes: Flow<suspend () -> Unit> = merge(
-            serverEvents.of<ServerEvent.Connected>().map { { refreshAll() } },
-            serverEvents.of<ServerEvent.TreeChanged>().map { { refreshHomePage() } },
+            serverEvents.of<ServerEvent.Connected>().conflate().map { suspend { refreshAll() } },
+            serverEvents.of<ServerEvent.TreeChanged>().conflate().map { suspend { refreshHomePage() } },
             serverEvents.anyOf(ServerEvent.PinsChanged::class, ServerEvent.FeedChanged::class, ServerEvent.FeedAudiencesChanged::class)
-                .map { { refreshDashboard() } },
-        )
+                .conflate().map { suspend { refreshDashboard() } },
+        ).buffer(Channel.RENDEZVOUS)
         refreshes.collect { refresh -> refresh() }
     }
 

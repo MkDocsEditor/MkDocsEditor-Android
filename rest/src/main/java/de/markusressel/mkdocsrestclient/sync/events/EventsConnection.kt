@@ -114,7 +114,9 @@ internal fun connectOnce(
         override fun onMessage(text: String) {
             lastReceivedAt.set(nowMs())
             onReceived()
-            serverEventOf(text)?.let { trySend(it) }
+            val change = serverEventOf(text) ?: return
+            // a lost change is never silent: a new connection makes everyone load again
+            if (trySend(change).isFailure) close(IOException("The events of the websocket are not taken fast enough"))
         }
 
         override fun onClosed(code: Int?, httpStatus: Int?, throwable: Throwable?) {

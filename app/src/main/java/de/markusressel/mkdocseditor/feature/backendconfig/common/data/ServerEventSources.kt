@@ -40,13 +40,20 @@ internal class SelectedEventSessions @Inject constructor(
     private val getCurrentBackendConfigFlowUseCase: GetCurrentBackendConfigFlowUseCase,
     private val authRepository: AuthRepository,
 ) : EventSessions {
-    override fun sessions(): Flow<EventSession?> = combine(
-        flow { emitAll(getCurrentBackendConfigFlowUseCase()) },
-        authRepository.sessionChanges.scan(0L) { generation, _ -> generation + 1 },
-    ) { config, generation ->
-        config?.serverConfig?.let { EventSession(config.id, it.eventsWebsocketUrl, generation) }
-    }.distinctUntilChanged()
+    override fun sessions(): Flow<EventSession?> =
+        eventSessions(flow { emitAll(getCurrentBackendConfigFlowUseCase()) }, authRepository.sessionChanges)
 }
+
+/**
+ * @param sessionChanges the ids of the backends whose stored session changed; only those of the selected one count,
+ * so signing in on another server does not connect again
+ */
+internal fun eventSessions(selected: Flow<BackendConfig?>, sessionChanges: Flow<Long>): Flow<EventSession?> = combine(
+    selected,
+    sessionChanges.scan(emptyMap<Long, Long>()) { generations, id -> generations + (id to (generations[id] ?: 0) + 1) },
+) { config, generations ->
+    config?.serverConfig?.let { EventSession(config.id, it.eventsWebsocketUrl, generations[config.id] ?: 0) }
+}.distinctUntilChanged()
 
 internal class WebsocketEventsConnector @Inject constructor(
     private val authRepository: AuthRepository,

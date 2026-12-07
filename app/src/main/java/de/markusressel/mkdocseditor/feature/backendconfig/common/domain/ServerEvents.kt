@@ -4,6 +4,7 @@ import de.markusressel.mkdocsrestclient.sync.events.ServerEvent
 import de.markusressel.mkdocsrestclient.sync.events.STABLE_CONNECTION_MS
 import de.markusressel.mkdocsrestclient.sync.events.reconnectDelayMs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -35,7 +36,9 @@ import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -105,7 +108,9 @@ internal fun interface MonotonicClock {
  *
  * **The contract of [ServerEvent.Connected]:** changes that happen while there is no socket are lost. So every
  * subscriber gets [ServerEvent.Connected] first when the socket is open, and again after each new connection, and
- * has to load again what it shows then. [resyncOn] does that for the usual case.
+ * has to load again what it shows then. [resyncOn] does that for the usual case. Right after a new session, a change of
+ * the old one may still come out of a buffer, before the [ServerEvent.Connected] of the new one: that only loads once
+ * more.
  *
  * In the background the socket stays for [BACKGROUND_GRACE_MS], then closes; back in the foreground it connects again
  * at once. The grace is an upper bound: Android freezes cached apps, and a frozen app sends no heartbeats, so the
@@ -150,9 +155,21 @@ internal class ServerEvents @Inject constructor(
         }
     }
 
-    /** [ServerEvent.Connected] once subscribed, so no change in between is lost, then the changes of [open] */
+    /**
+     * [ServerEvent.Connected] once subscribed, so no change in between is lost, then the changes of [open]. A subscriber
+     * that falls behind never holds up the socket and the others: what does not fit into its buffer becomes one
+     * [ServerEvent.Connected], which loads everything again anyway.
+     */
     private fun eventsOf(open: OpenConnection): Flow<ServerEvent> = channelFlow {
-        open.changes.onSubscription { send(ServerEvent.Connected) }.collect { send(it) }
+        val resyncPending = AtomicBoolean(false)
+        open.changes.onSubscription { send(ServerEvent.Connected) }.collect { change ->
+            if (trySend(change).isFailure && resyncPending.compareAndSet(false, true)) {
+                launch {
+                    send(ServerEvent.Connected)
+                    resyncPending.set(false)
+                }
+            }
+        }
     }
 
     /** only the events of type [T], like `of<ServerEvent.TreeChanged>()` */
@@ -185,8 +202,9 @@ internal class ServerEvents @Inject constructor(
                     // screens stop following when the app goes to the background; the grace decides then, and they
                     // get the linger again to subscribe when it comes back
                     if (!foreground.value) {
-                        foreground.first { it }
-                        delay(LAST_SUBSCRIBER_LINGER_MS)
+                        // after the grace there is no socket to keep, and coming back waits for a subscriber
+                        val back = withTimeoutOrNull(BACKGROUND_GRACE_MS - LAST_SUBSCRIBER_LINGER_MS) { foreground.first { it } }
+                        if (back != null) delay(LAST_SUBSCRIBER_LINGER_MS)
                     }
                     emit(false)
                 }
@@ -238,6 +256,7 @@ internal class ServerEvents @Inject constructor(
     private suspend fun connectOnce(session: EventSession, network: StateFlow<Any?>): End = coroutineScope {
         val open = OpenConnection()
         var openedAt: Long? = null
+        val opened = CompletableDeferred<Unit>()
         val socket = async {
             try {
                 connector.connect(session) { lastReceivedAt.set(clock.nowMs()) }.collect { event ->
@@ -246,6 +265,7 @@ internal class ServerEvents @Inject constructor(
                             openedAt = clock.nowMs()
                             lastReceivedAt.set(clock.nowMs())
                             connection.value = open
+                            opened.complete(Unit)
                         }
 
                         is ServerEvent.Change -> open.changes.emit(event)
@@ -259,7 +279,11 @@ internal class ServerEvents @Inject constructor(
                 End.Lost(openedAt)
             }
         }
-        val replace = async { replacementNeeded(network) }
+        // a slow handshake is not a silent socket
+        val replace = async {
+            opened.await()
+            replacementNeeded(network)
+        }
         try {
             select {
                 socket.onAwait { it }
