@@ -1,7 +1,6 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui.compose
 
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudience
-import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.feedAudienceText
 import de.markusressel.mkdocsrestclient.dashboard.FeedAuthorModel
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
@@ -9,9 +8,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.Icon
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.Box
@@ -32,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mikepenz.iconics.compose.Image
 import com.mikepenz.iconics.typeface.library.materialdesigniconic.MaterialDesignIconic
@@ -50,8 +47,9 @@ import java.util.Date
 /**
  * @param content what is in the folder, null while that is unknown
  * @param isLoading whether the folder is loading: an unknown folder is not an empty one
- * @param folderFeedAudience who sees the changes of the open folder in the feed, null when everyone does
- * @param onFolderFeedAudienceClicked opens the audience dialog of the open folder, null for a reader
+ * @param ownFeedAudience the setting of a subfolder for "What's going on", null when it has none of its own
+ * @param folderFeedAudience the setting of the open folder itself, null when it has none: inherited ones are not marked
+ * @param onFolderFeedAudienceClicked opens the audience sheet of the open folder, read-only for a reader
  */
 @Composable
 internal fun FileBrowserList(
@@ -65,10 +63,10 @@ internal fun FileBrowserList(
     modifier: Modifier = Modifier,
     isLoading: Boolean = false,
     unsyncedDocumentIds: Set<String> = emptySet(),
-    narrowedFeedAudience: (SectionData) -> FeedAudience.Only? = { null },
+    ownFeedAudience: (SectionData) -> FeedAudience? = { null },
     feedAccounts: List<FeedAuthorModel> = emptyList(),
-    folderFeedAudience: FeedAudience.Only? = null,
-    onFolderFeedAudienceClicked: (() -> Unit)? = null,
+    folderFeedAudience: FeedAudience? = null,
+    onFolderFeedAudienceClicked: () -> Unit = {},
     state: LazyListState = rememberLazyListState(),
 ) {
     LazyColumn(
@@ -80,7 +78,7 @@ internal fun FileBrowserList(
     ) {
         if (folderFeedAudience != null) {
             item(key = "feed-audience") {
-                FolderFeedAudienceMark(feedAudienceText(folderFeedAudience, feedAccounts), onFolderFeedAudienceClicked)
+                FolderFeedAudienceMark(folderFeedAudience, feedAccounts, onFolderFeedAudienceClicked)
             }
         }
 
@@ -105,7 +103,9 @@ internal fun FileBrowserList(
                         item = section,
                         onClick = onSectionClicked,
                         onLongClick = onSectionLongClicked,
-                        feedAudience = narrowedFeedAudience(section)?.let { feedAudienceText(it, feedAccounts) },
+                        feedAudience = ownFeedAudience(section)?.let { audience ->
+                            { FeedAudienceIndicator(audience, feedAccounts, size = 20.dp) }
+                        },
                     )
                 }
             }
@@ -233,40 +233,34 @@ private fun FileBrowserListPreview() {
 }
 
 
-/** only some accounts see the changes of the open folder in "What's going on" */
+/** "Activity shown to" the accounts of the setting of the open folder, which opens its sheet */
 @Composable
-private fun FolderFeedAudienceMark(audience: String, onClick: (() -> Unit)?) {
+private fun FolderFeedAudienceMark(audience: FeedAudience, accounts: List<FeedAuthorModel>, onClick: () -> Unit) {
     Row(
         modifier = Modifier
-            .fillMaxWidth()
             .testTag("folder-feed-audience")
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(50))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            modifier = Modifier.size(20.dp),
-            imageVector = Icons.Outlined.VisibilityOff,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         Text(
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = 12.dp),
-            text = stringResource(R.string.section_feed_audience_narrowed, audience),
+            text = stringResource(R.string.feed_audience_title),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (onClick != null) {
-            Text(
-                modifier = Modifier.padding(start = 8.dp),
-                text = stringResource(R.string.feed_audience_change),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
+        FeedAudienceIndicator(audience, accounts, modifier = Modifier.padding(start = 8.dp))
+        Text(
+            modifier = Modifier.padding(start = 8.dp),
+            text = if (audience == FeedAudience.Only(emptyList())) {
+                stringResource(R.string.feed_audience_nobody_label)
+            } else {
+                feedAudienceText(audience, accounts)
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

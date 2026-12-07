@@ -104,14 +104,18 @@ internal sealed interface DialogState {
     }
 
     /**
-     * Who sees the changes of a folder in "What's going on". The pages stay visible for everyone.
+     * Who sees the changes of a folder in "What's going on", in a sheet that saves each change at once. The pages stay
+     * visible for everyone.
      *
      * @param path of the folder, null while it is not known
      * @param audiences null while loading
      * @param unavailable the settings could not be loaded (no connection)
-     * @param choice what the dialog shows as chosen, null until [audiences] is there
+     * @param choice what the sheet shows as chosen, ahead of the server while a change is sent; null until [audiences]
+     * is there
      * @param forbidden the last change was refused: only editors and admins change it
-     * @param working true while a change runs
+     * @param ownAccountId the signed-in account, which "People" starts with when the folder above has everyone
+     * @param choosingPeople "People" is chosen, but nothing is sent until the first person is checked: there was no one
+     * to start with, and an empty choice would mean nobody
      */
     data class FeedAudienceSetting(
         val item: WikiItem,
@@ -120,23 +124,35 @@ internal sealed interface DialogState {
         val unavailable: Boolean = false,
         val choice: AudienceChoice? = null,
         val forbidden: Boolean = false,
-        val working: Boolean = false,
+        val ownAccountId: String? = null,
+        val choosingPeople: Boolean = false,
     ) : DialogState {
         val folder: FolderAudience? get() = path?.let { audiences?.audienceOf(it) }
 
         /** readers get no accounts to choose from */
         val mayChange: Boolean get() = audiences?.accounts?.isNotEmpty() == true
 
-        val canSave: Boolean
-            get() = mayChange && !working && choice != null && (choice !is AudienceChoice.Only || choice.accountIds.isNotEmpty())
+        /**
+         * the people "People" starts with: the own ones, else the inherited ones, else the own account; null when none
+         * of them is known
+         */
+        val startOfPeople: AudienceChoice.Only?
+            get() {
+                val folder = folder
+                val ids = (folder?.own as? FeedAudience.Only ?: folder?.inherited as? FeedAudience.Only)?.accountIds
+                    ?: ownAccountId?.let(::listOf)
+                return ids?.let { AudienceChoice.Only(it.toSet()) }
+            }
     }
 }
 
-/** the choice of the audience dialog */
+/** the choice of the audience sheet */
 internal sealed interface AudienceChoice {
     /** no setting of its own, like the folder above */
     data object Inherit : AudienceChoice
     data object Everyone : AudienceChoice
+
+    /** @param accountIds empty: nobody */
     data class Only(val accountIds: Set<String>) : AudienceChoice
 
     /** @return the setting to send, null to remove the own one */
@@ -198,25 +214,23 @@ internal data class UiState(
 
     /** the audiences of the folders in the feed, null on a server without them or before they are known */
     val feedAudiences: FeedAudiencesModel? = null,
-    /** the account may be an editor or admin, so the mark of the open folder opens the audience dialog */
-    val mayChangeFeedAudience: Boolean = false,
 ) {
     /**
-     * @return who sees the changes of the open folder in the feed, null when everyone does, or when [sectionId] is not
-     * the open folder (the content of the last one stays while the next loads)
+     * @return the setting of the open folder itself, null when it has none, or when [sectionId] is not the open folder
+     * (the content of the last one stays while the next loads). An inherited setting is not marked.
      */
-    fun openFolderFeedAudience(sectionId: String): FeedAudience.Only? {
+    fun openFolderFeedAudience(sectionId: String): FeedAudience? {
         val audiences = feedAudiences?.takeIf { it.audiences.isNotEmpty() } ?: return null
         if (currentSectionPath.lastOrNull()?.id != sectionId) return null
         val path = currentSectionPath.drop(1).joinToString("/") { it.name }
-        return audiences.audienceOf(path).effective as? FeedAudience.Only
+        return audiences.audienceOf(path).own
     }
 
-    /** @return who sees the changes of [section], a subfolder of the open one, in the feed, null when everyone does */
-    fun narrowedFeedAudience(section: SectionData): FeedAudience.Only? {
+    /** @return the setting of [section], a subfolder of the open one, null when it has none of its own */
+    fun ownFeedAudience(section: SectionData): FeedAudience? {
         val audiences = feedAudiences?.takeIf { it.audiences.isNotEmpty() } ?: return null
         val path = (currentSectionPath.drop(1).map { it.name } + section.name).joinToString("/")
-        return audiences.audienceOf(path).effective as? FeedAudience.Only
+        return audiences.audienceOf(path).own
     }
 
     val canGoUp: Boolean get() = currentSectionPath.size > 1

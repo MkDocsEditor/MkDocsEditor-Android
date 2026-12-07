@@ -26,10 +26,10 @@ class FolderFeedAudienceTest {
     private fun section(name: String) = SectionData(0, "s-${name.lowercase()}", name, emptyList(), emptyList(), emptyList())
 
     @Test
-    fun `the open folder is marked with its own audience and with an inherited one`() {
+    fun `only a folder with a setting of its own is marked, not one that inherits it`() {
         assertEquals(FeedAudience.Only(listOf("a1")), inFolder("Orga").openFolderFeedAudience("s-orga"))
-        assertEquals(FeedAudience.Only(listOf("a1")), inFolder("Orga", "Team").openFolderFeedAudience("s-team"))
-        assertNull(inFolder("Orga", "Team", "Public").openFolderFeedAudience("s-public"))
+        assertNull(inFolder("Orga", "Team").openFolderFeedAudience("s-team"))
+        assertEquals(FeedAudience.Everyone, inFolder("Orga", "Team", "Public").openFolderFeedAudience("s-public"))
         assertNull(inFolder().openFolderFeedAudience("root"))
     }
 
@@ -40,9 +40,10 @@ class FolderFeedAudienceTest {
     }
 
     @Test
-    fun `the subfolders of the open folder are marked with what they inherit`() {
-        assertEquals(FeedAudience.Only(listOf("a1")), inFolder("Orga").narrowedFeedAudience(section("Team")))
-        assertNull(inFolder("Orga", "Team").narrowedFeedAudience(section("Public")))
-        assertNull(inFolder().narrowedFeedAudience(section("Garten")))
+    fun `only the subfolders with a setting of their own are marked`() {
+        assertEquals(FeedAudience.Only(listOf("a1")), inFolder().ownFeedAudience(section("Orga")))
+        assertNull(inFolder("Orga").ownFeedAudience(section("Team")))
+        assertEquals(FeedAudience.Everyone, inFolder("Orga", "Team").ownFeedAudience(section("Public")))
+        assertNull(inFolder().ownFeedAudience(section("Garten")))
     }
 }

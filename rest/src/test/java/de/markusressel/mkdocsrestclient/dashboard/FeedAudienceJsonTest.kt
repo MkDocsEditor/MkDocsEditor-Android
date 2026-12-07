@@ -14,6 +14,8 @@ class FeedAudienceJsonTest {
         val adapter = moshi.adapter(FeedAudienceUpdateModel::class.java)
         assertEquals("""{"everyone":true}""", adapter.toJson(FeedAudienceUpdateModel(everyone = true)))
         assertEquals("""{"accountIds":["a1","a2"]}""", adapter.toJson(FeedAudienceUpdateModel(accountIds = listOf("a1", "a2"))))
+        // nobody
+        assertEquals("""{"accountIds":[]}""", adapter.toJson(FeedAudienceUpdateModel(accountIds = emptyList())))
     }
 
     @Test

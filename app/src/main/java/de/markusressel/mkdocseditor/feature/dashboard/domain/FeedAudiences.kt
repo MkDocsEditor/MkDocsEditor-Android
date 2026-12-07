@@ -3,11 +3,15 @@ package de.markusressel.mkdocseditor.feature.dashboard.domain
 import com.github.kittinunf.result.Result
 import de.markusressel.mkdocseditor.auth.api.ServerFeature
 import de.markusressel.mkdocseditor.feature.common.data.ServerFeatures
+import de.markusressel.mkdocseditor.feature.notifications.domain.SignedInAccount
+import de.markusressel.mkdocseditor.feature.notifications.domain.WikiChangesServer
+import de.markusressel.mkdocseditor.feature.auth.common.data.AuthBackends
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocsrestclient.dashboard.FeedAudienceModel
 import de.markusressel.mkdocsrestclient.dashboard.FeedAudiencesModel
 import timber.log.Timber
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -15,7 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 internal sealed interface FeedAudience {
     data object Everyone : FeedAudience
 
-    /** @param accountIds never empty */
+    /** @param accountIds empty: nobody sees the changes */
     data class Only(val accountIds: List<String>) : FeedAudience
 }
 
@@ -38,9 +42,9 @@ internal data class FolderAudience(
 
 /** @param active the ids of the active accounts, null when they are not known (a reader gets none) */
 internal fun FeedAudienceModel.audience(active: Set<String>? = null): FeedAudience = when {
-    everyone || accountIds.isEmpty() -> FeedAudience.Everyone
-    // the server counts an audience of only deleted accounts as everyone
-    active != null && accountIds.none { it in active } -> FeedAudience.Everyone
+    everyone -> FeedAudience.Everyone
+    // the server counts an audience of only deleted accounts as everyone, but an empty one as nobody
+    accountIds.isNotEmpty() && active != null && accountIds.none { it in active } -> FeedAudience.Everyone
     else -> FeedAudience.Only(accountIds)
 }
 
@@ -87,6 +91,8 @@ internal class FeedAudienceActions @Inject constructor(
     private val restClient: IMkDocsRestClient,
     private val features: ServerFeatures,
     val permission: FamilyPinPermission,
+    private val server: WikiChangesServer,
+    private val backends: AuthBackends,
 ) {
     private val _latest = MutableStateFlow<FeedAudiencesModel?>(null)
 
@@ -109,6 +115,26 @@ internal class FeedAudienceActions @Inject constructor(
                 null
             },
         )
+    }
+
+    /** the own account of a server, once it is known; it does not change while the session lasts */
+    private var ownAccount: SignedInAccount? = null
+
+    /**
+     * @return the id of the signed-in account, null when it is not known (offline, or no session); "People" starts with
+     * it. Asked for once per server.
+     */
+    suspend fun ownAccountId(): String? {
+        val selected = backends.selected()?.id ?: return null
+        ownAccount?.takeIf { it.backendId == selected }?.let { return it.accountId }
+        return try {
+            server.signedInAccount()?.takeIf { it.backendId == selected }?.also { ownAccount = it }?.accountId
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "Could not load the own account")
+            null
+        }
     }
 
     /**
