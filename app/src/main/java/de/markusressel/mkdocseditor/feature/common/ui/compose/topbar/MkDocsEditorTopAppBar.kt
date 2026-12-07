@@ -2,6 +2,8 @@ package de.markusressel.mkdocseditor.feature.common.ui.compose.topbar
 
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.FeedAudienceIndicator
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -44,7 +46,7 @@ fun MkDocsEditorTopAppBar(
 }
 
 @Composable
-fun <T : TopAppBarAction> MkDocsEditorTopAppBar(
+internal fun <T : TopAppBarAction> MkDocsEditorTopAppBar(
     title: String,
     subtitle: String? = null,
     canGoBack: Boolean = true,
@@ -152,7 +154,19 @@ fun <T : TopAppBarAction> MkDocsEditorTopAppBar(
                     is TopAppBarAction.CodeEditor.MoveAction,
                     is TopAppBarAction.CodeEditor.PinAction,
                     is TopAppBarAction.CodeEditor.DeleteAction,
+                    is TopAppBarAction.CodeEditor.FeedAudienceAction,
                     is TopAppBarAction.CodeEditor.FollowUserAction -> Unit
+
+                    is TopAppBarAction.CodeEditor.FeedAudienceIndicatorAction -> {
+                        IconButton(
+                            modifier = Modifier
+                                .align(Alignment.CenterVertically)
+                                .testTag("page-feed-audience"),
+                            onClick = { onActionClicked(action) },
+                        ) {
+                            FeedAudienceIndicator(action.audience, action.accounts, size = 22.dp)
+                        }
+                    }
 
                     is TopAppBarAction.CodeEditor.OnlineUsersAction -> {
                         OnlineUsersAction(

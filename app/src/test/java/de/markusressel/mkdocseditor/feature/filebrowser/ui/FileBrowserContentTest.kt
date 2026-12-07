@@ -1,9 +1,11 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui
 
 import android.app.Application
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -11,6 +13,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudience
+import de.markusressel.mkdocseditor.feature.filebrowser.data.DocumentData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.FolderContent
 import de.markusressel.mkdocsrestclient.dashboard.FeedAuthorModel
 import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionData
@@ -37,6 +40,7 @@ class FileBrowserContentTest {
         content: FolderContent?,
         isLoading: Boolean = false,
         folderFeedAudience: FeedAudience? = null,
+        ownPageFeedAudience: (DocumentData) -> FeedAudience? = { null },
         onFolderFeedAudienceClicked: () -> Unit = {},
     ) {
         composeRule.setContent {
@@ -47,6 +51,7 @@ class FileBrowserContentTest {
                     feedAccounts = listOf(FeedAuthorModel(accountId = "a1", username = "anna", displayName = "Anna", color = "#1971c2")),
                     folderFeedAudience = folderFeedAudience,
                     onFolderFeedAudienceClicked = onFolderFeedAudienceClicked,
+                    ownPageFeedAudience = ownPageFeedAudience,
                     onDocumentClicked = {},
                     onDocumentLongClicked = {},
                     onResourceClicked = {},
@@ -137,5 +142,16 @@ class FileBrowserContentTest {
         showList(content = FolderContent(), folderFeedAudience = FeedAudience.Only(emptyList()))
         composeRule.onNodeWithText("Nobody").assertExists()
         composeRule.onNodeWithContentDescription("Activity shown to nobody").assertExists()
+    }
+
+    private fun page(name: String) = DocumentData(0, "d-$name", name, 0, java.util.Date(), "", null, false)
+
+    @Test
+    fun `a page with a setting of its own is marked, even when it is everyone`() {
+        val own = mapOf("d-Open" to FeedAudience.Everyone, "d-Secret" to FeedAudience.Only(emptyList()))
+        showList(content = FolderContent(documents = listOf(page("Open"), page("Secret"), page("Plain"))), ownPageFeedAudience = { own[it.id] })
+        composeRule.onNodeWithContentDescription("Activity shown to everyone").assertExists()
+        composeRule.onNodeWithContentDescription("Activity shown to nobody").assertExists()
+        composeRule.onAllNodesWithTag("feed-audience-indicator", useUnmergedTree = true).assertCountEquals(2)
     }
 }

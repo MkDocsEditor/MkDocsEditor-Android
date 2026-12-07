@@ -48,6 +48,7 @@ import java.util.Date
  * @param content what is in the folder, null while that is unknown
  * @param isLoading whether the folder is loading: an unknown folder is not an empty one
  * @param ownFeedAudience the setting of a subfolder for "What's going on", null when it has none of its own
+ * @param ownPageFeedAudience the same for a page
  * @param folderFeedAudience the setting of the open folder itself, null when it has none: inherited ones are not marked
  * @param onFolderFeedAudienceClicked opens the audience sheet of the open folder, read-only for a reader
  */
@@ -64,6 +65,7 @@ internal fun FileBrowserList(
     isLoading: Boolean = false,
     unsyncedDocumentIds: Set<String> = emptySet(),
     ownFeedAudience: (SectionData) -> FeedAudience? = { null },
+    ownPageFeedAudience: (DocumentData) -> FeedAudience? = { null },
     feedAccounts: List<FeedAuthorModel> = emptyList(),
     folderFeedAudience: FeedAudience? = null,
     onFolderFeedAudienceClicked: () -> Unit = {},
@@ -120,6 +122,9 @@ internal fun FileBrowserList(
                         onClick = onDocumentClicked,
                         onLongClick = onDocumentLongClicked,
                         hasUnsyncedChanges = document.id in unsyncedDocumentIds,
+                        feedAudience = ownPageFeedAudience(document)?.let { audience ->
+                            { FeedAudienceIndicator(audience, feedAccounts, size = 20.dp) }
+                        },
                     )
                 }
             }

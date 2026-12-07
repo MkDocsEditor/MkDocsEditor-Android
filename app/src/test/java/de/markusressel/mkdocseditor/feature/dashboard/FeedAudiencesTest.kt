@@ -3,7 +3,11 @@ package de.markusressel.mkdocseditor.feature.dashboard
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudience
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FolderAudience
 import de.markusressel.mkdocseditor.feature.dashboard.domain.audienceOf
+import de.markusressel.mkdocseditor.feature.dashboard.domain.audienceOfItem
 import de.markusressel.mkdocsrestclient.dashboard.FeedAudienceModel
+import de.markusressel.mkdocsrestclient.dashboard.FeedAudiencesModel
+import de.markusressel.mkdocsrestclient.dashboard.FeedAuthorModel
+import de.markusressel.mkdocsrestclient.dashboard.FeedDocumentAudienceModel
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -64,5 +68,54 @@ class FeedAudiencesTest {
         val nobody = listOf(FeedAudienceModel("s-secret", "Secret", accountIds = emptyList()))
         assertEquals(FeedAudience.Only(emptyList()), nobody.audienceOf("Secret", active = setOf("a1")).own)
         assertEquals(FeedAudience.Only(emptyList()), nobody.audienceOf("Secret/Inner", active = setOf("a1")).effective)
+    }
+
+    private val withPages = FeedAudiencesModel(
+        audiences = settings,
+        accounts = listOf("a1", "a2", "a3").map { FeedAuthorModel(accountId = it, username = it, displayName = it, color = "#1971c2") },
+        documents = listOf(
+            FeedDocumentAudienceModel("d-plan", "Orga/Plan.md", accountIds = listOf("a3")),
+            FeedDocumentAudienceModel("d-open", "Orga/Team/Open.md", everyone = true),
+            FeedDocumentAudienceModel("d-secret", "Secret.md", accountIds = emptyList()),
+        ),
+    )
+
+    @Test
+    fun `the own setting of a page comes before the one of its folder`() {
+        val plan = withPages.audienceOfItem("Orga/Plan.md", page = true)
+        assertEquals(FeedAudience.Only(listOf("a3")), plan.own)
+        assertEquals(FeedAudience.Only(listOf("a1", "a2")), plan.inherited)
+        assertEquals("Orga", plan.inheritedFrom)
+        assertEquals(FeedAudience.Only(listOf("a3")), plan.effective)
+    }
+
+    @Test
+    fun `a page without a setting follows the nearest folder, and names it`() {
+        val notes = withPages.audienceOfItem("Orga/Team/Notes.md", page = true)
+        assertEquals(null, notes.own)
+        assertEquals(FeedAudience.Only(listOf("a1", "a2")), notes.effective)
+        assertEquals("Orga", notes.inheritedFrom)
+        assertTrue(notes.narrowed)
+
+        val top = withPages.audienceOfItem("Garten.md", page = true)
+        assertEquals(FolderAudience(own = null, inherited = FeedAudience.Everyone, inheritedFrom = null), top)
+    }
+
+    @Test
+    fun `a page of its own for everyone is its own setting, even below a narrowed folder`() {
+        val open = withPages.audienceOfItem("Orga/Team/Open.md", page = true)
+        assertEquals(FeedAudience.Everyone, open.own)
+        assertFalse(open.narrowed)
+    }
+
+    @Test
+    fun `an empty page setting is nobody, not everyone`() {
+        assertEquals(FeedAudience.Only(emptyList()), withPages.audienceOfItem("Secret.md", page = true).own)
+    }
+
+    @Test
+    fun `a folder does not take the setting of a page with the same path`() {
+        val docs = withPages.copy(documents = listOf(FeedDocumentAudienceModel("d-x", "Garten", accountIds = listOf("a1"))))
+        assertEquals(null, docs.audienceOfItem("Garten", page = false).own)
     }
 }

@@ -293,6 +293,12 @@ class DummyMkDocsRestClient : IMkDocsRestClient {
     override suspend fun removeFeedAudience(sectionId: String): Result<FeedAudiencesModel, FuelError> =
         Result.error(FuelError.wrap(UnsupportedOperationException("not in the demo")))
 
+    override suspend fun setDocumentFeedAudience(documentId: String, accountIds: List<String>?): Result<FeedAudiencesModel, FuelError> =
+        Result.error(FuelError.wrap(UnsupportedOperationException("not in the demo")))
+
+    override suspend fun removeDocumentFeedAudience(documentId: String): Result<FeedAudiencesModel, FuelError> =
+        Result.error(FuelError.wrap(UnsupportedOperationException("not in the demo")))
+
     override suspend fun getSearchHistory(): Result<SearchHistoryModel, FuelError> = Result.success(SearchHistoryModel())
 
     override suspend fun syncSearchHistory(changes: SearchHistorySyncModel): Result<SearchHistoryModel, FuelError> =

@@ -5,6 +5,8 @@ import de.markusressel.mkdocsrestclient.dashboard.FeedAudiencesModel
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudience
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FolderAudience
 import de.markusressel.mkdocseditor.feature.dashboard.domain.audienceOf
+import de.markusressel.mkdocseditor.feature.dashboard.domain.audienceOfItem
+import de.markusressel.mkdocseditor.feature.filebrowser.data.DocumentData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionData
 import de.markusressel.mkdocsrestclient.dashboard.PinScope
 import java.util.Date
@@ -104,10 +106,10 @@ internal sealed interface DialogState {
     }
 
     /**
-     * Who sees the changes of a folder in "What's going on", in a sheet that saves each change at once. The pages stay
+     * Who sees the changes of a folder or a page in "What's going on", in a sheet that saves each change at once. The pages stay
      * visible for everyone.
      *
-     * @param path of the folder, null while it is not known
+     * @param path of the folder, or of the page like `a/page.md`, null while it is not known
      * @param audiences null while loading
      * @param unavailable the settings could not be loaded (no connection)
      * @param choice what the sheet shows as chosen, ahead of the server while a change is sent; null until [audiences]
@@ -127,7 +129,8 @@ internal sealed interface DialogState {
         val ownAccountId: String? = null,
         val choosingPeople: Boolean = false,
     ) : DialogState {
-        val folder: FolderAudience? get() = path?.let { audiences?.audienceOf(it) }
+        /** the audience of the item, a folder or a page */
+        val folder: FolderAudience? get() = path?.let { audiences?.audienceOfItem(it, page = item is WikiItem.Document) }
 
         /** readers get no accounts to choose from */
         val mayChange: Boolean get() = audiences?.accounts?.isNotEmpty() == true
@@ -226,6 +229,13 @@ internal data class UiState(
         if (currentSectionPath.lastOrNull()?.id != sectionId) return null
         val path = currentSectionPath.drop(1).joinToString("/") { it.name }
         return audiences.audienceOf(path).own
+    }
+
+    /** @return the setting of [document], a page in the open folder, null when it has none of its own */
+    fun ownFeedAudience(document: DocumentData): FeedAudience? {
+        val audiences = feedAudiences?.takeIf { it.documents.isNotEmpty() } ?: return null
+        val path = (currentSectionPath.drop(1).map { it.name } + "${document.name}.md").joinToString("/")
+        return audiences.audienceOfItem(path, page = true).own
     }
 
     /** @return the setting of [section], a subfolder of the open one, null when it has none of its own */

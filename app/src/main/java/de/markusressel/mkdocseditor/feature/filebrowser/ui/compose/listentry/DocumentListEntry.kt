@@ -38,6 +38,7 @@ internal fun DocumentListEntry(
     onLongClick: (DocumentData) -> Unit,
     modifier: Modifier = Modifier,
     hasUnsyncedChanges: Boolean = false,
+    feedAudience: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
 
@@ -82,7 +83,7 @@ internal fun DocumentListEntry(
                 }
             }
 
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     modifier = Modifier.padding(start = 8.dp),
                     text = item.shownTitle,
@@ -124,6 +125,11 @@ internal fun DocumentListEntry(
                         )
                     }
                 }
+            }
+
+            // only a page with a setting of its own: who sees its activity in "What's going on"
+            feedAudience?.let {
+                Box(modifier = Modifier.padding(horizontal = 8.dp)) { it() }
             }
         }
     }

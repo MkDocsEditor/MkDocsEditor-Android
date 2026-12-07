@@ -398,7 +398,12 @@ internal class FileBrowserViewModel @Inject constructor(
     private suspend fun showItemActions(item: WikiItem) {
         showDialog(DialogState.ItemActions(item))
         // readers can not change it; while the role is not known, the server decides
-        if (item is WikiItem.Section && feedAudienceActions.supported() && feedAudienceActions.permission.known() != false) {
+        val audienceOfItem = when (item) {
+            is WikiItem.Section -> feedAudienceActions.supported()
+            is WikiItem.Document -> feedAudienceActions.pagesSupported()
+            is WikiItem.Resource -> false
+        }
+        if (audienceOfItem && feedAudienceActions.permission.known() != false) {
             _uiState.update { old ->
                 val dialog = old.currentDialogState
                 if (dialog is DialogState.ItemActions && dialog.item == item) old.copy(currentDialogState = dialog.copy(feedAudience = true)) else old

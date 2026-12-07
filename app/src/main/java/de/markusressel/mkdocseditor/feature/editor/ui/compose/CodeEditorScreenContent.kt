@@ -489,7 +489,7 @@ internal fun editorTopBarActions(
     // the settings change only the editor
     val viewSettings = TopAppBarAction.CodeEditor.ViewSettingsAction.takeIf { editorShown }
     // the menu button and the view settings come along
-    val actionsWithView = listOfNotNull(connection, users, references, mode).size + 2
+    val actionsWithView = listOfNotNull(connection, uiState.pageFeedAudience, users, references, mode).size + 2
     val viewInBar = wide || widthDp - TOP_BAR_RESERVED_DP - actionsWithView * TOP_BAR_ACTION_DP >= MIN_TITLE_DP
 
     val menu = withoutStrayDividers(
@@ -505,11 +505,14 @@ internal fun editorTopBarActions(
             TopAppBarAction.CodeEditor.RenameAction,
             TopAppBarAction.CodeEditor.MoveAction,
             TopAppBarAction.CodeEditor.PinAction,
+            TopAppBarAction.CodeEditor.FeedAudienceAction.takeIf { uiState.feedAudienceAvailable },
             TopAppBarAction.CodeEditor.DeleteAction,
         )
     )
+    val audience = uiState.pageFeedAudience?.let { TopAppBarAction.CodeEditor.FeedAudienceIndicatorAction(it, uiState.feedAccounts) }
     return listOfNotNull(
         connection,
+        audience,
         users,
         viewSettings.takeIf { viewInBar },
         references,
@@ -679,6 +682,7 @@ private fun menuText(entry: TopAppBarAction.CodeEditor): String? = when (entry) 
     TopAppBarAction.CodeEditor.MoveAction -> stringResource(R.string.item_action_move)
     TopAppBarAction.CodeEditor.PinAction -> stringResource(R.string.item_action_pin)
     TopAppBarAction.CodeEditor.DeleteAction -> stringResource(R.string.item_action_delete)
+    TopAppBarAction.CodeEditor.FeedAudienceAction -> stringResource(R.string.item_action_feed_audience)
     else -> null
 }
 

@@ -21,6 +21,7 @@ import de.markusressel.mkdocseditor.auth.api.ServerFeature
 import de.markusressel.mkdocseditor.auth.api.ServerInfo
 import de.markusressel.mkdocsrestclient.dashboard.FeedAudienceModel
 import de.markusressel.mkdocsrestclient.dashboard.FeedAudiencesModel
+import de.markusressel.mkdocsrestclient.dashboard.FeedDocumentAudienceModel
 import de.markusressel.mkdocseditor.feature.dashboard.domain.PinActions
 import de.markusressel.mkdocseditor.feature.dashboard.domain.SetPinUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DocumentData
@@ -538,7 +539,22 @@ class ItemActionsTest {
         var gate: CompletableDeferred<Unit>? = null
         private val accounts = testAccounts
 
-        private fun answer() = FeedAudiencesModel(audiences, if (editor) accounts else emptyList())
+        var documents: List<FeedDocumentAudienceModel> = emptyList()
+
+        private fun answer() = FeedAudiencesModel(audiences, if (editor) accounts else emptyList(), documents)
+
+        override suspend fun setDocumentFeedAudience(documentId: String, accountIds: List<String>?): FuelResult<FeedAudiencesModel, FuelError> {
+            requests += "PUT page $documentId ${accountIds ?: "everyone"}"
+            documents = documents.filter { it.documentId != documentId } +
+                FeedDocumentAudienceModel(documentId, "Orga/Team/plan.md", everyone = accountIds == null, accountIds = accountIds.orEmpty())
+            return FuelResult.success(answer())
+        }
+
+        override suspend fun removeDocumentFeedAudience(documentId: String): FuelResult<FeedAudiencesModel, FuelError> {
+            requests += "DELETE page $documentId"
+            documents = documents.filter { it.documentId != documentId }
+            return FuelResult.success(answer())
+        }
 
         override suspend fun getFeedAudiences(): FuelResult<FeedAudiencesModel, FuelError> = FuelResult.success(answer())
 
@@ -580,7 +596,8 @@ class ItemActionsTest {
         }
     }
 
-    private val sub = section("s-team", "Team")
+    private val plan = DocumentData(0, "d-plan", "plan", 0, Date(0), "", content = null, isOfflineAvailable = false)
+    private val sub = section("s-team", "Team").copy(documents = listOf(plan))
     private val orga = section("s-orga", "Orga", subsections = listOf(sub))
     private val audienceTree = WikiTree(section("root", "root", subsections = listOf(orga)))
     private fun pathOf(sectionId: String) = audienceTree.pathOf(requireNotNull(audienceTree.section(sectionId)))
@@ -592,7 +609,7 @@ class ItemActionsTest {
 
     private fun audienceActions(server: AudienceServer): ItemActions {
         if (tokens.get(backend.id) == null) signIn()
-        authApi.onServerInfo = { ServerInfo(name = "Wiki", features = listOf(ServerFeature.FEED_AUDIENCE)) }
+        authApi.onServerInfo = { ServerInfo(name = "Wiki", features = listOf(ServerFeature.FEED_AUDIENCE, ServerFeature.FEED_AUDIENCE_DOCUMENTS)) }
         return actions(tree = { audienceTree }, audienceClient = server)
     }
 
@@ -614,6 +631,26 @@ class ItemActionsTest {
         // the sheet stays open and shows what the server has
         assertEquals(AudienceChoice.Only(setOf("a2")), audienceDialog.choice)
         assertEquals(FeedAudience.Only(listOf("a2")), audienceDialog.folder?.own)
+    }
+
+    @Test
+    fun `a page inherits from its folder, and its own choices go to the page, not the folder`() = runTest {
+        val server = AudienceServer(editor = true, audiences = listOf(FeedAudienceModel("s-orga", "Orga", accountIds = listOf("a1"))))
+        val actions = audienceActions(server)
+
+        actions.onActionClicked(WikiItem.Document(plan), ItemAction.FeedAudience)
+        assertEquals("Orga/Team/plan.md", audienceDialog.path)
+        assertEquals(AudienceChoice.Inherit, audienceDialog.choice)
+        assertEquals("Orga", audienceDialog.folder?.inheritedFrom)
+
+        actions.chooseAudience(AudienceChoice.Everyone)
+        assertEquals(FeedAudience.Everyone, audienceDialog.folder?.own)
+        actions.chooseAudience(AudienceChoice.Inherit)
+
+        assertEquals(listOf("PUT page d-plan everyone", "DELETE page d-plan"), server.requests)
+        assertEquals(listOf("s-orga"), server.audiences.map { it.sectionId })
+        // the sheet stays open
+        assertEquals(AudienceChoice.Inherit, audienceDialog.choice)
     }
 
     @Test
@@ -714,7 +751,7 @@ class ItemActionsTest {
             override suspend fun setFeedAudience(sectionId: String, accountIds: List<String>?): FuelResult<FeedAudiencesModel, FuelError> =
                 FuelResult.error(fuelError(500, "{}"))
         }
-        authApi.onServerInfo = { ServerInfo(name = "Wiki", features = listOf(ServerFeature.FEED_AUDIENCE)) }
+        authApi.onServerInfo = { ServerInfo(name = "Wiki", features = listOf(ServerFeature.FEED_AUDIENCE, ServerFeature.FEED_AUDIENCE_DOCUMENTS)) }
         val actions = actions(tree = { audienceTree }, audienceClient = server)
         actions.onActionClicked(WikiItem.Section(orga), ItemAction.FeedAudience)
 
@@ -792,7 +829,7 @@ class ItemActionsTest {
     @Test
     fun `the own account is asked for once per server, not with each sheet`() = runTest {
         val server = AudienceServer(editor = true)
-        authApi.onServerInfo = { ServerInfo(name = "Wiki", features = listOf(ServerFeature.FEED_AUDIENCE)) }
+        authApi.onServerInfo = { ServerInfo(name = "Wiki", features = listOf(ServerFeature.FEED_AUDIENCE, ServerFeature.FEED_AUDIENCE_DOCUMENTS)) }
         val audiences = FeedAudienceActions(server, ServerFeatures(backends, authRepository), FamilyPinPermission(authRepository, backends), ownAccount, backends, authRepository)
 
         signIn()
@@ -878,7 +915,7 @@ class ItemActionsTest {
                 return FuelResult.error(fuelError(504, "{}"))
             }
         }
-        authApi.onServerInfo = { ServerInfo(name = "Wiki", features = listOf(ServerFeature.FEED_AUDIENCE)) }
+        authApi.onServerInfo = { ServerInfo(name = "Wiki", features = listOf(ServerFeature.FEED_AUDIENCE, ServerFeature.FEED_AUDIENCE_DOCUMENTS)) }
         val actions = actions(tree = { audienceTree }, audienceClient = server)
         actions.onActionClicked(WikiItem.Section(orga), ItemAction.FeedAudience)
 
@@ -890,7 +927,7 @@ class ItemActionsTest {
     @Test
     fun `the open sheet follows changes made elsewhere, and a choice is checked against them`() = runTest {
         val server = AudienceServer(editor = true, audiences = listOf(FeedAudienceModel("s-orga", "Orga", accountIds = listOf("a1"))))
-        authApi.onServerInfo = { ServerInfo(name = "Wiki", features = listOf(ServerFeature.FEED_AUDIENCE)) }
+        authApi.onServerInfo = { ServerInfo(name = "Wiki", features = listOf(ServerFeature.FEED_AUDIENCE, ServerFeature.FEED_AUDIENCE_DOCUMENTS)) }
         val audiences = FeedAudienceActions(server, ServerFeatures(backends, authRepository), FamilyPinPermission(authRepository, backends), ownAccount, backends, authRepository)
         val shared = ItemActions(
             state = DialogSlot({ state.value.currentDialogState }) { change ->
