@@ -5,7 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.serialization.saved
 import dagger.hilt.android.lifecycle.HiltViewModel
 import de.markusressel.mkdocseditor.extensions.common.android.launch
-import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ObserveServerEventsUseCase
+import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ServerEvents
 import de.markusressel.mkdocseditor.feature.main.data.MainNavigationRequests
 import de.markusressel.mkdocseditor.feature.search.data.SearchHistoryRepository
 import de.markusressel.mkdocseditor.feature.search.domain.SearchQuery
@@ -20,7 +20,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -37,7 +36,7 @@ internal class SearchViewModel(
     private val searchHistory: SearchHistoryRepository,
     savedStateHandle: SavedStateHandle,
     /** when the search history on the server may have changed */
-    searchHistoryChanges: suspend () -> Flow<ServerEvent> = { emptyFlow() },
+    searchHistoryChanges: () -> Flow<Unit> = { emptyFlow() },
 ) : ViewModel() {
 
     @Inject
@@ -46,8 +45,11 @@ internal class SearchViewModel(
         mainNavigationRequests: MainNavigationRequests,
         searchHistory: SearchHistoryRepository,
         savedStateHandle: SavedStateHandle,
-        observeServerEventsUseCase: ObserveServerEventsUseCase,
-    ) : this(searchUseCase::invoke, mainNavigationRequests, searchHistory, savedStateHandle, { observeServerEventsUseCase() })
+        serverEvents: ServerEvents,
+    ) : this(
+        searchUseCase::invoke, mainNavigationRequests, searchHistory, savedStateHandle,
+        { serverEvents.resyncOn(ServerEvent.SearchHistoryChanged::class) },
+    )
 
     private val _events = Channel<UiAction>(Channel.BUFFERED)
     val events = _events.receiveAsFlow()
@@ -71,9 +73,7 @@ internal class SearchViewModel(
         }
         launch {
             // also on each connect, as changes get lost while there is none
-            searchHistoryChanges()
-                .filter { it == ServerEvent.Connected || it == ServerEvent.SearchHistoryChanged }
-                .collect { searchHistory.sync() }
+            searchHistoryChanges().collect { searchHistory.sync() }
         }
         launch {
             uiState.map {

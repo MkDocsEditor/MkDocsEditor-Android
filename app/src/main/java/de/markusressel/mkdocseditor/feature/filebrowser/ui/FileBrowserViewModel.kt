@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui
 
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.filterNotNull
 import de.markusressel.mkdocseditor.feature.main.data.MainNavigationRequests
 import de.markusressel.mkdocsrestclient.dashboard.PinScope
@@ -8,7 +9,7 @@ import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudienceActions
 import de.markusressel.mkdocsrestclient.sync.events.ServerEvent
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.SyncStatusStore
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.ObserveStoredFolderUseCase
-import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ObserveServerEventsUseCase
+import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ServerEvents
 import org.mobilenativefoundation.store.store5.StoreReadResponseOrigin
 import java.util.Date
 import androidx.annotation.StringRes
@@ -81,7 +82,7 @@ internal class FileBrowserViewModel @Inject constructor(
     getBacklinksUseCase: GetBacklinksUseCase,
     loadWikiTreeUseCase: LoadWikiTreeUseCase,
     private val dataRepository: DataRepository,
-    private val observeServerEventsUseCase: ObserveServerEventsUseCase,
+    private val serverEvents: ServerEvents,
     private val observeStoredFolderUseCase: ObserveStoredFolderUseCase,
     deleteItemUseCase: DeleteItemUseCase,
     pinActions: PinActions,
@@ -437,10 +438,8 @@ internal class FileBrowserViewModel @Inject constructor(
      * folders in the feed follow too, for the marks of narrowed folders.
      */
     internal suspend fun followTreeChanges() = coroutineScope {
-        val treeChanges = Channel<Unit>(Channel.CONFLATED)
-        val audienceChanges = Channel<Unit>(Channel.CONFLATED)
         launch {
-            for (change in treeChanges) {
+            serverEvents.resyncOn(ServerEvent.TreeChanged::class).conflate().collect {
                 try {
                     dataRepository.sectionStore.fresh(ROOT_SECTION_ID)
                     onBackendAnswered()
@@ -451,21 +450,9 @@ internal class FileBrowserViewModel @Inject constructor(
                 }
             }
         }
-        launch {
-            for (change in audienceChanges) feedAudienceActions.current()
-        }
-        observeServerEventsUseCase().collect { event ->
-            when (event) {
-                // the settings name folders by path, so a move changes them too
-                ServerEvent.Connected, ServerEvent.TreeChanged -> {
-                    treeChanges.trySend(Unit)
-                    audienceChanges.trySend(Unit)
-                }
-
-                ServerEvent.FeedAudiencesChanged -> audienceChanges.trySend(Unit)
-                else -> {}
-            }
-        }
+        // the settings name folders by path, so a move changes them too
+        serverEvents.resyncOn(ServerEvent.TreeChanged::class, ServerEvent.FeedAudiencesChanged::class).conflate()
+            .collect { feedAudienceActions.current() }
     }
 
     private fun reload() {

@@ -147,8 +147,8 @@ Keep it small, and useful for the wiki. A home wiki has no need for points or ra
 - Commits make a natural unit for a change: section 10 of the same doc commits after `git.commitAfterIdle` (10 minutes
   without a change). So one editing session is one entry rather than one per key press, but a notification comes
   that much later.
-- `GET /events/ws/` pushes tree, pin and feed changes; the file browser and the dashboard follow them while visible
-  (`ObserveServerEventsUseCase`).
+- `GET /events/ws/` pushes tree, pin and feed changes over one socket for the whole app; the file browser and the
+  dashboard follow them while visible (`ServerEvents`).
 - The events socket ignores `items-moved`. A move in another client drops the offline copy under the old id with the next
   fetch, and a renamed open folder sends the user to its parent. Any refresh does that today, but it now happens at once.
 - Opening the file browser fetches the tree twice: once for the folder and once after the socket connects.

@@ -1,5 +1,8 @@
 package de.markusressel.mkdocseditor.feature.dashboard.ui
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import de.markusressel.mkdocseditor.feature.editor.domain.changeLocation
 import de.markusressel.mkdocseditor.feature.editor.domain.ChangeLocation
 import android.content.Context
@@ -12,7 +15,7 @@ import de.markusressel.mkdocseditor.extensions.common.android.launch
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.SyncStatusStore
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigFlowUseCase
-import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ObserveServerEventsUseCase
+import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ServerEvents
 import de.markusressel.mkdocseditor.feature.common.ui.compose.topbar.TopAppBarAction
 import de.markusressel.mkdocseditor.feature.dashboard.data.DashboardStore
 import de.markusressel.mkdocseditor.feature.dashboard.data.FeedFilterStore
@@ -70,7 +73,7 @@ import javax.inject.Inject
 internal class DashboardViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val getCurrentBackendConfigFlowUseCase: GetCurrentBackendConfigFlowUseCase,
-    private val observeServerEventsUseCase: ObserveServerEventsUseCase,
+    private val serverEvents: ServerEvents,
     private val authRepository: AuthRepository,
     private val dashboardStore: DashboardStore,
     private val feedFilterStore: FeedFilterStore,
@@ -158,15 +161,14 @@ internal class DashboardViewModel @Inject constructor(
      * get lost while there is none.
      */
     internal suspend fun followServerEvents() {
-        observeServerEventsUseCase().collect { event ->
-            when (event) {
-                ServerEvent.Connected -> refreshAll()
-                ServerEvent.TreeChanged -> refreshHomePage()
-                ServerEvent.PinsChanged, ServerEvent.FeedChanged, ServerEvent.FeedAudiencesChanged -> refreshDashboard()
-                // the search screen follows it
-                ServerEvent.SearchHistoryChanged -> Unit
-            }
-        }
+        // a new connection loads everything, the dashboard included, so it does not listen to it twice
+        val refreshes: Flow<suspend () -> Unit> = merge(
+            serverEvents.of<ServerEvent.Connected>().map { { refreshAll() } },
+            serverEvents.of<ServerEvent.TreeChanged>().map { { refreshHomePage() } },
+            serverEvents.anyOf(ServerEvent.PinsChanged::class, ServerEvent.FeedChanged::class, ServerEvent.FeedAudiencesChanged::class)
+                .map { { refreshDashboard() } },
+        )
+        refreshes.collect { refresh -> refresh() }
     }
 
     private suspend fun showStored(config: BackendConfig) {

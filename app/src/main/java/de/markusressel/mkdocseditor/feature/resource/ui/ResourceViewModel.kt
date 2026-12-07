@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.resource.ui
 
+import de.markusressel.mkdocsrestclient.sync.events.ServerEvent
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -12,7 +13,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.extensions.common.android.launch
-import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ObserveServerEventsUseCase
+import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ServerEvents
 import de.markusressel.mkdocseditor.feature.common.data.TransferProgress
 import de.markusressel.mkdocseditor.feature.common.ui.ShownTransfer
 import de.markusressel.mkdocseditor.feature.common.ui.userMessage
@@ -72,7 +73,7 @@ import javax.inject.Inject
 internal class ResourceViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val wikiTreeHolder: WikiTreeHolder,
-    private val observeServerEventsUseCase: ObserveServerEventsUseCase,
+    private val serverEvents: ServerEvents,
     private val findMovedResourceUseCase: FindMovedResourceUseCase,
     private val downloadResourceUseCase: DownloadResourceUseCase,
     private val shareFileUseCase: ShareFileUseCase,
@@ -131,7 +132,7 @@ internal class ResourceViewModel @Inject constructor(
 
     /** keeps the tree up to date until cancelled, while the page is visible */
     suspend fun followTreeChanges() {
-        observeServerEventsUseCase.treeChanges().conflate().collect { refreshTree() }
+        serverEvents.resyncOn(ServerEvent.TreeChanged::class).conflate().collect { refreshTree() }
     }
 
     private suspend fun refreshTree() {

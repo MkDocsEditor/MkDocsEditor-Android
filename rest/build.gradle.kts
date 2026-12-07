@@ -44,6 +44,8 @@ dependencies {
     testFixturesImplementation(libs.moshi)
 
     testImplementation(libs.kotlinx.coroutines.test)
+    // checks that every server event can be read
+    testImplementation(libs.kotlin.reflect)
 
 //    testimplementation("junit:junit:4.12")
 //    androidTestImplementation("androidx.test:runner:1.1.1-alpha01")
