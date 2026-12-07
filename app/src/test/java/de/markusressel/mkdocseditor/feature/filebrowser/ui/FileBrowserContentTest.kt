@@ -127,7 +127,7 @@ class FileBrowserContentTest {
         showList(content = FolderContent(), folderFeedAudience = FeedAudience.Only(listOf("a1"))) { clicks++ }
         composeRule.onNodeWithText("Activity shown to").assertExists()
         composeRule.onNodeWithText("Anna").assertExists()
-        composeRule.onNodeWithContentDescription("Activity shown to: Anna").assertExists()
+        composeRule.onNodeWithContentDescription("Activity shown to Anna").assertExists()
         composeRule.onNodeWithTag("folder-feed-audience").performClick()
         assertEquals(1, clicks)
     }
@@ -135,7 +135,7 @@ class FileBrowserContentTest {
     @Test
     fun `nobody is said plainly in the mark of the open folder`() {
         showList(content = FolderContent(), folderFeedAudience = FeedAudience.Only(emptyList()))
-        composeRule.onNodeWithText("nobody").assertExists()
-        composeRule.onNodeWithContentDescription("Activity shown to: nobody").assertExists()
+        composeRule.onNodeWithText("Nobody").assertExists()
+        composeRule.onNodeWithContentDescription("Activity shown to nobody").assertExists()
     }
 }

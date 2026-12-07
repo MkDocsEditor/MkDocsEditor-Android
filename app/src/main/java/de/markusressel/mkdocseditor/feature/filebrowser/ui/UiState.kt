@@ -114,6 +114,8 @@ internal sealed interface DialogState {
      * is there
      * @param forbidden the last change was refused: only editors and admins change it
      * @param ownAccountId the signed-in account, which "People" starts with when the folder above has everyone
+     * @param choosingPeople "People" is chosen, but nothing is sent until the first person is checked: there was no one
+     * to start with, and an empty choice would mean nobody
      */
     data class FeedAudienceSetting(
         val item: WikiItem,
@@ -123,19 +125,23 @@ internal sealed interface DialogState {
         val choice: AudienceChoice? = null,
         val forbidden: Boolean = false,
         val ownAccountId: String? = null,
+        val choosingPeople: Boolean = false,
     ) : DialogState {
         val folder: FolderAudience? get() = path?.let { audiences?.audienceOf(it) }
 
         /** readers get no accounts to choose from */
         val mayChange: Boolean get() = audiences?.accounts?.isNotEmpty() == true
 
-        /** the people "People" starts with: the own ones, else the inherited ones, else the own account */
-        val startOfPeople: AudienceChoice.Only
+        /**
+         * the people "People" starts with: the own ones, else the inherited ones, else the own account; null when none
+         * of them is known
+         */
+        val startOfPeople: AudienceChoice.Only?
             get() {
                 val folder = folder
                 val ids = (folder?.own as? FeedAudience.Only ?: folder?.inherited as? FeedAudience.Only)?.accountIds
-                    ?: listOfNotNull(ownAccountId)
-                return AudienceChoice.Only(ids.toSet())
+                    ?: ownAccountId?.let(::listOf)
+                return ids?.let { AudienceChoice.Only(it.toSet()) }
             }
     }
 }

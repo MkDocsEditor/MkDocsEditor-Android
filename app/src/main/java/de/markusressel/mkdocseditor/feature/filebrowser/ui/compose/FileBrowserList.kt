@@ -250,10 +250,14 @@ private fun FolderFeedAudienceMark(audience: FeedAudience, accounts: List<FeedAu
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        FeedAudienceIndicator(audience, accounts, modifier = Modifier.padding(start = 8.dp), nobodyLabel = false)
+        FeedAudienceIndicator(audience, accounts, modifier = Modifier.padding(start = 8.dp))
         Text(
             modifier = Modifier.padding(start = 8.dp),
-            text = feedAudienceText(audience, accounts),
+            text = if (audience == FeedAudience.Only(emptyList())) {
+                stringResource(R.string.feed_audience_nobody_label)
+            } else {
+                feedAudienceText(audience, accounts)
+            },
             style = MaterialTheme.typography.bodyMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

@@ -3,7 +3,9 @@ package de.markusressel.mkdocseditor.feature.dashboard.domain
 import com.github.kittinunf.result.Result
 import de.markusressel.mkdocseditor.auth.api.ServerFeature
 import de.markusressel.mkdocseditor.feature.common.data.ServerFeatures
+import de.markusressel.mkdocseditor.feature.notifications.domain.SignedInAccount
 import de.markusressel.mkdocseditor.feature.notifications.domain.WikiChangesServer
+import de.markusressel.mkdocseditor.feature.auth.common.data.AuthBackends
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocsrestclient.dashboard.FeedAudienceModel
 import de.markusressel.mkdocsrestclient.dashboard.FeedAudiencesModel
@@ -90,6 +92,7 @@ internal class FeedAudienceActions @Inject constructor(
     private val features: ServerFeatures,
     val permission: FamilyPinPermission,
     private val server: WikiChangesServer,
+    private val backends: AuthBackends,
 ) {
     private val _latest = MutableStateFlow<FeedAudiencesModel?>(null)
 
@@ -114,14 +117,24 @@ internal class FeedAudienceActions @Inject constructor(
         )
     }
 
-    /** @return the id of the signed-in account, null when it is not known; "People" starts with it */
-    suspend fun ownAccountId(): String? = try {
-        server.signedInAccount()?.accountId
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Timber.w(e, "Could not load the own account")
-        null
+    /** the own account of a server, once it is known; it does not change while the session lasts */
+    private var ownAccount: SignedInAccount? = null
+
+    /**
+     * @return the id of the signed-in account, null when it is not known (offline, or no session); "People" starts with
+     * it. Asked for once per server.
+     */
+    suspend fun ownAccountId(): String? {
+        val selected = backends.selected()?.id ?: return null
+        ownAccount?.takeIf { it.backendId == selected }?.let { return it.accountId }
+        return try {
+            server.signedInAccount()?.takeIf { it.backendId == selected }?.also { ownAccount = it }?.accountId
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "Could not load the own account")
+            null
+        }
     }
 
     /**

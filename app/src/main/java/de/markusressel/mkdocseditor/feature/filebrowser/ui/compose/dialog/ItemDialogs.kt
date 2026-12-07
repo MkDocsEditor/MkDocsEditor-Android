@@ -44,6 +44,7 @@ internal fun ItemDialogs(
     onDismissRequest: () -> Unit,
     onPinChanged: (PinScope, pinned: Boolean) -> Unit = { _, _ -> },
     onAudienceChosen: (AudienceChoice) -> Unit = {},
+    onAudiencePeopleChosen: () -> Unit = {},
 ) {
     when (dialogState) {
         is DialogState.ItemActions -> ItemActionsDialog(
@@ -71,7 +72,7 @@ internal fun ItemDialogs(
 
         is DialogState.Pin -> PinDialog(dialogState, onPinChanged, onDismissRequest)
 
-        is DialogState.FeedAudienceSetting -> FeedAudienceSheet(dialogState, onAudienceChosen, onDismissRequest)
+        is DialogState.FeedAudienceSetting -> FeedAudienceSheet(dialogState, onAudienceChosen, onAudiencePeopleChosen, onDismissRequest)
 
         else -> {}
     }

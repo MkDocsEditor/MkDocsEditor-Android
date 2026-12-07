@@ -129,7 +129,7 @@ class ItemActionsTest {
             onDeleted = { deleted += it },
             pins = pinClient?.let { PinActions(it, SetPinUseCase(it), FamilyPinPermission(authRepository, backends)) },
             audiences = audienceClient?.let {
-                FeedAudienceActions(it, ServerFeatures(backends, authRepository), FamilyPinPermission(authRepository, backends), OwnAccount)
+                FeedAudienceActions(it, ServerFeatures(backends, authRepository), FamilyPinPermission(authRepository, backends), ownAccount, backends)
             },
         )
     }
@@ -524,6 +524,11 @@ class ItemActionsTest {
         assertNull(LoadWikiTreeUseCase(fresh = { error("down") }, cached = { error("empty") })())
     }
 
+    private val testAccounts = listOf(
+        FeedAuthorModel(accountId = "a1", username = "anna", displayName = "Anna", color = "#1971c2"),
+        FeedAuthorModel(accountId = "a2", username = "ben", displayName = "Ben", color = "#2f9e44"),
+    )
+
     /** the audiences of a server; a reader gets no accounts and a 403 for changes */
     private inner class AudienceServer(private val editor: Boolean, var audiences: List<FeedAudienceModel> = emptyList()) :
         IMkDocsRestClient by DummyMkDocsRestClient() {
@@ -531,10 +536,7 @@ class ItemActionsTest {
 
         /** holds the next change until it is completed */
         var gate: CompletableDeferred<Unit>? = null
-        private val accounts = listOf(
-            FeedAuthorModel(accountId = "a1", username = "anna", displayName = "Anna", color = "#1971c2"),
-            FeedAuthorModel(accountId = "a2", username = "ben", displayName = "Ben", color = "#2f9e44"),
-        )
+        private val accounts = testAccounts
 
         private fun answer() = FeedAudiencesModel(audiences, if (editor) accounts else emptyList())
 
@@ -560,10 +562,17 @@ class ItemActionsTest {
         /** the changes that wait at the gate */
         val started = mutableListOf<String>()
 
-        override suspend fun removeFeedAudience(sectionId: String) = change("DELETE $sectionId") { it }
+        override suspend fun removeFeedAudience(sectionId: String) = gated("DELETE $sectionId") { change("DELETE $sectionId") { it } }
+
+        /** the next change fails, as with a lost connection */
+        var failNext = false
 
         private fun change(request: String, update: (List<FeedAudienceModel>) -> List<FeedAudienceModel>): FuelResult<FeedAudiencesModel, FuelError> {
             requests += request
+            if (failNext) {
+                failNext = false
+                return FuelResult.error(fuelError(500, "{}"))
+            }
             if (!editor) return FuelResult.error(fuelError(403, """{"code":"forbidden"}"""))
             val sectionId = request.split(" ")[1]
             audiences = update(audiences.filter { it.sectionId != sectionId })
@@ -711,15 +720,174 @@ class ItemActionsTest {
     }
 
     @Test
+    fun `a choice made while one is sent goes out also when the sheet is closed`() = runTest {
+        val server = AudienceServer(editor = true)
+        val actions = audienceActions(server)
+        actions.onActionClicked(WikiItem.Section(orga), ItemAction.FeedAudience)
+        val gate = CompletableDeferred<Unit>().also { server.gate = it }
+
+        val first = launch(start = CoroutineStart.UNDISPATCHED) { actions.chooseAudience(AudienceChoice.Only(setOf("a2"))) }
+        val second = launch(start = CoroutineStart.UNDISPATCHED) { actions.chooseAudience(AudienceChoice.Only(setOf("a1", "a2"))) }
+        actions.dismiss()
+        gate.complete(Unit)
+        first.join(); second.join()
+
+        assertEquals(listOf("PUT s-orga [a2]", "PUT s-orga [a1, a2]"), server.requests)
+        assertNull(state.value.currentDialogState)
+    }
+
+    @Test
+    fun `a sheet opened again while a choice waits shows that choice`() = runTest {
+        val server = AudienceServer(editor = true)
+        val actions = audienceActions(server)
+        actions.onActionClicked(WikiItem.Section(orga), ItemAction.FeedAudience)
+        val gate = CompletableDeferred<Unit>().also { server.gate = it }
+        val first = launch(start = CoroutineStart.UNDISPATCHED) { actions.chooseAudience(AudienceChoice.Only(setOf("a2"))) }
+        val second = launch(start = CoroutineStart.UNDISPATCHED) { actions.chooseAudience(AudienceChoice.Everyone) }
+        actions.dismiss()
+
+        actions.onActionClicked(WikiItem.Section(orga), ItemAction.FeedAudience)
+        assertEquals(AudienceChoice.Everyone, audienceDialog.choice)
+
+        gate.complete(Unit)
+        first.join(); second.join()
+        assertEquals(listOf("PUT s-orga [a2]", "PUT s-orga everyone"), server.requests)
+        assertEquals(AudienceChoice.Everyone, audienceDialog.choice)
+    }
+
+    @Test
+    fun `without anyone to start with, People sends nothing until a person is checked`() = runTest {
+        ownAccount.known = false
+        val server = AudienceServer(editor = true)
+        val actions = audienceActions(server)
+        actions.onActionClicked(WikiItem.Section(orga), ItemAction.FeedAudience)
+        assertNull(audienceDialog.startOfPeople)
+
+        actions.choosePeople()
+
+        assertEquals(emptyList(), server.requests)
+        assertTrue(audienceDialog.choosingPeople)
+        assertEquals(AudienceChoice.Only(emptySet()), audienceDialog.choice)
+
+        actions.chooseAudience(AudienceChoice.Only(setOf("a2")))
+        assertEquals(listOf("PUT s-orga [a2]"), server.requests)
+        assertFalse(audienceDialog.choosingPeople)
+    }
+
+    @Test
+    fun `People with someone to start with sends at once`() = runTest {
+        val server = AudienceServer(editor = true)
+        val actions = audienceActions(server)
+        actions.onActionClicked(WikiItem.Section(orga), ItemAction.FeedAudience)
+
+        actions.choosePeople()
+
+        assertEquals(listOf("PUT s-orga [a1]"), server.requests)
+    }
+
+    @Test
+    fun `the own account is asked for once per server, not with each sheet`() = runTest {
+        val server = AudienceServer(editor = true)
+        authApi.onServerInfo = { ServerInfo(name = "Wiki", features = listOf(ServerFeature.FEED_AUDIENCE)) }
+        val audiences = FeedAudienceActions(server, ServerFeatures(backends, authRepository), FamilyPinPermission(authRepository, backends), ownAccount, backends)
+
+        repeat(3) { assertEquals("a1", audiences.ownAccountId()) }
+
+        assertEquals(1, ownAccount.asked)
+    }
+
+    @Test
+    fun `a failure does not take back a choice that waits, which is sent then`() = runTest {
+        val server = AudienceServer(editor = true)
+        val actions = audienceActions(server)
+        actions.onActionClicked(WikiItem.Section(orga), ItemAction.FeedAudience)
+        val gate = CompletableDeferred<Unit>().also { server.gate = it }
+        server.failNext = true
+
+        var failure: Throwable? = null
+        val first = launch(start = CoroutineStart.UNDISPATCHED) {
+            failure = runCatching { actions.chooseAudience(AudienceChoice.Only(setOf("a2"))) }.exceptionOrNull()
+        }
+        val second = launch(start = CoroutineStart.UNDISPATCHED) { actions.chooseAudience(AudienceChoice.Everyone) }
+        gate.complete(Unit)
+        first.join()
+        assertIs<FuelError>(failure)
+        // the waiting choice still shows
+        assertEquals(AudienceChoice.Everyone, audienceDialog.choice)
+        second.join()
+
+        assertEquals(listOf("PUT s-orga [a2]", "PUT s-orga everyone"), server.requests)
+        assertEquals(AudienceChoice.Everyone, audienceDialog.choice)
+    }
+
+    @Test
+    fun `after a failure the sheet shows what the server has now`() = runTest {
+        // the change reached the server, but the answer got lost
+        val server = object : IMkDocsRestClient by AudienceServer(editor = true) {
+            var audiences = emptyList<FeedAudienceModel>()
+            override suspend fun getFeedAudiences(): FuelResult<FeedAudiencesModel, FuelError> = FuelResult.success(FeedAudiencesModel(audiences, testAccounts))
+            override suspend fun setFeedAudience(sectionId: String, accountIds: List<String>?): FuelResult<FeedAudiencesModel, FuelError> {
+                audiences = listOf(FeedAudienceModel(sectionId, "Orga", everyone = true))
+                return FuelResult.error(fuelError(504, "{}"))
+            }
+        }
+        authApi.onServerInfo = { ServerInfo(name = "Wiki", features = listOf(ServerFeature.FEED_AUDIENCE)) }
+        val actions = actions(tree = { audienceTree }, audienceClient = server)
+        actions.onActionClicked(WikiItem.Section(orga), ItemAction.FeedAudience)
+
+        assertFailsWith<FuelError> { actions.chooseAudience(AudienceChoice.Everyone) }
+
+        assertEquals(AudienceChoice.Everyone, audienceDialog.choice)
+    }
+
+    @Test
+    fun `the open sheet follows changes made elsewhere, and a choice is checked against them`() = runTest {
+        val server = AudienceServer(editor = true, audiences = listOf(FeedAudienceModel("s-orga", "Orga", accountIds = listOf("a1"))))
+        authApi.onServerInfo = { ServerInfo(name = "Wiki", features = listOf(ServerFeature.FEED_AUDIENCE)) }
+        val audiences = FeedAudienceActions(server, ServerFeatures(backends, authRepository), FamilyPinPermission(authRepository, backends), ownAccount, backends)
+        val shared = ItemActions(
+            state = DialogSlot({ state.value.currentDialogState }) { change ->
+                state.update { it.copy(currentDialogState = change(it.currentDialogState)) }
+            },
+            moveItem = MoveItemUseCase(server, NoStore),
+            getBacklinks = { Result.success(emptyList()) },
+            loadTree = { audienceTree },
+            showMessage = { messages += it },
+            reload = { reloads++ },
+            deleteItem = { _, _ -> DeleteOutcome.Deleted },
+            audiences = audiences,
+        )
+        shared.onActionClicked(WikiItem.Section(orga), ItemAction.FeedAudience)
+
+        // someone else opens Orga up for everyone
+        server.audiences = listOf(FeedAudienceModel("s-orga", "Orga", everyone = true))
+        audiences.current()?.let(shared::audiencesChanged)
+        assertEquals(AudienceChoice.Everyone, audienceDialog.choice)
+
+        // so going back to Anna has to be sent
+        shared.chooseAudience(AudienceChoice.Only(setOf("a1")))
+        assertEquals(listOf("PUT s-orga [a1]"), server.requests)
+    }
+
+    @Test
     fun `the audience of a folder can not be loaded on a server without it`() = runTest {
         val actions = actions(tree = { audienceTree }, audienceClient = AudienceServer(editor = true))
         actions.onActionClicked(WikiItem.Section(orga), ItemAction.FeedAudience)
         assertTrue(audienceDialog.unavailable)
     }
 
-    /** the signed-in account is Anna */
-    private object OwnAccount : WikiChangesServer {
-        override suspend fun signedInAccount() = SignedInAccount(7, "a1")
+    private val ownAccount = OwnAccount()
+
+    /** the signed-in account is Anna, unless it can not be loaded */
+    private class OwnAccount : WikiChangesServer {
+        var known = true
+        var asked = 0
+        override suspend fun signedInAccount(): SignedInAccount {
+            asked++
+            if (!known) throw IllegalStateException("offline")
+            return SignedInAccount(7, "a1")
+        }
+
         override suspend fun pins(): PinsModel? = null
         override suspend fun feed(before: String?, limit: Int): FeedPageModel? = null
     }

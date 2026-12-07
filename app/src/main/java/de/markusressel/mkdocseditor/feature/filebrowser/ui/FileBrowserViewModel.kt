@@ -155,7 +155,11 @@ internal class FileBrowserViewModel @Inject constructor(
         followParentFolder()
 
         launch {
-            feedAudienceActions.latest.collect { latest -> _uiState.update { old -> old.copy(feedAudiences = latest) } }
+            feedAudienceActions.latest.collect { latest ->
+                _uiState.update { old -> old.copy(feedAudiences = latest) }
+                // the open sheet follows changes made elsewhere
+                latest?.let(itemActions::audiencesChanged)
+            }
         }
 
         launch {
@@ -343,8 +347,8 @@ internal class FileBrowserViewModel @Inject constructor(
                     itemActions.onActionClicked(WikiItem.Section(section), ItemAction.FeedAudience)
                 }
 
-                is UiEvent.AudienceChosen -> try {
-                    itemActions.chooseAudience(event.choice)
+                is UiEvent.AudienceChosen, UiEvent.AudiencePeopleChosen -> try {
+                    if (event is UiEvent.AudienceChosen) itemActions.chooseAudience(event.choice) else itemActions.choosePeople()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -568,6 +572,9 @@ internal sealed class UiEvent {
     /** the mark of a narrowed open folder */
     data object OpenFolderAudienceClicked : UiEvent()
     data class AudienceChosen(val choice: AudienceChoice) : UiEvent()
+
+    /** "People" in the audience sheet, which knows who to start with */
+    data object AudiencePeopleChosen : UiEvent()
 
     data class TopAppBarActionClicked(val action: TopAppBarAction.FileBrowser) : UiEvent()
 

@@ -393,7 +393,8 @@
     <string name="feed_audience_everyone_short">everyone</string>
     <string name="feed_audience_nobody_short">nobody</string>
     <string name="feed_audience_nobody_label">Nobody</string>
-    <string name="feed_audience_nobody">Nobody sees the activity of this folder.</string>
+    <string name="feed_audience_choose_people">Choose the people.</string>
+    <string name="feed_audience_nobody">Nobody sees the activity.</string>
     <plurals name="feed_audience_only_count">
         <item quantity="one">%d person</item>
         <item quantity="other">%d people</item>
@@ -402,7 +403,7 @@
     <string name="feed_audience_change_failed">Could not change who sees the activity of the folder</string>
     <string name="feed_audience_unavailable">The setting could not be loaded.</string>
     <string name="feed_audience_forbidden">Only editors and admins can change this.</string>
-    <string name="section_feed_audience_narrowed">Activity shown to: %1$s</string>
+    <string name="section_feed_audience_narrowed">Activity shown to %1$s</string>
     <string name="activity_show_hidden">Show hidden folders</string>
     <string name="activity_hidden_entry">Hidden for you in What’s going on</string>
     <string name="pin_for_everyone_forbidden">Only editors and admins can pin pages for everyone.</string>

@@ -34,10 +34,11 @@ class FeedAudienceSheetTest {
     )
     private val orga = FeedAudienceModel("s-orga", "Orga", accountIds = listOf("a1", "a2"))
     private val choices = mutableListOf<AudienceChoice>()
+    private var peopleTaps = 0
 
     private fun show(state: DialogState.FeedAudienceSetting) = composeRule.setContent {
         MkDocsEditorTheme {
-            FeedAudienceSheetContent(state = state, onChoice = { choices += it })
+            FeedAudienceSheetContent(state = state, onChoice = { choices += it }, onPeople = { peopleTaps++ })
         }
     }
 
@@ -62,18 +63,24 @@ class FeedAudienceSheetTest {
     }
 
     @Test
-    fun `People starts with the inherited accounts`() {
+    fun `People is left to who knows where it starts`() {
         show(sheet(AudienceChoice.Inherit))
         composeRule.onNodeWithTag("feed-audience-only").performClick()
-        assertEquals(listOf<AudienceChoice>(AudienceChoice.Only(setOf("a1", "a2"))), choices)
+        assertEquals(1, peopleTaps)
+        assertEquals(emptyList<AudienceChoice>(), choices)
     }
 
     @Test
-    fun `People starts with the own account when the folder above has everyone`() {
+    fun `the line names the top level when no folder above has a setting`() {
         show(sheet(AudienceChoice.Inherit, settings = emptyList()))
         composeRule.onNodeWithText("Without a setting above: everyone").assertExists()
-        composeRule.onNodeWithTag("feed-audience-only").performClick()
-        assertEquals(listOf<AudienceChoice>(AudienceChoice.Only(setOf("a2"))), choices)
+    }
+
+    @Test
+    fun `People without anyone to start with asks for people instead of saying nobody`() {
+        show(sheet(AudienceChoice.Only(emptySet())).copy(choosingPeople = true))
+        composeRule.onNodeWithText("Choose the people.").assertExists()
+        composeRule.onNodeWithText("Nobody sees the activity.").assertDoesNotExist()
     }
 
     @Test
@@ -87,7 +94,7 @@ class FeedAudienceSheetTest {
     @Test
     fun `no person checked means nobody`() {
         show(sheet(AudienceChoice.Only(emptySet())))
-        composeRule.onNodeWithText("Nobody sees the activity of this folder.").assertExists()
+        composeRule.onNodeWithText("Nobody sees the activity.").assertExists()
     }
 
     @Test

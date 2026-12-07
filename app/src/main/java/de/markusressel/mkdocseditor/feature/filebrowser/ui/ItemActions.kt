@@ -16,6 +16,8 @@ import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.MoveOutco
 import de.markusressel.mkdocsrestclient.reference.BacklinkModel
 import de.markusressel.mkdocsrestclient.reference.isUnsupportedEndpoint
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteOutcome
+import de.markusressel.mkdocsrestclient.dashboard.FeedAudiencesModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -121,7 +123,9 @@ internal class ItemActions(
             if (path == null || current == null) {
                 it.copy(unavailable = true)
             } else {
-                it.copy(path = path, audiences = current, choice = AudienceChoice.of(current.audienceOf(path).own), ownAccountId = own)
+                // a choice that is still on its way shows, not the one it replaces
+                val choice = pendingAudiences[item.id]?.choice ?: AudienceChoice.of(current.audienceOf(path).own)
+                it.copy(path = path, audiences = current, choice = choice, ownAccountId = own)
             }
         }
     }
@@ -130,40 +134,93 @@ internal class ItemActions(
     private val audienceChanges = Mutex()
 
     /**
+     * The last choice of each folder that is not sent yet. Outside of the sheet, so a choice is sent also when the sheet
+     * is closed before its turn.
+     */
+    private val pendingAudiences = mutableMapOf<String, PendingAudience>()
+
+    private data class PendingAudience(val path: String, val choice: AudienceChoice)
+
+    /**
+     * "People" in the sheet: starts with the folder's own people, the inherited ones or the own account. When none of
+     * them is known, nothing is sent until a person is checked, because an empty choice means nobody.
+     */
+    suspend fun choosePeople() {
+        val dialog = state.value as? DialogState.FeedAudienceSetting ?: return
+        if (!dialog.mayChange || dialog.folder == null || dialog.choice is AudienceChoice.Only) return
+        val start = dialog.startOfPeople
+        if (start != null) {
+            chooseAudience(start)
+        } else {
+            updateAudienceDialog(dialog.item) { it.copy(choice = AudienceChoice.Only(emptySet()), choosingPeople = true, forbidden = false) }
+        }
+    }
+
+    /**
      * Shows [choice] in the audience sheet at once and sends it. Choices made while one is sent go out together as the
-     * last of them.
+     * last of them, also when the sheet was closed in the meantime.
      *
-     * @throws Exception when the server fails; the sheet shows what the server has then
+     * @throws Exception when the server fails; the sheet shows what the server has then, unless a newer choice waits
      */
     suspend fun chooseAudience(choice: AudienceChoice) {
         val audiences = audiences ?: return
-        val chosen = state.value as? DialogState.FeedAudienceSetting ?: return
-        if (!chosen.mayChange || chosen.folder == null) return
-        updateAudienceDialog(chosen.item) { it.copy(choice = choice, forbidden = false) }
-        audienceChanges.withLock {
-            val dialog = state.value as? DialogState.FeedAudienceSetting ?: return
-            if (dialog.item.id != chosen.item.id) return
-            val folder = dialog.folder ?: return
-            val latest = dialog.choice ?: return
-            if (latest == AudienceChoice.of(folder.own)) return
-            val outcome = try {
-                audiences.set(dialog.item.id, latest.toAudience())
-            } catch (e: Exception) {
-                updateAudienceDialog(dialog.item) { it.copy(choice = AudienceChoice.of(folder.own)) }
-                throw e
-            }
-            updateAudienceDialog(dialog.item) { old ->
-                when (outcome) {
-                    is AudienceOutcome.Changed -> {
-                        val own = AudienceChoice.of(outcome.audiences.audienceOf(old.path ?: return@updateAudienceDialog old).own)
-                        // another choice may wait for its turn; the server's answer only shows when none does
-                        old.copy(audiences = outcome.audiences, choice = if (old.choice == latest) own else old.choice)
-                    }
+        val dialog = state.value as? DialogState.FeedAudienceSetting ?: return
+        val path = dialog.path ?: return
+        if (!dialog.mayChange || dialog.folder == null) return
+        val sectionId = dialog.item.id
+        pendingAudiences[sectionId] = PendingAudience(path, choice)
+        updateAudienceDialog(dialog.item) { it.copy(choice = choice, choosingPeople = false, forbidden = false) }
+        audienceChanges.withLock { sendPendingAudience(audiences, dialog.item) }
+    }
 
-                    AudienceOutcome.Forbidden -> old.copy(choice = AudienceChoice.of(folder.own), forbidden = true)
+    private suspend fun sendPendingAudience(audiences: FeedAudienceActions, item: WikiItem) {
+        // sent already together with an earlier one
+        val pending = pendingAudiences.remove(item.id) ?: return
+        val known = audiences.latest.value ?: (state.value as? DialogState.FeedAudienceSetting)?.takeIf { it.item.id == item.id }?.audiences
+        if (known != null && pending.choice == AudienceChoice.of(known.audienceOf(pending.path).own)) return
+        val outcome = try {
+            audiences.set(item.id, pending.choice.toAudience())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // the change may have reached the server anyway, a timeout for example, so ask what it has now
+            val current = try {
+                audiences.current()
+            } catch (reload: CancellationException) {
+                throw reload
+            } catch (reload: Exception) {
+                null
+            }
+            updateAudienceDialog(item) { old ->
+                val shown = current ?: old.audiences
+                old.copy(audiences = shown, choice = if (item.id in pendingAudiences || shown == null) old.choice else AudienceChoice.of(shown.audienceOf(pending.path).own))
+            }
+            throw e
+        }
+        when (outcome) {
+            is AudienceOutcome.Changed -> updateAudienceDialog(item) { old ->
+                // another choice may wait for its turn; the server's answer only shows when none does
+                old.copy(
+                    audiences = outcome.audiences,
+                    choice = if (item.id in pendingAudiences) old.choice else AudienceChoice.of(outcome.audiences.audienceOf(pending.path).own),
+                )
+            }
+
+            AudienceOutcome.Forbidden -> {
+                // the others would be refused as well
+                pendingAudiences.remove(item.id)
+                updateAudienceDialog(item) { old ->
+                    old.copy(choice = old.audiences?.let { AudienceChoice.of(it.audienceOf(pending.path).own) }, forbidden = true, choosingPeople = false)
                 }
             }
         }
+    }
+
+    /** the settings changed, also on another device: the open sheet shows them, but keeps a choice on its way */
+    fun audiencesChanged(audiences: FeedAudiencesModel) = state.update { old ->
+        if (old !is DialogState.FeedAudienceSetting || old.audiences == null || old.path == null) return@update old
+        val waiting = old.item.id in pendingAudiences || old.choosingPeople
+        old.copy(audiences = audiences, choice = if (waiting) old.choice else AudienceChoice.of(audiences.audienceOf(old.path).own))
     }
 
     private fun updateAudienceDialog(item: WikiItem, update: (DialogState.FeedAudienceSetting) -> DialogState.FeedAudienceSetting) =

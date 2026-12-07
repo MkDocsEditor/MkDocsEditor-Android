@@ -58,13 +58,14 @@ private val NEUTRAL_ACCOUNT_COLOR = Color(0xFF868E96)
 internal fun FeedAudienceSheet(
     state: DialogState.FeedAudienceSetting,
     onChoice: (AudienceChoice) -> Unit,
+    onPeople: () -> Unit,
     onDismissRequest: () -> Unit,
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
-        FeedAudienceSheetContent(state, onChoice)
+        FeedAudienceSheetContent(state, onChoice, onPeople)
     }
 }
 
@@ -73,6 +74,7 @@ internal fun FeedAudienceSheet(
 internal fun FeedAudienceSheetContent(
     state: DialogState.FeedAudienceSetting,
     onChoice: (AudienceChoice) -> Unit,
+    onPeople: () -> Unit,
 ) {
     val accounts = state.audiences?.accounts.orEmpty()
     Column(
@@ -116,7 +118,8 @@ internal fun FeedAudienceSheetContent(
                 ChoiceButtons(choice, state.mayChange) { chosen ->
                     when (chosen) {
                         AudienceChoice.Inherit, AudienceChoice.Everyone -> onChoice(chosen)
-                        is AudienceChoice.Only -> if (choice !is AudienceChoice.Only) onChoice(state.startOfPeople)
+                        // who it starts with is decided where the own account is known
+                        is AudienceChoice.Only -> if (choice !is AudienceChoice.Only) onPeople()
                     }
                 }
                 Text(
@@ -137,7 +140,15 @@ internal fun FeedAudienceSheetContent(
                             text = feedAudienceText(FeedAudience.Only(choice.accountIds.sorted()), accounts),
                         )
                     }
-                    if (choice.accountIds.isEmpty()) NobodyLine()
+                    if (state.choosingPeople) {
+                        Text(
+                            modifier = Modifier.padding(top = 12.dp),
+                            text = stringResource(R.string.feed_audience_choose_people),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    } else if (choice.accountIds.isEmpty()) {
+                        NobodyLine()
+                    }
                 }
 
                 Text(
@@ -282,6 +293,7 @@ private fun FeedAudienceSheetPreview() {
                 choice = AudienceChoice.Only(setOf("m1", "a1")),
             ),
             onChoice = {},
+            onPeople = {},
         )
     }
 }
