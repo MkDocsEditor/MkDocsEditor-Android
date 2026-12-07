@@ -133,15 +133,17 @@ internal sealed interface DialogState {
         val mayChange: Boolean get() = audiences?.accounts?.isNotEmpty() == true
 
         /**
-         * the people "People" starts with: the own ones, else the inherited ones, else the own account; null when none
-         * of them is known
+         * the people "People" starts with: the own ones, else the inherited ones, else the own account below everyone;
+         * null when there is no one to start with, as below nobody or without the own account
          */
         val startOfPeople: AudienceChoice.Only?
             get() {
-                val folder = folder
-                val ids = (folder?.own as? FeedAudience.Only ?: folder?.inherited as? FeedAudience.Only)?.accountIds
-                    ?: ownAccountId?.let(::listOf)
-                return ids?.let { AudienceChoice.Only(it.toSet()) }
+                val folder = folder ?: return null
+                (folder.own as? FeedAudience.Only)?.takeIf { it.accountIds.isNotEmpty() }?.let { return AudienceChoice.Only(it.accountIds.toSet()) }
+                return when (val inherited = folder.inherited) {
+                    FeedAudience.Everyone -> ownAccountId?.let { AudienceChoice.Only(setOf(it)) }
+                    is FeedAudience.Only -> inherited.accountIds.takeIf { it.isNotEmpty() }?.let { AudienceChoice.Only(it.toSet()) }
+                }
             }
     }
 }

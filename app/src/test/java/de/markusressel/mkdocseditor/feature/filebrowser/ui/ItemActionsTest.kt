@@ -129,7 +129,7 @@ class ItemActionsTest {
             onDeleted = { deleted += it },
             pins = pinClient?.let { PinActions(it, SetPinUseCase(it), FamilyPinPermission(authRepository, backends)) },
             audiences = audienceClient?.let {
-                FeedAudienceActions(it, ServerFeatures(backends, authRepository), FamilyPinPermission(authRepository, backends), ownAccount, backends)
+                FeedAudienceActions(it, ServerFeatures(backends, authRepository), FamilyPinPermission(authRepository, backends), ownAccount, backends, authRepository)
             },
         )
     }
@@ -587,7 +587,11 @@ class ItemActionsTest {
 
     private val audienceDialog get() = assertIs<DialogState.FeedAudienceSetting>(state.value.currentDialogState)
 
+    /** signed in as [username], who has the account [OwnAccount.id] */
+    private fun signIn(username: String = "anna") = tokens.put(backend.id, AuthSession("token-$username", null, username))
+
     private fun audienceActions(server: AudienceServer): ItemActions {
+        if (tokens.get(backend.id) == null) signIn()
         authApi.onServerInfo = { ServerInfo(name = "Wiki", features = listOf(ServerFeature.FEED_AUDIENCE)) }
         return actions(tree = { audienceTree }, audienceClient = server)
     }
@@ -789,11 +793,54 @@ class ItemActionsTest {
     fun `the own account is asked for once per server, not with each sheet`() = runTest {
         val server = AudienceServer(editor = true)
         authApi.onServerInfo = { ServerInfo(name = "Wiki", features = listOf(ServerFeature.FEED_AUDIENCE)) }
-        val audiences = FeedAudienceActions(server, ServerFeatures(backends, authRepository), FamilyPinPermission(authRepository, backends), ownAccount, backends)
+        val audiences = FeedAudienceActions(server, ServerFeatures(backends, authRepository), FamilyPinPermission(authRepository, backends), ownAccount, backends, authRepository)
 
+        signIn()
         repeat(3) { assertEquals("a1", audiences.ownAccountId()) }
 
         assertEquals(1, ownAccount.asked)
+    }
+
+    @Test
+    fun `signing in as someone else on the same server asks for the own account again`() = runTest {
+        val audiences = FeedAudienceActions(AudienceServer(editor = true), ServerFeatures(backends, authRepository), FamilyPinPermission(authRepository, backends), ownAccount, backends, authRepository)
+        signIn("anna")
+        assertEquals("a1", audiences.ownAccountId())
+
+        ownAccount.id = "a2"
+        signIn("ben")
+
+        assertEquals("a2", audiences.ownAccountId())
+    }
+
+    @Test
+    fun `below nobody, People sends nothing until a person is checked`() = runTest {
+        val server = AudienceServer(editor = true, audiences = listOf(FeedAudienceModel("s-orga", "Orga", accountIds = emptyList())))
+        val actions = audienceActions(server)
+        actions.onActionClicked(WikiItem.Section(sub), ItemAction.FeedAudience)
+        assertEquals(FeedAudience.Only(emptyList()), audienceDialog.folder?.inherited)
+
+        actions.choosePeople()
+
+        assertEquals(emptyList(), server.requests)
+        assertTrue(audienceDialog.choosingPeople)
+    }
+
+    @Test
+    fun `an update while a choice is sent does not show the old setting in between`() = runTest {
+        val server = AudienceServer(editor = true)
+        val actions = audienceActions(server)
+        actions.onActionClicked(WikiItem.Section(orga), ItemAction.FeedAudience)
+        val before = assertNotNull(audienceDialog.audiences)
+        val gate = CompletableDeferred<Unit>().also { server.gate = it }
+        val sending = launch(start = CoroutineStart.UNDISPATCHED) { actions.chooseAudience(AudienceChoice.Everyone) }
+
+        actions.audiencesChanged(before)
+        assertEquals(AudienceChoice.Everyone, audienceDialog.choice)
+
+        gate.complete(Unit)
+        sending.join()
+        assertEquals(AudienceChoice.Everyone, audienceDialog.choice)
     }
 
     @Test
@@ -844,7 +891,7 @@ class ItemActionsTest {
     fun `the open sheet follows changes made elsewhere, and a choice is checked against them`() = runTest {
         val server = AudienceServer(editor = true, audiences = listOf(FeedAudienceModel("s-orga", "Orga", accountIds = listOf("a1"))))
         authApi.onServerInfo = { ServerInfo(name = "Wiki", features = listOf(ServerFeature.FEED_AUDIENCE)) }
-        val audiences = FeedAudienceActions(server, ServerFeatures(backends, authRepository), FamilyPinPermission(authRepository, backends), ownAccount, backends)
+        val audiences = FeedAudienceActions(server, ServerFeatures(backends, authRepository), FamilyPinPermission(authRepository, backends), ownAccount, backends, authRepository)
         val shared = ItemActions(
             state = DialogSlot({ state.value.currentDialogState }) { change ->
                 state.update { it.copy(currentDialogState = change(it.currentDialogState)) }
@@ -882,10 +929,11 @@ class ItemActionsTest {
     private class OwnAccount : WikiChangesServer {
         var known = true
         var asked = 0
+        var id = "a1"
         override suspend fun signedInAccount(): SignedInAccount {
             asked++
             if (!known) throw IllegalStateException("offline")
-            return SignedInAccount(7, "a1")
+            return SignedInAccount(7, id)
         }
 
         override suspend fun pins(): PinsModel? = null

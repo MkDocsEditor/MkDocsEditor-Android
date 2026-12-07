@@ -141,6 +141,11 @@ internal class ItemActions(
 
     private data class PendingAudience(val path: String, val choice: AudienceChoice)
 
+    /** the folders whose choice is on its way to the server; their sheet waits for the answer, not for other updates */
+    private val sendingAudiences = mutableSetOf<String>()
+
+    private fun waitsForServer(sectionId: String) = sectionId in pendingAudiences || sectionId in sendingAudiences
+
     /**
      * "People" in the sheet: starts with the folder's own people, the inherited ones or the own account. When none of
      * them is known, nothing is sent until a person is checked, because an empty choice means nobody.
@@ -178,6 +183,15 @@ internal class ItemActions(
         val pending = pendingAudiences.remove(item.id) ?: return
         val known = audiences.latest.value ?: (state.value as? DialogState.FeedAudienceSetting)?.takeIf { it.item.id == item.id }?.audiences
         if (known != null && pending.choice == AudienceChoice.of(known.audienceOf(pending.path).own)) return
+        sendingAudiences += item.id
+        try {
+            sendAudience(audiences, item, pending)
+        } finally {
+            sendingAudiences -= item.id
+        }
+    }
+
+    private suspend fun sendAudience(audiences: FeedAudienceActions, item: WikiItem, pending: PendingAudience) {
         val outcome = try {
             audiences.set(item.id, pending.choice.toAudience())
         } catch (e: CancellationException) {
@@ -219,7 +233,7 @@ internal class ItemActions(
     /** the settings changed, also on another device: the open sheet shows them, but keeps a choice on its way */
     fun audiencesChanged(audiences: FeedAudiencesModel) = state.update { old ->
         if (old !is DialogState.FeedAudienceSetting || old.audiences == null || old.path == null) return@update old
-        val waiting = old.item.id in pendingAudiences || old.choosingPeople
+        val waiting = waitsForServer(old.item.id) || old.choosingPeople
         old.copy(audiences = audiences, choice = if (waiting) old.choice else AudienceChoice.of(audiences.audienceOf(old.path).own))
     }
 
