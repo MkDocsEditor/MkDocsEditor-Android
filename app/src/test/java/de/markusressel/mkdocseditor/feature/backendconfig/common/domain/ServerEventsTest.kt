@@ -437,4 +437,39 @@ class ServerEventsTest {
         advanceTimeBy(120_000)
         assertEquals(2, connector.sockets.size)
     }
+
+    @Test
+    fun `a stuck subscriber of only some changes gets each kind it missed once more`() = runTest {
+        val events = serverEvents()
+        val gate = CompletableDeferred<Unit>()
+        val stuck = mutableListOf<ServerEvent.Change>()
+        backgroundScope.launch { events.anyOf(ServerEvent.PinsChanged::class, ServerEvent.FeedChanged::class).collect { stuck += it; gate.await() } }
+        runCurrent()
+
+        val socket = connector.open.single()
+        repeat(200) { socket.send(ServerEvent.PinsChanged) }
+        socket.send(ServerEvent.FeedChanged)
+        // not asked for, so it takes no room
+        repeat(200) { socket.send(ServerEvent.TreeChanged) }
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+
+        assertTrue(stuck.size < 201)
+        assertEquals(setOf(ServerEvent.PinsChanged, ServerEvent.FeedChanged), stuck.takeLast(2).toSet())
+    }
+
+    @Test
+    fun `a handshake stuck on the old network gives way to the new one at once`() = runTest {
+        connector.handshakeMs = 60_000
+        val events = serverEvents()
+        collect(events.all)
+
+        advanceTimeBy(1_000)
+        network.value = "cellular"
+        runCurrent()
+
+        assertEquals(2, connector.sockets.size)
+        assertTrue(connector.sockets.first().closed)
+    }
 }

@@ -23,7 +23,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -145,46 +144,66 @@ internal class ServerEvents @Inject constructor(
      * Every event of the current session: [ServerEvent.Connected] first while the socket is open, then the changes, and
      * [ServerEvent.Connected] again after each new connection
      */
+    val all: Flow<ServerEvent> = events { true }
+
+    /**
+     * The events [wanted] lets through, as [all]. Each subscriber filters in its own path, so a slow one only keeps
+     * what it asked for, and never holds up the socket or the others. What does not fit into its buffer is not lost:
+     * it becomes [ServerEvent.Connected] when the subscriber takes that, else each kind it missed comes once more.
+     */
+    @PublishedApi
     @OptIn(ExperimentalCoroutinesApi::class)
-    val all: Flow<ServerEvent> = flow {
+    internal fun events(wanted: (ServerEvent) -> Boolean): Flow<ServerEvent> = flow {
         subscribers.update { it + 1 }
         try {
-            emitAll(connection.flatMapLatest { open -> open?.let(::eventsOf) ?: emptyFlow() })
+            emitAll(connection.flatMapLatest { open -> open?.let { eventsOf(it, wanted) } ?: emptyFlow() })
         } finally {
             subscribers.update { it - 1 }
         }
     }
 
-    /**
-     * [ServerEvent.Connected] once subscribed, so no change in between is lost, then the changes of [open]. A subscriber
-     * that falls behind never holds up the socket and the others: what does not fit into its buffer becomes one
-     * [ServerEvent.Connected], which loads everything again anyway.
-     */
-    private fun eventsOf(open: OpenConnection): Flow<ServerEvent> = channelFlow {
-        val resyncPending = AtomicBoolean(false)
-        open.changes.onSubscription { send(ServerEvent.Connected) }.collect { change ->
-            if (trySend(change).isFailure && resyncPending.compareAndSet(false, true)) {
-                launch {
-                    send(ServerEvent.Connected)
-                    resyncPending.set(false)
+    /** [ServerEvent.Connected] once subscribed, so no change in between is lost, then the changes of [open] */
+    private fun eventsOf(open: OpenConnection, wanted: (ServerEvent) -> Boolean): Flow<ServerEvent> = channelFlow {
+        val resyncs = wanted(ServerEvent.Connected)
+        val missed = LinkedHashSet<ServerEvent>()
+        val draining = AtomicBoolean(false)
+
+        fun drain() {
+            if (!draining.compareAndSet(false, true)) return
+            launch {
+                while (true) {
+                    val next = synchronized(missed) { missed.firstOrNull()?.also { missed.remove(it) } }
+                    if (next != null) {
+                        send(next)
+                        continue
+                    }
+                    draining.set(false)
+                    // one may have come in after the last look
+                    if (synchronized(missed) { missed.isEmpty() } || !draining.compareAndSet(false, true)) break
                 }
             }
+        }
+
+        open.changes.onSubscription { if (resyncs) send(ServerEvent.Connected) }.collect { change ->
+            if (!wanted(change) || trySend(change).isSuccess) return@collect
+            synchronized(missed) { missed += if (resyncs) ServerEvent.Connected else change }
+            drain()
         }
     }
 
     /** only the events of type [T], like `of<ServerEvent.TreeChanged>()` */
-    inline fun <reified T : ServerEvent> of(): Flow<T> = all.filterIsInstance<T>()
+    inline fun <reified T : ServerEvent> of(): Flow<T> = events { it is T }.filterIsInstance<T>()
 
     /** only the given changes, without [ServerEvent.Connected] */
     fun anyOf(vararg changes: KClass<out ServerEvent.Change>): Flow<ServerEvent.Change> {
         val types = changes.toSet()
-        return all.filterIsInstance<ServerEvent.Change>().filter { it::class in types }
+        return events { it::class in types }.filterIsInstance<ServerEvent.Change>()
     }
 
     /** when to load again: on [ServerEvent.Connected] and on each of the given changes */
     fun resyncOn(vararg changes: KClass<out ServerEvent.Change>): Flow<Unit> {
         val types = changes.toSet()
-        return all.filter { it == ServerEvent.Connected || it::class in types }.map { }
+        return events { it == ServerEvent.Connected || it::class in types }.map { }
     }
 
     init {
@@ -279,11 +298,7 @@ internal class ServerEvents @Inject constructor(
                 End.Lost(openedAt)
             }
         }
-        // a slow handshake is not a silent socket
-        val replace = async {
-            opened.await()
-            replacementNeeded(network)
-        }
+        val replace = async { replacementNeeded(network, opened) }
         try {
             select {
                 socket.onAwait { it }
@@ -296,10 +311,12 @@ internal class ServerEvents @Inject constructor(
         }
     }
 
-    /** returns once the open socket is probably dead: back in the foreground after silence, or on another network */
-    private suspend fun replacementNeeded(network: StateFlow<Any?>): Unit = coroutineScope {
+    /** returns once the socket is probably dead: back in the foreground after silence, or on another network */
+    private suspend fun replacementNeeded(network: StateFlow<Any?>, opened: CompletableDeferred<Unit>): Unit = coroutineScope {
         val networkAtStart = network.value
         val stale = async {
+            // a slow handshake is not a silent socket; one stuck on the old network goes with the network check
+            opened.await()
             while (true) {
                 nextStart()
                 val startedAt = clock.nowMs()
