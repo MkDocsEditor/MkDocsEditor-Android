@@ -4,6 +4,7 @@ import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudience
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FolderAudience
 import de.markusressel.mkdocseditor.feature.dashboard.domain.audienceOf
 import de.markusressel.mkdocseditor.feature.dashboard.domain.audienceOfItem
+import de.markusressel.mkdocseditor.feature.dashboard.domain.pageBarAudience
 import de.markusressel.mkdocsrestclient.dashboard.FeedAudienceModel
 import de.markusressel.mkdocsrestclient.dashboard.FeedAudiencesModel
 import de.markusressel.mkdocsrestclient.dashboard.FeedAuthorModel
@@ -117,5 +118,39 @@ class FeedAudiencesTest {
     fun `a folder does not take the setting of a page with the same path`() {
         val docs = withPages.copy(documents = listOf(FeedDocumentAudienceModel("d-x", "Garten", accountIds = listOf("a1"))))
         assertEquals(null, docs.audienceOfItem("Garten", page = false).own)
+    }
+
+    @Test
+    fun `a setting of the root is inherited from the empty path, by folders and pages`() {
+        val root = withPages.copy(audiences = listOf(FeedAudienceModel("root", "", accountIds = listOf("a1"))))
+        assertEquals("", root.audienceOfItem("Garten", page = false).inheritedFrom)
+        assertEquals("", root.audienceOfItem("Garten/Beet.md", page = true).inheritedFrom)
+        assertEquals("", root.audienceOfItem("Notes.md", page = true).inheritedFrom)
+    }
+
+    @Test
+    fun `the bar of a page shows its own setting, also one for everyone`() {
+        val own = withPages.audienceOfItem("Orga/Team/Open.md", page = true)
+        assertEquals(FeedAudience.Everyone, pageBarAudience(own, pagesSupported = true, sheetOpen = false))
+    }
+
+    @Test
+    fun `the bar of a page shows a restriction it inherits`() {
+        val notes = withPages.audienceOfItem("Orga/Team/Notes.md", page = true)
+        assertEquals(FeedAudience.Only(listOf("a1", "a2")), pageBarAudience(notes, pagesSupported = true, sheetOpen = false))
+    }
+
+    @Test
+    fun `the bar of a plain page shows nothing, except while its sheet is open`() {
+        val plain = withPages.audienceOfItem("Garten.md", page = true)
+        assertEquals(null, pageBarAudience(plain, pagesSupported = true, sheetOpen = false))
+        assertEquals(FeedAudience.Everyone, pageBarAudience(plain, pagesSupported = true, sheetOpen = true))
+    }
+
+    @Test
+    fun `the bar shows nothing on a server without page settings, even below a restricted folder`() {
+        val notes = withPages.audienceOfItem("Orga/Team/Notes.md", page = true)
+        assertEquals(null, pageBarAudience(notes, pagesSupported = false, sheetOpen = false))
+        assertEquals(null, pageBarAudience(null, pagesSupported = true, sheetOpen = true))
     }
 }

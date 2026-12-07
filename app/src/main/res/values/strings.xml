@@ -389,6 +389,7 @@
     <string name="feed_audience_everyone">Everyone</string>
     <string name="feed_audience_only">People</string>
     <string name="feed_audience_from">From %1$s: %2$s</string>
+    <string name="feed_audience_from_wiki">From the wiki: %1$s</string>
     <string name="feed_audience_from_top">Without a setting above: %1$s</string>
     <string name="feed_audience_everyone_short">everyone</string>
     <string name="feed_audience_nobody_short">nobody</string>

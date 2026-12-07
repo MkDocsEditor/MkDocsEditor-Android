@@ -104,4 +104,10 @@ class FeedAudienceSheetTest {
         composeRule.onNodeWithText("Only editors and admins can change this.").assertExists()
         composeRule.onNodeWithTag("feed-audience-everyone").assertIsNotEnabled()
     }
+
+    @Test
+    fun `a setting of the root is named the wiki, not an empty folder`() {
+        show(sheet(AudienceChoice.Inherit, settings = listOf(FeedAudienceModel("root", "", accountIds = listOf("a1")))))
+        composeRule.onNodeWithText("From the wiki: Anna").assertExists()
+    }
 }

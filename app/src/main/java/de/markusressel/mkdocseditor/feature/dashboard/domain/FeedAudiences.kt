@@ -28,7 +28,7 @@ internal sealed interface FeedAudience {
  *
  * @param own the setting of the folder itself, null when it has none
  * @param inherited what it has without its own setting
- * @param inheritedFrom the path of the folder [inherited] comes from, null when no folder above has a setting
+ * @param inheritedFrom the path of the folder [inherited] comes from, empty for the root, null when no folder above has a setting
  */
 internal data class FolderAudience(
     val own: FeedAudience?,
@@ -95,6 +95,13 @@ internal fun FeedAudiencesModel.audienceOfItem(path: String, page: Boolean): Fol
         inheritedFrom = if (folder.own != null) folderPath else folder.inheritedFrom,
     )
 }
+
+/**
+ * What the bar of an open page shows: the audience when the page has a setting of its own or is restricted, and while
+ * its sheet is open, so the sheet does not lose the mark it was opened from. Nothing on a server without page settings.
+ */
+internal fun pageBarAudience(audience: FolderAudience?, pagesSupported: Boolean, sheetOpen: Boolean): FeedAudience? =
+    audience?.takeIf { pagesSupported && (it.own != null || it.narrowed || sheetOpen) }?.effective
 
 internal sealed interface AudienceOutcome {
     data class Changed(val audiences: FeedAudiencesModel) : AudienceOutcome

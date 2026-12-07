@@ -607,10 +607,10 @@ class ItemActionsTest {
     /** signed in as [username], who has the account [OwnAccount.id] */
     private fun signIn(username: String = "anna") = tokens.put(backend.id, AuthSession("token-$username", null, username))
 
-    private fun audienceActions(server: AudienceServer): ItemActions {
+    private fun audienceActions(server: AudienceServer, tree: WikiTree = audienceTree): ItemActions {
         if (tokens.get(backend.id) == null) signIn()
         authApi.onServerInfo = { ServerInfo(name = "Wiki", features = listOf(ServerFeature.FEED_AUDIENCE, ServerFeature.FEED_AUDIENCE_DOCUMENTS)) }
-        return actions(tree = { audienceTree }, audienceClient = server)
+        return actions(tree = { tree }, audienceClient = server)
     }
 
     @Test
@@ -717,6 +717,30 @@ class ItemActionsTest {
 
         assertEquals(listOf("PUT s-orga [a1]", "PUT s-orga everyone"), server.requests)
         assertEquals(AudienceChoice.Everyone, audienceDialog.choice)
+    }
+
+    @Test
+    fun `the late answer for a folder does not land in the sheet of a page with the same id`() = runTest {
+        // ids of sections and pages come from different places and may be equal
+        val twin = DocumentData(0, "s-orga", "twin", 0, Date(0), "", content = null, isOfflineAvailable = false)
+        val tree = WikiTree(section("root", "root", subsections = listOf(orga)).copy(documents = listOf(twin)))
+        val server = AudienceServer(editor = true)
+        val actions = audienceActions(server, tree)
+        actions.onActionClicked(WikiItem.Section(orga), ItemAction.FeedAudience)
+        val gate = CompletableDeferred<Unit>().also { server.gate = it }
+        val folderChoice = launch(start = CoroutineStart.UNDISPATCHED) { actions.chooseAudience(AudienceChoice.Everyone) }
+
+        actions.onActionClicked(WikiItem.Document(twin), ItemAction.FeedAudience)
+        assertEquals("twin.md", audienceDialog.path)
+        assertEquals(AudienceChoice.Inherit, audienceDialog.choice)
+
+        gate.complete(Unit)
+        folderChoice.join()
+
+        assertEquals(listOf("PUT s-orga everyone"), server.requests)
+        assertIs<WikiItem.Document>(audienceDialog.item)
+        assertEquals(AudienceChoice.Inherit, audienceDialog.choice)
+        assertEquals(null, audienceDialog.folder?.own)
     }
 
     @Test
