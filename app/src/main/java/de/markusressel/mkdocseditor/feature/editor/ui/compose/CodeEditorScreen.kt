@@ -148,7 +148,11 @@ internal data class CodeEditorScreen(
                         stopped = true
                         viewModel.onStop()
                     }
-                    Lifecycle.Event.ON_START -> if (stopped) viewModel.onRestart()
+                    Lifecycle.Event.ON_START -> {
+                        if (stopped) viewModel.onRestart()
+                        // someone may have changed who sees this page meanwhile
+                        viewModel.refreshFeedAudiences()
+                    }
                     else -> Unit
                 }
             }
@@ -183,6 +187,8 @@ internal data class CodeEditorScreen(
             onDeleteConfirmed = { viewModel.onUiEvent(CodeEditorViewModel.UiEvent.ItemDeleteConfirmed) },
             onDismissRequest = { viewModel.onUiEvent(CodeEditorViewModel.UiEvent.ItemDialogDismissed) },
             onPinChanged = { scope, pinned -> viewModel.onUiEvent(CodeEditorViewModel.UiEvent.ItemPinChanged(scope, pinned)) },
+            onAudienceChosen = { viewModel.onUiEvent(CodeEditorViewModel.UiEvent.ItemAudienceChosen(it)) },
+            onAudiencePeopleChosen = { viewModel.onUiEvent(CodeEditorViewModel.UiEvent.ItemAudiencePeopleChosen) },
         )
 
         val tree by viewModel.pickerTree.collectAsState()

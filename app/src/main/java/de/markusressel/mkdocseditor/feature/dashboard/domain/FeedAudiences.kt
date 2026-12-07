@@ -74,6 +74,28 @@ internal fun List<FeedAudienceModel>.audienceOf(path: String, active: Set<String
     )
 }
 
+/**
+ * The audience of an item: a folder by [audienceOf], a page by its own setting, else the one its folder has
+ *
+ * @param path of the folder like `a/b`, or of the page like `a/b/page.md`
+ * @param page whether [path] is a page
+ */
+internal fun FeedAudiencesModel.audienceOfItem(path: String, page: Boolean): FolderAudience {
+    if (!page) return audienceOf(path)
+    val active = accounts.mapNotNull { it.accountId }.toSet().takeIf { it.isNotEmpty() }
+    val clean = path.trim('/')
+    val own = documents.firstOrNull { it.path.trim('/') == clean }
+        ?.let { FeedAudienceModel(it.documentId, it.path, it.everyone, it.accountIds).audience(active) }
+    val folderPath = clean.substringBeforeLast('/', "")
+    val folder = audiences.audienceOf(folderPath, active)
+    return FolderAudience(
+        own = own,
+        inherited = folder.effective,
+        // the folder the page follows, or the one above it that the folder follows
+        inheritedFrom = if (folder.own != null) folderPath else folder.inheritedFrom,
+    )
+}
+
 internal sealed interface AudienceOutcome {
     data class Changed(val audiences: FeedAudiencesModel) : AudienceOutcome
 
@@ -101,6 +123,9 @@ internal class FeedAudienceActions @Inject constructor(
     val latest = _latest.asStateFlow()
 
     suspend fun supported(): Boolean = features.has(ServerFeature.FEED_AUDIENCE)
+
+    /** pages have a setting of their own as well */
+    suspend fun pagesSupported(): Boolean = supported() && features.has(ServerFeature.FEED_AUDIENCE_DOCUMENTS)
 
     /** @return the settings, null on a server without them or when they could not be loaded */
     suspend fun current(): FeedAudiencesModel? {
@@ -142,14 +167,23 @@ internal class FeedAudienceActions @Inject constructor(
     }
 
     /**
-     * @param audience null removes the setting of the folder, so it inherits again
+     * @param id of the folder, or of the page with [page]
+     * @param audience null removes the setting of the item, so it inherits again
      * @throws com.github.kittinunf.fuel.core.FuelError for every failure but a refusal
      */
-    suspend fun set(sectionId: String, audience: FeedAudience?): AudienceOutcome {
-        val result = when (audience) {
-            null -> restClient.removeFeedAudience(sectionId)
-            FeedAudience.Everyone -> restClient.setFeedAudience(sectionId, null)
-            is FeedAudience.Only -> restClient.setFeedAudience(sectionId, audience.accountIds)
+    suspend fun set(id: String, audience: FeedAudience?, page: Boolean = false): AudienceOutcome {
+        val result = when {
+            page -> when (audience) {
+                null -> restClient.removeDocumentFeedAudience(id)
+                FeedAudience.Everyone -> restClient.setDocumentFeedAudience(id, null)
+                is FeedAudience.Only -> restClient.setDocumentFeedAudience(id, audience.accountIds)
+            }
+
+            else -> when (audience) {
+                null -> restClient.removeFeedAudience(id)
+                FeedAudience.Everyone -> restClient.setFeedAudience(id, null)
+                is FeedAudience.Only -> restClient.setFeedAudience(id, audience.accountIds)
+            }
         }
         return when (result) {
             is Result.Success -> {

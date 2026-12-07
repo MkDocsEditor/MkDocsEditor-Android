@@ -25,7 +25,12 @@ import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteIte
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.GetBacklinksUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.LoadWikiTreeUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.MoveItemUseCase
+import de.markusressel.mkdocseditor.feature.filebrowser.ui.AudienceChoice
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.DialogSlot
+import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudience
+import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudienceActions
+import de.markusressel.mkdocseditor.feature.dashboard.domain.audienceOfItem
+import de.markusressel.mkdocsrestclient.dashboard.FeedAuthorModel
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.ItemAction
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.ItemActions
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.text
@@ -155,6 +160,7 @@ internal class CodeEditorViewModel @Inject constructor(
     loadWikiTreeUseCase: LoadWikiTreeUseCase,
     deleteItemUseCase: DeleteItemUseCase,
     pinActions: PinActions,
+    private val feedAudienceActions: FeedAudienceActions,
 ) : ViewModel() {
 
     /** this app as a client instance, see [ClientInstanceId] */
@@ -217,6 +223,7 @@ internal class CodeEditorViewModel @Inject constructor(
         ownConnection = true,
         onDeleted = { _navigationEvents.send(NavigationRequest.Close) },
         pins = pinActions,
+        audiences = feedAudienceActions,
     )
 
     /** the wiki tree, for the link and image pickers */
@@ -361,6 +368,13 @@ internal class CodeEditorViewModel @Inject constructor(
             }
         }
 
+        launch {
+            // readers can not change it; while the role is not known, the server decides
+            val available = feedAudienceActions.pagesSupported() && feedAudienceActions.permission.known() != false
+            _uiState.update { it.copy(feedAudienceAvailable = available) }
+        }
+        followPageFeedAudience()
+
         // a key of a sticker without a page, to put on this one
         launch {
             combine(pendingQrKey.request, session.documentId) { request, documentId ->
@@ -495,6 +509,29 @@ internal class CodeEditorViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Who sees the activity of the page in the bar: only when the page is restricted or has a setting of its own, and
+     * also while its sheet is open, so the sheet does not lose the mark it was opened from
+     */
+    private fun followPageFeedAudience() = launch {
+        // the open sheet follows changes made elsewhere
+        launch { feedAudienceActions.latest.filterNotNull().collect(itemActions::audiencesChanged) }
+        combine(feedAudienceActions.latest, wikiTreeHolder.tree, session.documentId, _uiState.map { it.itemDialog }) { latest, tree, documentId, dialog ->
+            val document = documentId?.let { tree?.documentById(it) }
+            val audience = if (latest == null || document == null) null else latest.audienceOfItem(tree!!.pathOf(WikiItem.Document(document)), page = true)
+            val sheetOpen = dialog is FileBrowserDialogState.FeedAudienceSetting && dialog.item is WikiItem.Document && dialog.item.id == documentId
+            val shown = audience?.takeIf { it.own != null || it.narrowed || sheetOpen }?.effective
+            shown to latest?.accounts.orEmpty()
+        }.distinctUntilChanged().collect { (shown, accounts) ->
+            _uiState.update { it.copy(pageFeedAudience = shown, feedAccounts = accounts) }
+        }
+    }
+
+    /** loads who sees the activity of the pages, when the page is opened and shown again */
+    fun refreshFeedAudiences() = launch {
+        if (feedAudienceActions.pagesSupported()) feedAudienceActions.current()
+    }
+
     /** @return the id of the folder of the open document, null while the tree or the document is not known */
     private fun folderOfDocument(): String? {
         val documentId = session.documentId.value ?: return null
@@ -575,6 +612,14 @@ internal class CodeEditorViewModel @Inject constructor(
                     showMessage(context.getString(e.userMessage()))
                 }
                 is UiEvent.ItemDialogDismissed -> itemActions.dismiss()
+                is UiEvent.ItemAudienceChosen, UiEvent.ItemAudiencePeopleChosen -> try {
+                    if (event is UiEvent.ItemAudienceChosen) itemActions.chooseAudience(event.choice) else itemActions.choosePeople()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.w(e) { "Could not change the feed audience of the page" }
+                    showMessage(context.getString(R.string.feed_audience_change_failed))
+                }
                 is UiEvent.ItemPinChanged -> try {
                     itemActions.setPinned(event.scope, event.pinned)
                 } catch (e: CancellationException) {
@@ -726,6 +771,8 @@ internal class CodeEditorViewModel @Inject constructor(
             is TopAppBarAction.CodeEditor.MoveAction -> onItemAction(ItemAction.Move)
             is TopAppBarAction.CodeEditor.PinAction -> onItemAction(ItemAction.Pin)
             is TopAppBarAction.CodeEditor.DeleteAction -> onItemAction(ItemAction.Delete)
+            is TopAppBarAction.CodeEditor.FeedAudienceAction,
+            is TopAppBarAction.CodeEditor.FeedAudienceIndicatorAction -> onItemAction(ItemAction.FeedAudience)
             is TopAppBarAction.CodeEditor.FollowUserAction -> startFollowing(action.instanceId)
             is TopAppBarAction.CodeEditor.ViewSettingsAction -> showDialog(DialogState.ViewSettings)
             is TopAppBarAction.CodeEditor.OnlineUsersAction -> Unit
@@ -1470,6 +1517,12 @@ internal class CodeEditorViewModel @Inject constructor(
 
         /** whether the server has the revision history, see [ServerFeatures] */
         val historyAvailable: Boolean = false,
+        /** the page has a setting for "What's going on" that may be changed here */
+        val feedAudienceAvailable: Boolean = false,
+        /** who sees the activity of the page, in the bar; null when that is not worth a mark */
+        val pageFeedAudience: FeedAudience? = null,
+        /** the accounts the marks show, empty for a reader */
+        val feedAccounts: List<FeedAuthorModel> = emptyList(),
 
         /** whether the server can undo a single change of the history */
         val revertAvailable: Boolean = false,
@@ -1527,6 +1580,8 @@ internal class CodeEditorViewModel @Inject constructor(
         data object EditClicked : UiEvent()
         data class SnackbarActionClicked(val snackbar: SnackbarData) : UiEvent()
         data object StopFollowingClicked : UiEvent()
+        data class ItemAudienceChosen(val choice: AudienceChoice) : UiEvent()
+        data object ItemAudiencePeopleChosen : UiEvent()
         /** the arrow in the top bar: Up to the folder of the document, while Back goes to the previous screen */
         data object UpClicked : UiEvent()
 

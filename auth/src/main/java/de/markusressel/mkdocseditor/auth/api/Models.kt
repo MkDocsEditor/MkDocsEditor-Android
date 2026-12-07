@@ -249,6 +249,9 @@ object ServerFeature {
 
     /** folders have an audience in the feed, see `FeedAudienceApi`; `GET /feed/` takes `hidden=include` */
     const val FEED_AUDIENCE = "feed-audience"
+
+    /** pages have an audience of their own too, on top of [FEED_AUDIENCE]: `PUT /document/{id}/feed-audience/` */
+    const val FEED_AUDIENCE_DOCUMENTS = "feed-audience-documents"
 }
 
 /** POST /auth/access-requests/. The token is only shown once. */

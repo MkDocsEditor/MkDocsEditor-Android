@@ -43,7 +43,7 @@ private val NEUTRAL_ACCOUNT_COLOR = Color(0xFF868E96)
 private const val MAX_AVATARS = 3
 
 /**
- * Who sees the activity of a folder that has a setting of its own: the avatars of up to three accounts and "+N" for
+ * Who sees the activity of a folder or page that has a setting of its own: the avatars of up to three accounts and "+N" for
  * the others, a group for everyone, an empty avatar with a struck-through person for nobody. A reader gets no accounts, so no avatars either: the
  * number of people shows then.
  */

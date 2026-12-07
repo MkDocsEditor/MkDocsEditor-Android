@@ -400,7 +400,7 @@
         <item quantity="other">%d people</item>
     </plurals>
     <string name="feed_audience_inactive_account">An account that is no longer active</string>
-    <string name="feed_audience_change_failed">Could not change who sees the activity of the folder</string>
+    <string name="feed_audience_change_failed">Could not change who sees the activity</string>
     <string name="feed_audience_unavailable">The setting could not be loaded.</string>
     <string name="feed_audience_forbidden">Only editors and admins can change this.</string>
     <string name="section_feed_audience_narrowed">Activity shown to %1$s</string>

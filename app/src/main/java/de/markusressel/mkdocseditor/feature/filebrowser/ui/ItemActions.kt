@@ -5,7 +5,7 @@ import de.markusressel.mkdocseditor.feature.dashboard.domain.PinOutcome
 import de.markusressel.mkdocseditor.feature.dashboard.domain.PinActions
 import de.markusressel.mkdocseditor.feature.dashboard.domain.AudienceOutcome
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudienceActions
-import de.markusressel.mkdocseditor.feature.dashboard.domain.audienceOf
+import de.markusressel.mkdocseditor.feature.dashboard.domain.audienceOfItem
 import de.markusressel.mkdocseditor.feature.common.ui.userMessage
 import com.github.ajalt.timberkt.Timber
 import com.github.kittinunf.fuel.core.FuelError
@@ -113,10 +113,14 @@ internal class ItemActions(
 
     private suspend fun showAudience(item: WikiItem) {
         val audiences = audiences ?: return
-        val section = item as? WikiItem.Section ?: return
+        if (item is WikiItem.Resource) return
         showDialog(DialogState.FeedAudienceSetting(item))
         val tree = loadTree()
-        val path = tree?.section(section.id)?.let { tree.pathOf(it) }
+        val path = when (item) {
+            is WikiItem.Section -> tree?.section(item.id)?.let { tree.pathOf(it) }
+            // the page may have moved since the item was taken, so its path comes from the tree
+            else -> tree?.documentById(item.id)?.let { tree.pathOf(WikiItem.Document(it)) }
+        }
         val current = path?.let { audiences.current() }
         val own = current?.takeIf { it.accounts.isNotEmpty() }?.let { audiences.ownAccountId() }
         updateAudienceDialog(item) {
@@ -124,7 +128,7 @@ internal class ItemActions(
                 it.copy(unavailable = true)
             } else {
                 // a choice that is still on its way shows, not the one it replaces
-                val choice = pendingAudiences[item.id]?.choice ?: AudienceChoice.of(current.audienceOf(path).own)
+                val choice = pendingAudiences[item.key]?.choice ?: AudienceChoice.of(current.audienceOfItem(path, item.isPage).own)
                 it.copy(path = path, audiences = current, choice = choice, ownAccountId = own)
             }
         }
@@ -139,12 +143,17 @@ internal class ItemActions(
      */
     private val pendingAudiences = mutableMapOf<String, PendingAudience>()
 
-    private data class PendingAudience(val path: String, val choice: AudienceChoice)
+    private data class PendingAudience(val path: String, val page: Boolean, val choice: AudienceChoice)
+
+    /** folders and pages may share an id */
+    private val WikiItem.key: String get() = if (isPage) "page:$id" else "folder:$id"
+
+    private val WikiItem.isPage: Boolean get() = this is WikiItem.Document
 
     /** the folders whose choice is on its way to the server; their sheet waits for the answer, not for other updates */
     private val sendingAudiences = mutableSetOf<String>()
 
-    private fun waitsForServer(sectionId: String) = sectionId in pendingAudiences || sectionId in sendingAudiences
+    private fun waitsForServer(item: WikiItem) = item.key in pendingAudiences || item.key in sendingAudiences
 
     /**
      * "People" in the sheet: starts with the folder's own people, the inherited ones or the own account. When none of
@@ -172,28 +181,27 @@ internal class ItemActions(
         val dialog = state.value as? DialogState.FeedAudienceSetting ?: return
         val path = dialog.path ?: return
         if (!dialog.mayChange || dialog.folder == null) return
-        val sectionId = dialog.item.id
-        pendingAudiences[sectionId] = PendingAudience(path, choice)
+        pendingAudiences[dialog.item.key] = PendingAudience(path, dialog.item.isPage, choice)
         updateAudienceDialog(dialog.item) { it.copy(choice = choice, choosingPeople = false, forbidden = false) }
         audienceChanges.withLock { sendPendingAudience(audiences, dialog.item) }
     }
 
     private suspend fun sendPendingAudience(audiences: FeedAudienceActions, item: WikiItem) {
         // sent already together with an earlier one
-        val pending = pendingAudiences.remove(item.id) ?: return
+        val pending = pendingAudiences.remove(item.key) ?: return
         val known = audiences.latest.value ?: (state.value as? DialogState.FeedAudienceSetting)?.takeIf { it.item.id == item.id }?.audiences
-        if (known != null && pending.choice == AudienceChoice.of(known.audienceOf(pending.path).own)) return
-        sendingAudiences += item.id
+        if (known != null && pending.choice == AudienceChoice.of(known.audienceOfItem(pending.path, pending.page).own)) return
+        sendingAudiences += item.key
         try {
             sendAudience(audiences, item, pending)
         } finally {
-            sendingAudiences -= item.id
+            sendingAudiences -= item.key
         }
     }
 
     private suspend fun sendAudience(audiences: FeedAudienceActions, item: WikiItem, pending: PendingAudience) {
         val outcome = try {
-            audiences.set(item.id, pending.choice.toAudience())
+            audiences.set(item.id, pending.choice.toAudience(), page = pending.page)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -207,7 +215,7 @@ internal class ItemActions(
             }
             updateAudienceDialog(item) { old ->
                 val shown = current ?: old.audiences
-                old.copy(audiences = shown, choice = if (item.id in pendingAudiences || shown == null) old.choice else AudienceChoice.of(shown.audienceOf(pending.path).own))
+                old.copy(audiences = shown, choice = if (item.key in pendingAudiences || shown == null) old.choice else AudienceChoice.of(shown.audienceOfItem(pending.path, pending.page).own))
             }
             throw e
         }
@@ -216,15 +224,15 @@ internal class ItemActions(
                 // another choice may wait for its turn; the server's answer only shows when none does
                 old.copy(
                     audiences = outcome.audiences,
-                    choice = if (item.id in pendingAudiences) old.choice else AudienceChoice.of(outcome.audiences.audienceOf(pending.path).own),
+                    choice = if (item.key in pendingAudiences) old.choice else AudienceChoice.of(outcome.audiences.audienceOfItem(pending.path, pending.page).own),
                 )
             }
 
             AudienceOutcome.Forbidden -> {
                 // the others would be refused as well
-                pendingAudiences.remove(item.id)
+                pendingAudiences.remove(item.key)
                 updateAudienceDialog(item) { old ->
-                    old.copy(choice = old.audiences?.let { AudienceChoice.of(it.audienceOf(pending.path).own) }, forbidden = true, choosingPeople = false)
+                    old.copy(choice = old.audiences?.let { AudienceChoice.of(it.audienceOfItem(pending.path, pending.page).own) }, forbidden = true, choosingPeople = false)
                 }
             }
         }
@@ -233,8 +241,8 @@ internal class ItemActions(
     /** the settings changed, also on another device: the open sheet shows them, but keeps a choice on its way */
     fun audiencesChanged(audiences: FeedAudiencesModel) = state.update { old ->
         if (old !is DialogState.FeedAudienceSetting || old.audiences == null || old.path == null) return@update old
-        val waiting = waitsForServer(old.item.id) || old.choosingPeople
-        old.copy(audiences = audiences, choice = if (waiting) old.choice else AudienceChoice.of(audiences.audienceOf(old.path).own))
+        val waiting = waitsForServer(old.item) || old.choosingPeople
+        old.copy(audiences = audiences, choice = if (waiting) old.choice else AudienceChoice.of(audiences.audienceOfItem(old.path, old.item.isPage).own))
     }
 
     private fun updateAudienceDialog(item: WikiItem, update: (DialogState.FeedAudienceSetting) -> DialogState.FeedAudienceSetting) =
