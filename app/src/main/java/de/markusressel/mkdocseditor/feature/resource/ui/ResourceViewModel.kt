@@ -260,6 +260,12 @@ internal class ResourceViewModel @Inject constructor(
         }
     }
 
+    /** @return the id of the folder of the file, null while it is not known; Up goes there */
+    fun folderOfResource(): String? {
+        val id = resourceId.value ?: return null
+        return wikiTreeHolder.tree.value?.parentOfResource(id)?.id
+    }
+
     private fun found(): ResourceData? = (uiState.value.lookup as? ResourceLookup.Found)?.resource
 
     /** runs [block] with the downloaded file, and downloads it first when the preview did not */

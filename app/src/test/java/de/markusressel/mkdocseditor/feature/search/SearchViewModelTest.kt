@@ -1,17 +1,13 @@
 package de.markusressel.mkdocseditor.feature.search
 
 import androidx.lifecycle.SavedStateHandle
-import de.markusressel.mkdocseditor.event.BusEvent
-import de.markusressel.mkdocseditor.event.EventBusManager
+import de.markusressel.mkdocseditor.feature.main.data.MainNavigationRequests
 import de.markusressel.mkdocseditor.feature.search.data.RecentSearchStore
 import de.markusressel.mkdocseditor.feature.search.domain.SearchResultItem
 import de.markusressel.mkdocseditor.feature.search.ui.SearchViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.toList
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -21,15 +17,17 @@ import org.junit.jupiter.api.BeforeEach
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SearchViewModelTest {
 
-    private val eventBus = EventBusManager()
+    private val navigation = MainNavigationRequests()
     private val keyValues = InMemoryKeyValues()
     private val viewModel by lazy {
-        SearchViewModel({ emptyList() }, eventBus, searchHistoryOnDevice(RecentSearchStore(keyValues)), SavedStateHandle())
+        SearchViewModel({ emptyList() }, navigation, searchHistoryOnDevice(RecentSearchStore(keyValues)), SavedStateHandle())
     }
 
     @BeforeEach
@@ -38,31 +36,12 @@ class SearchViewModelTest {
     @AfterEach
     fun tearDown() = Dispatchers.resetMain()
 
-    /**
-     * Regression: the screen held the event bus in a field nothing injected, so tapping a
-     * result crashed the app
-     */
-    private suspend fun TestScope.assertClickGoesTo(
-        item: SearchResultItem,
-        expected: BusEvent,
-        expectedAction: SearchViewModel.UiAction = SearchViewModel.UiAction.NavigateBack,
-    ) {
-        val sent = mutableListOf<BusEvent>()
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { eventBus.eventBus.toList(sent) }
-
-        viewModel.onUiEvent(SearchViewModel.UiEvent.SearchResultClicked(item))
-
-        assertEquals(listOf(expected), sent)
-        assertEquals(expectedAction, viewModel.events.first())
-    }
-
     @Test
-    fun `tapping a page opens it and moves the file browser to its folder`() = runTest {
-        assertClickGoesTo(
-            SearchResultItem.Document("d", "page", emptyList()),
-            BusEvent.CodeEditorBusEvent.RevealDocument("d"),
-            SearchViewModel.UiAction.OpenDocument("d"),
-        )
+    fun `tapping a page opens it in place of the search, without moving the file browser`() = runTest {
+        viewModel.onUiEvent(SearchViewModel.UiEvent.SearchResultClicked(SearchResultItem.Document("d", "page", emptyList())))
+
+        assertEquals(SearchViewModel.UiAction.OpenDocument("d"), viewModel.events.first())
+        assertNull(navigation.sectionToShow.value)
     }
 
     @Test
@@ -116,14 +95,22 @@ class SearchViewModelTest {
         assertFalse(viewModel.uiState.value.showRecentSearches)
     }
 
+    /** Regression: a folder found on the dashboard went to a file browser that was not shown, or not there at all */
     @Test
-    fun `tapping a section goes to the section`() = runTest {
-        assertClickGoesTo(SearchResultItem.Section("s", "folder"), BusEvent.CodeEditorBusEvent.GoToSection("s"))
+    fun `tapping a section closes the search and shows the section in the file browser`() = runTest {
+        viewModel.onUiEvent(SearchViewModel.UiEvent.SearchResultClicked(SearchResultItem.Section("s", "folder")))
+
+        assertEquals(SearchViewModel.UiAction.NavigateBack, viewModel.events.first())
+        assertEquals("s", navigation.sectionToShow.value)
+        assertNotNull(navigation.fileBrowserToRoot.value)
     }
 
     @Test
-    fun `tapping a resource goes to the resource`() = runTest {
-        assertClickGoesTo(SearchResultItem.Resource("r", "image"), BusEvent.CodeEditorBusEvent.GoToResource("r"))
+    fun `tapping a resource opens it in place of the search`() = runTest {
+        viewModel.onUiEvent(SearchViewModel.UiEvent.SearchResultClicked(SearchResultItem.Resource("r", "image")))
+
+        assertEquals(SearchViewModel.UiAction.OpenResource("r"), viewModel.events.first())
+        assertNull(navigation.sectionToShow.value)
     }
 
     @Test

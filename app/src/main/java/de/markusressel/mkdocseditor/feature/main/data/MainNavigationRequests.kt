@@ -15,6 +15,8 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.CodeEditorScreen
+import de.markusressel.mkdocseditor.feature.history.ui.compose.HistoryScreen
+import de.markusressel.mkdocseditor.feature.resource.ui.compose.ResourceScreen
 import de.markusressel.mkdocseditor.feature.join.data.EditorJoin
 import de.markusressel.mkdocseditor.feature.join.data.EditorJoins
 import de.markusressel.mkdocseditor.feature.join.data.PendingJoin
@@ -57,11 +59,27 @@ class MainNavigationRequests @Inject constructor() {
     /** a folder for the file browser to open. A state, because the file browser may not exist yet. */
     val sectionToShow: StateFlow<String?> = _sectionToShow.asStateFlow()
 
-    /** shows a folder in the file browser, from another tab */
+    private val _fileBrowserToRoot = MutableStateFlow<FolderRequest?>(null)
+
+    /**
+     * The screens on top of the file browser have to go, so the folder of [showSection] is not hidden behind an editor.
+     * A state for the same reason as [sectionToShow], taken by the file browser's navigator, see [ShowRequestedFolder].
+     */
+    val fileBrowserToRoot: StateFlow<FolderRequest?> = _fileBrowserToRoot.asStateFlow()
+
+    /** shows a folder in the file browser, also from another tab, with nothing on top of it */
     fun showSection(sectionId: String) {
+        _fileBrowserToRoot.value = FolderRequest()
         _sectionToShow.value = sectionId
         _showFileBrowser.tryEmit(Unit)
     }
+
+    fun fileBrowserAtRoot(request: FolderRequest) {
+        _fileBrowserToRoot.compareAndSet(request, null)
+    }
+
+    /** not a data class: each request is a new one */
+    class FolderRequest
 
     fun sectionShown(sectionId: String) {
         _sectionToShow.compareAndSet(sectionId, null)
@@ -156,6 +174,37 @@ internal fun OpenRequestedDocument(navigator: Navigator) {
         }
     }
 }
+
+/** takes the screens off the file browser when a folder is to be shown, see [MainNavigationRequests.showSection] */
+@Composable
+internal fun ShowRequestedFolder(navigator: Navigator, requests: MainNavigationRequests = rememberMainNavigationRequests()) {
+    val request by requests.fileBrowserToRoot.collectAsState()
+    LaunchedEffect(request) {
+        request?.let {
+            requests.fileBrowserAtRoot(it)
+            navigator.popAll()
+        }
+    }
+}
+
+/**
+ * Up from a page of the wiki goes to its folder in the file browser, as Android's Up goes to the logical parent, while
+ * Back goes to the previous screen. The tab the page was open in drops its pages, the dashboard with what was open
+ * before them, so it does not keep a second copy of them.
+ *
+ * @param folderId the folder of the page, null while it is not known: then Up is Back
+ */
+internal fun Navigator.upToFolder(requests: MainNavigationRequests, folderId: String?) {
+    if (folderId == null) {
+        pop()
+        return
+    }
+    popUntil { !it.isWikiPage() }
+    requests.showSection(folderId)
+}
+
+/** the screens that show one document or file, which Up hands over to the file browser */
+internal fun Screen.isWikiPage(): Boolean = this is CodeEditorScreen || this is ResourceScreen || this is HistoryScreen
 
 /** @return the editor of [documentId] nearest to the top, null if there is none */
 internal fun List<Screen>.editorOf(documentId: String): CodeEditorScreen? =

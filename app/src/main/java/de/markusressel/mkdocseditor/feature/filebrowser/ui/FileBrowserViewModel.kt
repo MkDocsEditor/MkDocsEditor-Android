@@ -23,7 +23,6 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import de.markusressel.mkdocseditor.auth.domain.AuthRepository
 import de.markusressel.mkdocseditor.event.BusEvent
 import de.markusressel.mkdocseditor.event.EventBusManager
-import de.markusressel.mkdocseditor.event.subscribe
 import de.markusressel.mkdocseditor.extensions.common.android.launch
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigFlowUseCase
 import de.markusressel.mkdocseditor.feature.common.ui.compose.topbar.TopAppBarAction
@@ -38,8 +37,6 @@ import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.ComputePa
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.CreateNewDocumentUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.CreateNewSectionUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteItemUseCase
-import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.FindParentSectionOfDocumentUseCase
-import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.FindParentSectionOfResourceUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.GetBacklinksUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.GetSectionItemsUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.LoadWikiTreeUseCase
@@ -90,8 +87,6 @@ internal class FileBrowserViewModel @Inject constructor(
     pinActions: PinActions,
     private val feedAudienceActions: FeedAudienceActions,
     private val uploadResourceUseCase: UploadResourceUseCase,
-    private val findParentSectionOfDocumentUseCase: FindParentSectionOfDocumentUseCase,
-    private val findParentSectionOfResourceUseCase: FindParentSectionOfResourceUseCase,
     private val eventBusManager: EventBusManager,
     private val authRepository: AuthRepository,
     private val getCurrentBackendConfigFlowUseCase: GetCurrentBackendConfigFlowUseCase,
@@ -172,23 +167,6 @@ internal class FileBrowserViewModel @Inject constructor(
         launch {
             localDocumentStore.unsyncedIds.collect { ids ->
                 _uiState.update { old -> old.copy(unsyncedDocumentIds = ids) }
-            }
-        }
-
-        eventBusManager.observe<BusEvent.CodeEditorBusEvent>().subscribe(viewModelScope) { event ->
-            reportingErrors {
-                when (event) {
-                    is BusEvent.CodeEditorBusEvent.RevealDocument ->
-                        findParentSectionOfDocumentUseCase(event.documentId)?.let { navigator.open(it.id) }
-
-                    is BusEvent.CodeEditorBusEvent.GoToResource ->
-                        findParentSectionOfResourceUseCase(event.resourceId)?.let { parent ->
-                            navigator.open(parent.id)
-                            parent.resources.firstOrNull { it.id == event.resourceId }?.let { onResourceClicked(it) }
-                        }
-
-                    is BusEvent.CodeEditorBusEvent.GoToSection -> navigator.open(event.sectionId)
-                }
             }
         }
 

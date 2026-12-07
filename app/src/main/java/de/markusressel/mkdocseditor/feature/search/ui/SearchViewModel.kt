@@ -4,10 +4,9 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.serialization.saved
 import dagger.hilt.android.lifecycle.HiltViewModel
-import de.markusressel.mkdocseditor.event.BusEvent
-import de.markusressel.mkdocseditor.event.EventBusManager
 import de.markusressel.mkdocseditor.extensions.common.android.launch
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ObserveServerEventsUseCase
+import de.markusressel.mkdocseditor.feature.main.data.MainNavigationRequests
 import de.markusressel.mkdocseditor.feature.search.data.SearchHistoryRepository
 import de.markusressel.mkdocseditor.feature.search.domain.SearchQuery
 import de.markusressel.mkdocseditor.feature.search.domain.SearchResultItem
@@ -34,7 +33,7 @@ private const val RECENT_SEARCHES_SHOWN = 10
 @HiltViewModel
 internal class SearchViewModel(
     private val search: suspend (String) -> List<SearchResultItem>,
-    private val eventBusManager: EventBusManager,
+    private val mainNavigationRequests: MainNavigationRequests,
     private val searchHistory: SearchHistoryRepository,
     savedStateHandle: SavedStateHandle,
     /** when the search history on the server may have changed */
@@ -44,11 +43,11 @@ internal class SearchViewModel(
     @Inject
     constructor(
         searchUseCase: SearchUseCase,
-        eventBusManager: EventBusManager,
+        mainNavigationRequests: MainNavigationRequests,
         searchHistory: SearchHistoryRepository,
         savedStateHandle: SavedStateHandle,
         observeServerEventsUseCase: ObserveServerEventsUseCase,
-    ) : this(searchUseCase::invoke, eventBusManager, searchHistory, savedStateHandle, { observeServerEventsUseCase() })
+    ) : this(searchUseCase::invoke, mainNavigationRequests, searchHistory, savedStateHandle, { observeServerEventsUseCase() })
 
     private val _events = Channel<UiAction>(Channel.BUFFERED)
     val events = _events.receiveAsFlow()
@@ -118,21 +117,16 @@ internal class SearchViewModel(
         rememberSearch(uiState.value.currentSearchFilter)
         when (searchResultItem) {
             is SearchResultItem.Section -> {
+                // the folder opens in the file browser, also when the search was opened on the dashboard
                 _events.send(UiAction.NavigateBack)
-                eventBusManager.send(BusEvent.CodeEditorBusEvent.GoToSection(searchResultItem.sectionId))
+                mainNavigationRequests.showSection(searchResultItem.sectionId)
             }
 
-            is SearchResultItem.Document -> {
-                // the editor replaces the search, and going back from it shows the folder
-                _events.send(UiAction.OpenDocument(searchResultItem.documentId))
-                eventBusManager.send(BusEvent.CodeEditorBusEvent.RevealDocument(searchResultItem.documentId))
-            }
-
-            is SearchResultItem.Resource -> {
-                _events.send(UiAction.NavigateBack)
-                eventBusManager.send(BusEvent.CodeEditorBusEvent.GoToResource(searchResultItem.resourceId))
-            }
+            // both replace the search, so Back goes to where the search was opened, and Up to the folder
+            is SearchResultItem.Document -> _events.send(UiAction.OpenDocument(searchResultItem.documentId))
+            is SearchResultItem.Resource -> _events.send(UiAction.OpenResource(searchResultItem.resourceId))
         }
+
     }
 
     private fun onSearchResultLongClicked(searchResultItem: SearchResultItem) {
@@ -209,6 +203,7 @@ internal class SearchViewModel(
     sealed class UiAction {
         data object NavigateBack : UiAction()
         data class OpenDocument(val documentId: String) : UiAction()
+        data class OpenResource(val resourceId: String) : UiAction()
     }
 
     sealed class UiEvent {
