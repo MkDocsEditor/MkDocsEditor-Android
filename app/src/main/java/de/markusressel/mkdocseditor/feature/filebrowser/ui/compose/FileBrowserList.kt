@@ -250,7 +250,7 @@ private fun FolderFeedAudienceMark(audience: FeedAudience, accounts: List<FeedAu
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        FeedAudienceIndicator(audience, accounts, modifier = Modifier.padding(start = 8.dp))
+        FeedAudienceIndicator(audience, accounts, modifier = Modifier.padding(start = 8.dp), nobodyLabel = false)
         Text(
             modifier = Modifier.padding(start = 8.dp),
             text = feedAudienceText(audience, accounts),

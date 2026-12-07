@@ -14,7 +14,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -43,6 +42,7 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.AudienceChoice
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.DialogState
+import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.NobodyAvatar
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.feedAudienceText
 import de.markusressel.mkdocseditor.feature.theme.MkDocsEditorTheme
 import de.markusressel.mkdocseditor.util.compose.CombinedPreview
@@ -252,7 +252,7 @@ private fun NobodyLine() {
             .testTag("feed-audience-nobody"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Outlined.VisibilityOff, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+        NobodyAvatar(size = 24.dp, color = MaterialTheme.colorScheme.error)
         Spacer(Modifier.size(8.dp))
         Text(
             text = stringResource(R.string.feed_audience_nobody),

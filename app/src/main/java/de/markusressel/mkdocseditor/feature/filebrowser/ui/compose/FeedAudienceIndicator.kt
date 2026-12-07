@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui.compose
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -10,14 +11,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Group
-import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -41,7 +44,7 @@ private const val MAX_AVATARS = 3
 
 /**
  * Who sees the activity of a folder that has a setting of its own: the avatars of up to three accounts and "+N" for
- * the others, a group for everyone, a crossed-out eye for nobody. A reader gets no accounts, so no avatars either: the
+ * the others, a group for everyone, an empty struck-through avatar and "Nobody" for nobody. A reader gets no accounts, so no avatars either: the
  * number of people shows then.
  */
 @Composable
@@ -50,6 +53,8 @@ internal fun FeedAudienceIndicator(
     accounts: List<FeedAuthorModel>,
     modifier: Modifier = Modifier,
     size: Dp = 24.dp,
+    /** "Nobody" next to the empty avatar; off where the names are written out anyway */
+    nobodyLabel: Boolean = true,
 ) {
     val description = stringResource(R.string.section_feed_audience_narrowed, feedAudienceText(audience, accounts))
     Row(
@@ -63,8 +68,9 @@ internal fun FeedAudienceIndicator(
             is FeedAudience.Only -> {
                 val known = audience.accountIds.mapNotNull { id -> accounts.firstOrNull { it.accountId == id } }
                 when {
-                    audience.accountIds.isEmpty() -> SymbolCircle(size) {
-                        Icon(Icons.Outlined.VisibilityOff, contentDescription = null, modifier = Modifier.size(size * 0.65f))
+                    audience.accountIds.isEmpty() -> {
+                        NobodyAvatar(size)
+                        if (nobodyLabel) CountText(stringResource(R.string.feed_audience_nobody_label))
                     }
 
                     known.isEmpty() -> {
@@ -94,6 +100,19 @@ internal fun FeedAudienceIndicator(
                 }
             }
         }
+    }
+}
+
+/** an empty avatar, struck through: nobody */
+@Composable
+internal fun NobodyAvatar(size: Dp, color: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
+    Canvas(modifier = Modifier.size(size)) {
+        val stroke = 1.5.dp.toPx()
+        val radius = this.size.minDimension / 2 - stroke / 2
+        drawCircle(color = color, radius = radius, style = Stroke(width = stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.dp.toPx()))))
+        // the stroke from corner to corner of the circle
+        val d = radius * 0.7071f
+        drawLine(color = color, start = center + Offset(-d, d), end = center + Offset(d, -d), strokeWidth = stroke)
     }
 }
 

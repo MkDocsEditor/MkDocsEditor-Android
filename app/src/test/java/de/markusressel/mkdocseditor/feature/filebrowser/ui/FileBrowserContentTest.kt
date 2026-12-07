@@ -136,5 +136,6 @@ class FileBrowserContentTest {
     fun `nobody is said plainly in the mark of the open folder`() {
         showList(content = FolderContent(), folderFeedAudience = FeedAudience.Only(emptyList()))
         composeRule.onNodeWithText("nobody").assertExists()
+        composeRule.onNodeWithContentDescription("Activity shown to: nobody").assertExists()
     }
 }
