@@ -16,6 +16,8 @@ import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.MoveOutco
 import de.markusressel.mkdocsrestclient.reference.BacklinkModel
 import de.markusressel.mkdocsrestclient.reference.isUnsupportedEndpoint
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteOutcome
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Where a screen keeps the dialog of [ItemActions]
@@ -114,44 +116,53 @@ internal class ItemActions(
         val tree = loadTree()
         val path = tree?.section(section.id)?.let { tree.pathOf(it) }
         val current = path?.let { audiences.current() }
+        val own = current?.takeIf { it.accounts.isNotEmpty() }?.let { audiences.ownAccountId() }
         updateAudienceDialog(item) {
             if (path == null || current == null) {
                 it.copy(unavailable = true)
             } else {
-                it.copy(path = path, audiences = current, choice = AudienceChoice.of(current.audienceOf(path).own))
+                it.copy(path = path, audiences = current, choice = AudienceChoice.of(current.audienceOf(path).own), ownAccountId = own)
             }
         }
     }
 
-    fun chooseAudience(choice: AudienceChoice) = state.update { old ->
-        if (old is DialogState.FeedAudienceSetting && old.mayChange && !old.working) old.copy(choice = choice, forbidden = false) else old
-    }
+    /** one change after the other, so the last one chosen is the one that stays */
+    private val audienceChanges = Mutex()
 
     /**
-     * Sends the choice of the audience dialog and closes it
+     * Shows [choice] in the audience sheet at once and sends it. Choices made while one is sent go out together as the
+     * last of them.
      *
-     * @throws Exception when the server fails, the dialog stays open then
+     * @throws Exception when the server fails; the sheet shows what the server has then
      */
-    suspend fun saveAudience() {
+    suspend fun chooseAudience(choice: AudienceChoice) {
         val audiences = audiences ?: return
-        val dialog = state.value as? DialogState.FeedAudienceSetting ?: return
-        if (!dialog.canSave) return
-        val folder = dialog.folder ?: return
-        val choice = dialog.choice ?: return
-        if (choice == AudienceChoice.of(folder.own)) {
-            closeAudienceDialog(dialog.item)
-            return
-        }
-        updateAudienceDialog(dialog.item) { it.copy(working = true, forbidden = false) }
-        val outcome = try {
-            audiences.set(dialog.item.id, choice.toAudience())
-        } catch (e: Exception) {
-            updateAudienceDialog(dialog.item) { it.copy(working = false) }
-            throw e
-        }
-        when (outcome) {
-            is AudienceOutcome.Changed -> closeAudienceDialog(dialog.item)
-            AudienceOutcome.Forbidden -> updateAudienceDialog(dialog.item) { it.copy(working = false, forbidden = true) }
+        val chosen = state.value as? DialogState.FeedAudienceSetting ?: return
+        if (!chosen.mayChange || chosen.folder == null) return
+        updateAudienceDialog(chosen.item) { it.copy(choice = choice, forbidden = false) }
+        audienceChanges.withLock {
+            val dialog = state.value as? DialogState.FeedAudienceSetting ?: return
+            if (dialog.item.id != chosen.item.id) return
+            val folder = dialog.folder ?: return
+            val latest = dialog.choice ?: return
+            if (latest == AudienceChoice.of(folder.own)) return
+            val outcome = try {
+                audiences.set(dialog.item.id, latest.toAudience())
+            } catch (e: Exception) {
+                updateAudienceDialog(dialog.item) { it.copy(choice = AudienceChoice.of(folder.own)) }
+                throw e
+            }
+            updateAudienceDialog(dialog.item) { old ->
+                when (outcome) {
+                    is AudienceOutcome.Changed -> {
+                        val own = AudienceChoice.of(outcome.audiences.audienceOf(old.path ?: return@updateAudienceDialog old).own)
+                        // another choice may wait for its turn; the server's answer only shows when none does
+                        old.copy(audiences = outcome.audiences, choice = if (old.choice == latest) own else old.choice)
+                    }
+
+                    AudienceOutcome.Forbidden -> old.copy(choice = AudienceChoice.of(folder.own), forbidden = true)
+                }
+            }
         }
     }
 
@@ -159,10 +170,6 @@ internal class ItemActions(
         state.update { old ->
             if (old is DialogState.FeedAudienceSetting && old.item.id == item.id) update(old) else old
         }
-
-    private fun closeAudienceDialog(item: WikiItem) = state.update { old ->
-        if (old is DialogState.FeedAudienceSetting && old.item.id == item.id) null else old
-    }
 
     private suspend fun startMove(item: WikiItem) {
         showDialog(DialogState.Move(item = item, renameOnly = false))

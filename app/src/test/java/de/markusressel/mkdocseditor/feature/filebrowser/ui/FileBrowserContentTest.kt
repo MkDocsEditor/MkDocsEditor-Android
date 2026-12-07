@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -34,8 +36,8 @@ class FileBrowserContentTest {
     private fun showList(
         content: FolderContent?,
         isLoading: Boolean = false,
-        folderFeedAudience: FeedAudience.Only? = null,
-        onFolderFeedAudienceClicked: (() -> Unit)? = null,
+        folderFeedAudience: FeedAudience? = null,
+        onFolderFeedAudienceClicked: () -> Unit = {},
     ) {
         composeRule.setContent {
             MkDocsEditorTheme {
@@ -120,18 +122,19 @@ class FileBrowserContentTest {
     }
 
     @Test
-    fun `a narrowed open folder says who sees its changes, and an editor can change it from there`() {
+    fun `an open folder with a setting of its own says to whom its activity is shown and opens the sheet`() {
         var clicks = 0
         showList(content = FolderContent(), folderFeedAudience = FeedAudience.Only(listOf("a1"))) { clicks++ }
-        composeRule.onNodeWithText("Changes shown in What’s going on: only Anna").assertExists()
-        composeRule.onNodeWithText("Change").performClick()
+        composeRule.onNodeWithText("Activity shown to").assertExists()
+        composeRule.onNodeWithText("Anna").assertExists()
+        composeRule.onNodeWithContentDescription("Activity shown to: Anna").assertExists()
+        composeRule.onNodeWithTag("folder-feed-audience").performClick()
         assertEquals(1, clicks)
     }
 
     @Test
-    fun `a reader sees the mark of the open folder without a way to change it`() {
-        showList(content = FolderContent(), folderFeedAudience = FeedAudience.Only(listOf("a1")))
-        composeRule.onNodeWithText("Changes shown in What’s going on: only Anna").assertExists()
-        composeRule.onNodeWithText("Change").assertDoesNotExist()
+    fun `nobody is said plainly in the mark of the open folder`() {
+        showList(content = FolderContent(), folderFeedAudience = FeedAudience.Only(emptyList()))
+        composeRule.onNodeWithText("nobody").assertExists()
     }
 }

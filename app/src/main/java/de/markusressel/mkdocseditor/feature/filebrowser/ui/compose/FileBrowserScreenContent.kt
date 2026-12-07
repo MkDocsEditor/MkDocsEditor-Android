@@ -182,12 +182,10 @@ internal fun FileBrowserScreenContent(
                                 content = folder,
                                 isLoading = uiState.isLoading,
                                 unsyncedDocumentIds = uiState.unsyncedDocumentIds,
-                                narrowedFeedAudience = uiState::narrowedFeedAudience,
+                                ownFeedAudience = uiState::ownFeedAudience,
                                 feedAccounts = uiState.feedAudiences?.accounts.orEmpty(),
                                 folderFeedAudience = folder?.sectionId?.let(uiState::openFolderFeedAudience),
-                                onFolderFeedAudienceClicked = if (uiState.mayChangeFeedAudience) {
-                                    { onUiEvent(UiEvent.OpenFolderAudienceClicked) }
-                                } else null,
+                                onFolderFeedAudienceClicked = { onUiEvent(UiEvent.OpenFolderAudienceClicked) },
                                 onDocumentClicked = { onUiEvent(UiEvent.DocumentClicked(it)) },
                                 onDocumentLongClicked = { onUiEvent(UiEvent.DocumentLongClicked(it)) },
                                 onResourceClicked = { onUiEvent(UiEvent.ResourceClicked(it)) },

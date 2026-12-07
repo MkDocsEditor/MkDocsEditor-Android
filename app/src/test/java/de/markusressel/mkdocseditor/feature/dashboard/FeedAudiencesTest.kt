@@ -58,4 +58,11 @@ class FeedAudiencesTest {
         // a reader gets no accounts, and so can not tell
         assertTrue(settings.audienceOf("Orga/Team", active = null).narrowed)
     }
+
+    @Test
+    fun `an empty audience is nobody, and stays nobody for a subfolder`() {
+        val nobody = listOf(FeedAudienceModel("s-secret", "Secret", accountIds = emptyList()))
+        assertEquals(FeedAudience.Only(emptyList()), nobody.audienceOf("Secret", active = setOf("a1")).own)
+        assertEquals(FeedAudience.Only(emptyList()), nobody.audienceOf("Secret/Inner", active = setOf("a1")).effective)
+    }
 }

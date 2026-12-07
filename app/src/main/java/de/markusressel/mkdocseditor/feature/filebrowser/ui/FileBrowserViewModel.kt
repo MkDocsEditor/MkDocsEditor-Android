@@ -155,11 +155,7 @@ internal class FileBrowserViewModel @Inject constructor(
         followParentFolder()
 
         launch {
-            feedAudienceActions.latest.collect { latest ->
-                // readers get no accounts to choose from; while the role is not known, the server decides
-                val mayChange = latest != null && latest.accounts.isNotEmpty() && feedAudienceActions.permission.known() != false
-                _uiState.update { old -> old.copy(feedAudiences = latest, mayChangeFeedAudience = mayChange) }
-            }
+            feedAudienceActions.latest.collect { latest -> _uiState.update { old -> old.copy(feedAudiences = latest) } }
         }
 
         launch {
@@ -347,9 +343,8 @@ internal class FileBrowserViewModel @Inject constructor(
                     itemActions.onActionClicked(WikiItem.Section(section), ItemAction.FeedAudience)
                 }
 
-                is UiEvent.AudienceChosen -> itemActions.chooseAudience(event.choice)
-                is UiEvent.AudienceSaveClicked -> try {
-                    itemActions.saveAudience()
+                is UiEvent.AudienceChosen -> try {
+                    itemActions.chooseAudience(event.choice)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -573,7 +568,6 @@ internal sealed class UiEvent {
     /** the mark of a narrowed open folder */
     data object OpenFolderAudienceClicked : UiEvent()
     data class AudienceChosen(val choice: AudienceChoice) : UiEvent()
-    data object AudienceSaveClicked : UiEvent()
 
     data class TopAppBarActionClicked(val action: TopAppBarAction.FileBrowser) : UiEvent()
 

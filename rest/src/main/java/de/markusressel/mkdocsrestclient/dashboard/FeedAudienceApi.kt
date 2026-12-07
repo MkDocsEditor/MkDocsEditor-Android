@@ -19,7 +19,7 @@ interface FeedAudienceApi {
     /**
      * Sets the audience of a folder and its subfolders, editors and admins only, otherwise 403
      *
-     * @param accountIds null for everyone, which also opens up a subfolder of a narrowed folder; otherwise not empty
+     * @param accountIds null for everyone, which also opens up a subfolder of a narrowed folder; empty for nobody
      */
     suspend fun setFeedAudience(sectionId: String, accountIds: List<String>?): Result<FeedAudiencesModel, FuelError>
 
@@ -31,7 +31,7 @@ interface FeedAudienceApi {
  * The setting of one folder. A subfolder without its own setting has the one of the nearest folder above it.
  *
  * @param sectionId the current id, the setting follows moves and renames
- * @param accountIds who sees the changes, unless [everyone]
+ * @param accountIds who sees the changes, unless [everyone]; empty for nobody
  */
 @JsonClass(generateAdapter = true)
 data class FeedAudienceModel(
