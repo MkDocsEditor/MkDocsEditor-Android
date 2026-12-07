@@ -14,6 +14,8 @@ import cafe.adriel.voyager.hilt.getViewModel
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.CodeEditorScreen
+import de.markusressel.mkdocseditor.feature.main.data.rememberMainNavigationRequests
+import de.markusressel.mkdocseditor.feature.main.data.upToFolder
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.ItemDialogs
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.ResourceEvent
@@ -29,6 +31,7 @@ data class ResourceScreen(val resourceId: String) : Screen {
     override fun Content() {
         val context = LocalContext.current
         val navigator = LocalNavigator.currentOrThrow
+        val requests = rememberMainNavigationRequests()
         val viewModel = getViewModel<ResourceViewModel>()
         val uiState by viewModel.uiState.collectAsState()
 
@@ -53,7 +56,8 @@ data class ResourceScreen(val resourceId: String) : Screen {
         ResourceScreenContent(
             uiState = uiState,
             onUiEvent = viewModel::onUiEvent,
-            onBack = { navigator.pop() },
+            // Up: the folder of the file; Back goes to the previous screen
+            onBack = { navigator.upToFolder(requests, viewModel.folderOfResource()) },
         )
 
         ItemDialogs(

@@ -224,6 +224,7 @@ internal fun CodeEditorScreenContent(
                         },
                         windowInsets = WindowInsets(0),
                         onTitleClicked = onTitleClicked,
+                        onBackClicked = { onUiEvent(CodeEditorViewModel.UiEvent.UpClicked) },
                     )
                 }
             }

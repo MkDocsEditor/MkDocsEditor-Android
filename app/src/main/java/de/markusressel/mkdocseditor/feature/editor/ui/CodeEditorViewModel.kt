@@ -88,8 +88,6 @@ import de.markusressel.mkdocseditor.feature.editor.domain.lastSenderPosition
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.asPeer
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.label
 import de.markusressel.mkdocsrestclient.sync.automerge.RemoteGhost
-import de.markusressel.mkdocseditor.event.BusEvent
-import de.markusressel.mkdocseditor.event.EventBusManager
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import android.content.Context
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DataRepository
@@ -138,7 +136,6 @@ internal class CodeEditorViewModel @Inject constructor(
     private val wikiTreeHolder: WikiTreeHolder,
     private val editorResources: EditorResources,
     private val imageSizeStore: ImageSizeStore,
-    private val eventBusManager: EventBusManager,
     private val context: Context,
     private val getAuthorshipUseCase: GetAuthorshipUseCase,
     private val createJoinLinkUseCase: CreateJoinLinkUseCase,
@@ -498,6 +495,12 @@ internal class CodeEditorViewModel @Inject constructor(
         }
     }
 
+    /** @return the id of the folder of the open document, null while the tree or the document is not known */
+    private fun folderOfDocument(): String? {
+        val documentId = session.documentId.value ?: return null
+        return wikiTreeHolder.tree.value?.parentOfDocument(documentId)?.id
+    }
+
     /**
      * Opens the target of a link clicked in the preview: documents in the editor, folders in
      * the file browser, files on their page, everything else in the browser
@@ -509,10 +512,7 @@ internal class CodeEditorViewModel @Inject constructor(
             }
 
             is PreviewLinkTarget.Document -> _navigationEvents.send(NavigationRequest.OpenDocument(target.documentId))
-            is PreviewLinkTarget.Section -> {
-                eventBusManager.send(BusEvent.CodeEditorBusEvent.GoToSection(target.sectionId))
-                _navigationEvents.send(NavigationRequest.Close)
-            }
+            is PreviewLinkTarget.Section -> _navigationEvents.send(NavigationRequest.ShowFolder(target.sectionId))
 
             is PreviewLinkTarget.Resource -> _navigationEvents.send(NavigationRequest.OpenResource(target.resourceId))
             PreviewLinkTarget.NotFound -> showMessage(context.getString(R.string.preview_link_not_found, href))
@@ -585,6 +585,9 @@ internal class CodeEditorViewModel @Inject constructor(
                 }
 
                 is UiEvent.TopAppBarActionClicked -> onTopAppBarActionClicked(event.action)
+                UiEvent.UpClicked -> _navigationEvents.send(
+                    folderOfDocument()?.let { NavigationRequest.ShowFolder(it) } ?: NavigationRequest.Close
+                )
                 UiEvent.EditClicked -> {
                     // the user works on their own now, like with a cursor of their own, see ownCursorPlaced
                     if (uiState.value.following != null) stopFollowing()
@@ -1524,6 +1527,8 @@ internal class CodeEditorViewModel @Inject constructor(
         data object EditClicked : UiEvent()
         data class SnackbarActionClicked(val snackbar: SnackbarData) : UiEvent()
         data object StopFollowingClicked : UiEvent()
+        /** the arrow in the top bar: Up to the folder of the document, while Back goes to the previous screen */
+        data object UpClicked : UiEvent()
 
         /** the page is not on this device yet, and the user asks the server again */
         data object RetryOpeningClicked : UiEvent()
@@ -1604,8 +1609,11 @@ internal class CodeEditorViewModel @Inject constructor(
             val canRestoreSection: Boolean,
             val canCheckRevert: Boolean,
         ) : NavigationRequest
-        /** leave the editor, e.g. to show a folder in the file browser */
+        /** leave the editor, e.g. when the document is gone */
         data object Close : NavigationRequest
+
+        /** show a folder in the file browser instead of the editor */
+        data class ShowFolder(val sectionId: String) : NavigationRequest
         data class ShareLink(val link: String) : NavigationRequest {
             override fun toString() = "ShareLink"
         }

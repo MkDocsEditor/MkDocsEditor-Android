@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import dagger.hilt.android.EntryPointAccessors
 import de.markusressel.mkdocseditor.feature.main.data.MainNavigationRequests
+import de.markusressel.mkdocseditor.feature.main.data.upToFolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -125,6 +126,8 @@ internal data class CodeEditorScreen(
                         )
 
                     is CodeEditorViewModel.NavigationRequest.Close -> navigator.pop()
+
+                    is CodeEditorViewModel.NavigationRequest.ShowFolder -> navigator.upToFolder(navigationRequests, request.sectionId)
 
                     is CodeEditorViewModel.NavigationRequest.ShareLink -> {
                         val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, request.link)

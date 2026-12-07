@@ -3,7 +3,7 @@ package de.markusressel.mkdocseditor.feature.search
 import android.app.Application
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import de.markusressel.mkdocseditor.event.EventBusManager
+import de.markusressel.mkdocseditor.feature.main.data.MainNavigationRequests
 import de.markusressel.mkdocseditor.feature.search.data.RecentSearchStore
 import de.markusressel.mkdocseditor.feature.search.domain.SearchResultItem
 import de.markusressel.mkdocseditor.feature.search.ui.SearchViewModel
@@ -32,7 +32,7 @@ class SearchViewModelSavedStateTest {
 
     private fun viewModel(handle: SavedStateHandle) = SearchViewModel(
         { listOf(result) },
-        EventBusManager(),
+        MainNavigationRequests(),
         searchHistoryOnDevice(RecentSearchStore(InMemoryKeyValues())),
         handle,
     )

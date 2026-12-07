@@ -9,6 +9,7 @@ import cafe.adriel.voyager.hilt.getViewModel
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.CodeEditorScreen
+import de.markusressel.mkdocseditor.feature.resource.ui.compose.ResourceScreen
 import de.markusressel.mkdocseditor.feature.search.ui.SearchViewModel
 
 object SearchScreen : Screen {
@@ -28,6 +29,10 @@ object SearchScreen : Screen {
 
                     is SearchViewModel.UiAction.OpenDocument -> {
                         navigator.replace(CodeEditorScreen(documentId = event.documentId))
+                    }
+
+                    is SearchViewModel.UiAction.OpenResource -> {
+                        navigator.replace(ResourceScreen(event.resourceId))
                     }
                 }
             }
