@@ -177,6 +177,7 @@ class KutePreferencesHolder @Inject constructor(
                         editorScrollSyncPreference,
                         editorAnimateRemoteEditsPreference,
                         editorRestoreViewPreference,
+                        editorFormatTablesPreference,
                     )
                 )
             )
@@ -285,6 +286,16 @@ class KutePreferencesHolder @Inject constructor(
         KuteBooleanPreference(key = context.getString(R.string.editor_restore_view_key),
             icon = iconHelper.getPreferenceIcon(MaterialDesignIconic.Icon.gmi_bookmark),
             title = context.getString(R.string.editor_restore_view_title),
+            defaultValue = true,
+            dataProvider = dataProvider,
+            onPreferenceChangedListener = { _, _ -> })
+    }
+
+    /** lines up the pipes of a Markdown table when the cursor leaves it */
+    val editorFormatTablesPreference by lazy {
+        KuteBooleanPreference(key = context.getString(R.string.editor_format_tables_key),
+            icon = iconHelper.getPreferenceIcon(MaterialDesignIconic.Icon.gmi_border_all),
+            title = context.getString(R.string.editor_format_tables_title),
             defaultValue = true,
             dataProvider = dataProvider,
             onPreferenceChangedListener = { _, _ -> })

@@ -59,6 +59,96 @@ class EditorTextControllerTest {
         onEdited = { edits++ },
     )
 
+    private val posted = ArrayDeque<() -> Unit>()
+
+    private fun runPosted() {
+        while (posted.isNotEmpty()) posted.removeFirst()()
+    }
+
+    private fun formattingController(formatTables: Boolean = true) = EditorTextController(
+        editModeActive = { editMode },
+        formatTables = { formatTables },
+        post = { posted += it },
+    )
+
+    private val table = "| a | b |\n|-|-|\n| x | y |\n\nafter"
+    private val formattedTable = "| a   | b   |\n|-----|-----|\n| x   | y   |\n\nafter"
+
+    @Test
+    fun `a table is formatted when the cursor leaves it, and the cursor stays where it is`() {
+        val document = TestDocument(table)
+        val controller = formattingController()
+        controller.bind(document)
+        controller.select(2, 2)
+        runPosted()
+        assertEquals(table, document.text)
+
+        controller.select(table.length - 2, table.length - 2)
+        runPosted()
+        assertEquals(formattedTable, document.text)
+        assertEquals(formattedTable, controller.text)
+        assertEquals(TextRange(formattedTable.length - 2), controller.selection)
+    }
+
+    @Test
+    fun `a new line after the last row formats the table`() {
+        val text = "| a | b |\n|-|-|\n| x | y |"
+        val document = TestDocument(text)
+        val controller = formattingController()
+        controller.bind(document)
+        controller.select(text.length, text.length)
+        controller.editorState.replaceSelection("\n")
+        runPosted()
+        assertEquals("| a   | b   |\n|-----|-----|\n| x   | y   |\n", document.text)
+        assertEquals(TextRange(document.text.length), controller.selection)
+    }
+
+    @Test
+    fun `a table is not formatted while the cursor moves inside it, nor with the setting off`() {
+        val document = TestDocument(table)
+        val controller = formattingController()
+        controller.bind(document)
+        controller.select(2, 2)
+        controller.select(20, 20)
+        runPosted()
+        assertEquals(table, document.text)
+
+        val off = formattingController(formatTables = false)
+        val other = TestDocument(table)
+        off.bind(other)
+        off.select(2, 2)
+        off.select(table.length, table.length)
+        runPosted()
+        assertEquals(table, other.text)
+    }
+
+    @Test
+    fun `a URL pasted over selected text becomes a reference link`() {
+        val text = "| Sylvia | Buch |\n|---|---|\n\nmore"
+        val document = TestDocument(text)
+        val controller = formattingController(formatTables = false)
+        controller.bind(document)
+        val start = text.indexOf("Buch")
+        controller.select(start, start + 4)
+        controller.editorState.replaceSelection("https://example.com/buch")
+        runPosted()
+        val expected = "| Sylvia | [Buch][buch] |\n|---|---|\n\n[buch]: https://example.com/buch\n\nmore"
+        assertEquals(expected, document.text)
+        assertEquals(expected, controller.text)
+        assertEquals(TextRange(start + "[Buch][buch]".length), controller.selection)
+    }
+
+    @Test
+    fun `typed text over a selection stays as it is`() {
+        val document = TestDocument("a Buch")
+        val controller = formattingController()
+        controller.bind(document)
+        controller.select(2, 6)
+        controller.editorState.replaceSelection("h")
+        runPosted()
+        assertEquals("a h", document.text)
+    }
+
     @Test
     fun `a bound document shows up in the editor`() {
         val controller = controller()
