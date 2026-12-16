@@ -68,7 +68,11 @@
     'error',
     function (event) {
       var img = event.target
-      if (img && img.tagName === 'IMG') img.classList.add('preview-image-missing')
+      if (!img || img.tagName !== 'IMG') return
+      // a model without a still (rendering off on the server, or a failed render) still opens its page
+      var model = img.parentNode && img.parentNode.classList && img.parentNode.classList.contains('preview-model')
+      if (model) img.parentNode.classList.add('preview-model-unavailable')
+      else img.classList.add('preview-image-missing')
     },
     true
   )

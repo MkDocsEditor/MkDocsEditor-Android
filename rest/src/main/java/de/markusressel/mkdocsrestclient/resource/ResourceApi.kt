@@ -20,6 +20,7 @@ package de.markusressel.mkdocsrestclient.resource
 
 import com.github.kittinunf.fuel.core.FuelError
 import com.github.kittinunf.result.Result
+import de.markusressel.mkdocsrestclient.reference.ApiErrorModel
 
 /**
  * Created by Markus on 03.06.2018.
@@ -77,6 +78,12 @@ interface ResourceApi {
     suspend fun deleteResource(id: String): Result<String, FuelError>
 
 }
-/** the message of OpenSCAD when the server could not render a model, null for other errors */
-fun FuelError.modelRenderError(): String? =
-    if (response.statusCode == 422) response.data.toString(Charsets.UTF_8).trim().ifEmpty { null } else null
+/**
+ * The message of OpenSCAD when the server could not render a model, null for other errors. It is the `message` of the
+ * error body of the backend, or the whole body if that is not JSON.
+ */
+fun FuelError.modelRenderError(): String? {
+    if (response.statusCode != 422) return null
+    val message = ApiErrorModel.parse(response.data)?.message ?: response.data.toString(Charsets.UTF_8)
+    return message.trim().ifEmpty { null }
+}

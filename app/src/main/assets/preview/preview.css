@@ -97,3 +97,14 @@ body { position: relative; }
   margin-top: 4px;
   text-align: center;
 }
+
+/* a model without a still from the server: a tile with a cube instead of a broken image */
+.preview-model-unavailable img { display: none; }
+.preview-model-unavailable::before {
+  content: "";
+  width: 96px;
+  height: 96px;
+  background-color: rgba(var(--md-on-surface-rgb), 0.6);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linejoin='round'%3E%3Cpath d='M12 2 3 7v10l9 5 9-5V7z'/%3E%3Cpath d='M3 7l9 5 9-5M12 12v10'/%3E%3C/svg%3E") center / 64px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linejoin='round'%3E%3Cpath d='M12 2 3 7v10l9 5 9-5V7z'/%3E%3Cpath d='M3 7l9 5 9-5M12 12v10'/%3E%3C/svg%3E") center / 64px no-repeat;
+}

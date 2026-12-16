@@ -61,6 +61,13 @@ class LoadServerModelUseCaseTest {
 
     @Test
     fun `a failed render shows the message of OpenSCAD, other errors do not`() = runTest {
+        answer = httpError(
+            422,
+            """{"name": "Unprocessable Entity", "code": "model_render_failed", "message": "ERROR: Parser error in file \"halter.scad\", line 3: syntax error\n", "details": {}}""",
+        )
+        assertEquals(ServerModel.RenderFailed("ERROR: Parser error in file \"halter.scad\", line 3: syntax error"), loadModel("r1"))
+
+        // a body that is not JSON shows as it is
         answer = httpError(422, "ERROR: Parser error in file \"halter.scad\", line 3: syntax error\n")
         assertEquals(ServerModel.RenderFailed("ERROR: Parser error in file \"halter.scad\", line 3: syntax error"), loadModel("r1"))
 
