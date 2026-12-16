@@ -53,7 +53,7 @@ internal object DashboardScreen : Screen {
             viewModel.events.collect { event ->
                 when (event) {
                     is DashboardEvent.OpenDocument -> navigator.push(CodeEditorScreen(documentId = event.documentId, change = event.change))
-                    is DashboardEvent.OpenAccount -> navigator.push(AccountScreen(backendId = event.backendId))
+                    is DashboardEvent.OpenAccount -> navigator.push(AccountScreen(backendId = event.backendId, showServers = true))
                     is DashboardEvent.OpenResource -> navigator.push(ResourceScreen(event.resourceId))
                     DashboardEvent.OpenSearch -> navigator.push(SearchScreen)
                     DashboardEvent.OpenActivity -> navigator.push(ActivityScreen)

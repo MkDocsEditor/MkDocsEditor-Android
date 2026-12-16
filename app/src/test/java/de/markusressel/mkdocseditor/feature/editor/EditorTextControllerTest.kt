@@ -139,6 +139,43 @@ class EditorTextControllerTest {
     }
 
     @Test
+    fun `deleting the text above a table does not format a table the cursor was never in`() {
+        val text = "first line\nsecond line\n\n" + table
+        val document = TestDocument(text)
+        val controller = formattingController()
+        controller.bind(document)
+        // the end of the selection, in the text before the delete, is in the table after it
+        controller.select(0, 23)
+        controller.editorState.replaceSelection("")
+        runPosted()
+        assertEquals(text.substring(23), document.text)
+    }
+
+    @Test
+    fun `a table another user has a cursor in is not formatted`() {
+        val document = TestDocument(table)
+        val controller = formattingController()
+        controller.bind(document)
+        controller.onPeersChanged(listOf(RemotePeer("c1", "anna", null, null, listOf(RemoteSelection(20, 20)))))
+        controller.select(2, 2)
+        controller.select(table.length, table.length)
+        runPosted()
+        assertEquals(table, document.text)
+    }
+
+    @Test
+    fun `putting the URL back over a made reference link keeps the URL`() {
+        val text = "a [Buch][buch]\n\n[buch]: https://example.com/buch"
+        val document = TestDocument(text)
+        val controller = formattingController()
+        controller.bind(document)
+        controller.select(2, 14)
+        controller.editorState.replaceSelection("https://example.com/buch")
+        runPosted()
+        assertEquals("a https://example.com/buch\n\n[buch]: https://example.com/buch", document.text)
+    }
+
+    @Test
     fun `typed text over a selection stays as it is`() {
         val document = TestDocument("a Buch")
         val controller = formattingController()

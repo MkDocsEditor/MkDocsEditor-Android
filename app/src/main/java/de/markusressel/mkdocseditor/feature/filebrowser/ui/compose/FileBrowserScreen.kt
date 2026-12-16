@@ -60,7 +60,7 @@ object FileBrowserScreen : Screen {
                     }
 
                     is FileBrowserEvent.OpenAccount -> {
-                        navigator.push(AccountScreen(backendId = event.backendId))
+                        navigator.push(AccountScreen(backendId = event.backendId, showServers = true))
                     }
 
                     is FileBrowserEvent.OpenLogin -> {

@@ -77,7 +77,9 @@ internal class AccountViewModel @Inject constructor(
                 return@launch
             }
             backend = ref
-            _uiState.update { it.copy(backendId = config.id, backendName = config.name) }
+            _uiState.update {
+                it.copy(backendId = config.id, backendName = config.name, backendAddress = config.serverConfig?.domain.orEmpty())
+            }
             reload()
         }
     }
@@ -519,6 +521,8 @@ internal class AccountViewModel @Inject constructor(
     internal data class UiState(
         val backendId: Long? = null,
         val backendName: String = "",
+        /** the address of the server, shown with [backendName] */
+        val backendAddress: String = "",
         val account: AccountInfo? = null,
         val passkeys: List<PasskeyInfo> = emptyList(),
         val sessions: List<SessionInfo> = emptyList(),

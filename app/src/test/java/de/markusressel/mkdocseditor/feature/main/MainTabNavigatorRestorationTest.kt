@@ -18,6 +18,7 @@ import cafe.adriel.voyager.navigator.tab.TabOptions
 import de.markusressel.mkdocseditor.feature.main.ui.compose.MainTabNavigator
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import org.junit.Rule
 import org.junit.Test
@@ -58,6 +59,16 @@ class MainTabNavigatorRestorationTest {
     }
 
     @Test
+    fun `a request for the server list shows it, though it is not in the navigation bar`() {
+        val serverRequests = Channel<Unit>(Channel.BUFFERED)
+        setTabs(requests.receiveAsFlow(), serverRequests.receiveAsFlow())
+        composeRule.onNodeWithText(START).assertIsDisplayed()
+
+        serverRequests.trySend(Unit)
+        composeRule.onNodeWithText(SERVERS).assertIsDisplayed()
+    }
+
+    @Test
     fun `a document open in the file browser stays open after a recreation`() {
         setTabs(requests.receiveAsFlow())
         composeRule.runOnIdle { tabNavigator.current = FilesTestTab }
@@ -75,12 +86,14 @@ class MainTabNavigatorRestorationTest {
         composeRule.onNodeWithText(DOCUMENT).assertIsDisplayed()
     }
 
-    private fun setTabs(fileBrowserRequests: Flow<Unit>) {
+    private fun setTabs(fileBrowserRequests: Flow<Unit>, serverListRequests: Flow<Unit> = emptyFlow()) {
         restoration.setContent {
             MainTabNavigator(
                 initialTab = StartTestTab,
                 fileBrowserRequests = fileBrowserRequests,
                 fileBrowserTab = FilesTestTab,
+                serverListRequests = serverListRequests,
+                serverListTab = ServersTestTab,
             ) { navigator ->
                 tabNavigator = navigator
                 CurrentTab()
@@ -93,6 +106,7 @@ private const val START = "start"
 private const val DASHBOARD = "dashboard"
 private const val FILES_ROOT = "files root"
 private const val DOCUMENT = "document"
+private const val SERVERS = "servers"
 
 /** the navigator of the file browser tab, to open a document in it */
 private lateinit var documentNavigator: Navigator
@@ -102,6 +116,13 @@ private object StartTestTab : Tab {
 
     @Composable
     override fun Content() = Text(START)
+}
+
+private object ServersTestTab : Tab {
+    override val options: TabOptions @Composable get() = TabOptions(index = 3u, title = SERVERS)
+
+    @Composable
+    override fun Content() = Text(SERVERS)
 }
 
 private object DashboardTestTab : Tab {

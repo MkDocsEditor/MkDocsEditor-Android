@@ -8,7 +8,10 @@ internal object ReferenceLinks {
 
     private val url = Regex("https?://\\S+")
 
-    private val definition = Regex("^ {0,3}\\[([^\\]]+)]:[ \\t]*<?([^\\s>]+)>?")
+    /** a reference definition, also indented in a list or an admonition, or in a quote */
+    private val definition = Regex("^[ \\t>]*\\[([^\\]]+)]:[ \\t]*<?([^\\s>]+)>?")
+
+    private val linePrefix = Regex("^[ \\t>]*")
 
     private val removedFromName = Regex("[\\[\\]:\\p{Cc}]")
 
@@ -28,14 +31,29 @@ internal object ReferenceLinks {
 
     /**
      * Whether the user pasted [inserted] over [replaced] at [start] of [textBefore] to link it: a URL over one line of
-     * text, outside of code and not as the target of an inline link.
+     * prose. Not in code, front matter or a reference definition, not as the value of a link target or an attribute,
+     * and not over text with brackets, which would break the link. An undo of a link made here replaces `[text][name]`
+     * with the URL again, and must not make a new link.
      */
     fun isLinkPaste(textBefore: String, start: Int, replaced: String, inserted: String): Boolean {
         if (replaced.isBlank() || '\n' in replaced || isUrl(replaced.trim())) return false
+        if ('[' in replaced || ']' in replaced) return false
         if (!isUrl(inserted.trim())) return false
-        // the target of `[text](...)` or `<...>`
-        if (textBefore.getOrNull(start - 1) == '(' || textBefore.getOrNull(start - 1) == '<') return false
-        return !inCode(textBefore, start)
+        // the target of `[text](...)` or `<...>`, or a value like `href="..."`
+        if (textBefore.getOrNull(start - 1) in VALUE_OPENERS) return false
+        val lineStart = textBefore.lastIndexOf('\n', start - 1) + 1
+        val lineEnd = textBefore.indexOf('\n', start).let { if (it < 0) textBefore.length else it }
+        if (definition.containsMatchIn(textBefore.substring(lineStart, lineEnd))) return false
+        return !inFrontMatter(textBefore, start) && !inCode(textBefore, start)
+    }
+
+    private val VALUE_OPENERS = setOf('(', '<', '"', '\'', '=')
+
+    /** whether [offset] is in the YAML front matter at the start of [text] */
+    private fun inFrontMatter(text: String, offset: Int): Boolean {
+        if (!text.startsWith("---\n") && !text.startsWith("---\r\n")) return false
+        val close = Regex("^---[ \\t]*\\r?$", RegexOption.MULTILINE).findAll(text).drop(1).firstOrNull()
+        return close == null || offset < close.range.last + 1
     }
 
     /**
@@ -63,17 +81,20 @@ internal object ReferenceLinks {
         fun isDefinition(index: Int) = lines.getOrNull(index)?.let { definition.containsMatchIn(it) } == true
 
         var blockLast = lineStarts.indexOfLast { it <= end }
-        while (blockLast + 1 < lines.size && lines[blockLast + 1].isNotBlank()) blockLast++
-        val line = "[$name]: $target"
+        // a blank line ends the block, in a quote too
+        while (blockLast + 1 < lines.size && lines[blockLast + 1].trim().let { it.isNotEmpty() && it != ">" }) blockLast++
+        // inside an admonition, a list or a quote the definition keeps the prefix, else it would end that block
+        val prefix = linePrefix.find(lines[blockLast])!!.value
+        val line = "$prefix[$name]: $target"
         return when {
             isDefinition(blockLast) -> ReferenceLink(link, lineEnd(blockLast), "\n$line")
-            lines.getOrNull(blockLast + 1)?.isBlank() == true && isDefinition(blockLast + 2) -> {
+            lines.getOrNull(blockLast + 1)?.let { it.isBlank() || it.trim() == ">" } == true && isDefinition(blockLast + 2) -> {
                 var last = blockLast + 2
                 while (isDefinition(last + 1)) last++
                 ReferenceLink(link, lineEnd(last), "\n$line")
             }
 
-            else -> ReferenceLink(link, lineEnd(blockLast), "\n\n$line")
+            else -> ReferenceLink(link, lineEnd(blockLast), "\n${prefix.trimEnd()}\n$line")
         }
     }
 
@@ -89,7 +110,8 @@ internal object ReferenceLinks {
                 // an odd number of backticks before the offset opens inline code
                 return line.substring(0, offset - lineStart).count { it == '`' } % 2 == 1
             }
-            val trimmed = line.trimStart()
+            // a fence in a quote or an admonition has a prefix too
+            val trimmed = line.substring(linePrefix.find(line)!!.value.length).trimEnd()
             val marker = trimmed.takeWhile { it == '`' }.ifEmpty { trimmed.takeWhile { it == '~' } }.takeIf { it.length >= 3 }
             if (fence != null) {
                 if (marker != null && marker.startsWith(fence) && trimmed.length == marker.length) fence = null

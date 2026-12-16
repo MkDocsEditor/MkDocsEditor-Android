@@ -38,7 +38,9 @@ internal object MarkdownTables {
             val line = lines[i].text(text)
             val fenceMarker = fenceMarker(line)
             if (fence != null) {
-                if (fenceMarker != null && fenceMarker.startsWith(fence) && line.trim().length == fenceMarker.length) fence = null
+                if (fenceMarker != null && fenceMarker.startsWith(fence) &&
+                    line.substring(prefixOf(line).length).trimEnd().length == fenceMarker.length
+                ) fence = null
                 i++
                 continue
             }
@@ -78,7 +80,10 @@ internal object MarkdownTables {
      * the header would lose them
      */
     fun format(text: String, table: TableRange): String? {
-        val lines = text.substring(table.start, table.end).split('\n')
+        val rawLines = text.substring(table.start, table.end).split('\n')
+        // a page with CRLF keeps them
+        val lineBreak = if (rawLines.first().endsWith('\r')) "\r\n" else "\n"
+        val lines = rawLines.map { it.removeSuffix("\r") }
         val indent = prefixOf(lines.first())
         val rows = lines.map { line -> (cellsOf(line, indent) ?: return null).map { it.trim() } }
         val columns = rows.first().size
@@ -96,7 +101,7 @@ internal object MarkdownTables {
                 else " " + pad(row.getOrNull(column).orEmpty(), width, alignments[column]) + " "
             }
             cells.joinToString(separator = "|", prefix = "$indent|", postfix = "|")
-        }.joinToString("\n")
+        }.joinToString(lineBreak) + if (rawLines.last().endsWith('\r')) "\r" else ""
     }
 
     /** [text] with every table formatted */
@@ -203,7 +208,8 @@ internal object MarkdownTables {
 
     /** the backticks or tildes that open or close a fenced code block, or null */
     private fun fenceMarker(line: String): String? {
-        val trimmed = line.trimStart()
+        // a fence in a quote or an admonition has a prefix too
+        val trimmed = line.substring(prefixOf(line).length)
         val c = trimmed.firstOrNull()?.takeIf { it == '`' || it == '~' } ?: return null
         val run = trimmed.runLength(0, c)
         return if (run >= 3) trimmed.substring(0, run) else null
