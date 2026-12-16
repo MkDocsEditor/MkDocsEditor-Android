@@ -71,6 +71,9 @@ class LoadServerModelUseCaseTest {
         answer = httpError(422, "ERROR: Parser error in file \"halter.scad\", line 3: syntax error\n")
         assertEquals(ServerModel.RenderFailed("ERROR: Parser error in file \"halter.scad\", line 3: syntax error"), loadModel("r1"))
 
+        answer = httpError(404, """{"name": "Not Found", "code": "not-found", "message": "not found"}""")
+        assertEquals(ServerModel.Unavailable, loadModel("r1"))
+
         answer = httpError(500, "internal error")
         assertEquals(ServerModel.Failed, loadModel("r1"))
 

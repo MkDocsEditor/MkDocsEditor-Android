@@ -57,6 +57,7 @@ import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.Backli
 import de.markusressel.mkdocseditor.feature.model.domain.dimensionsOf
 import de.markusressel.mkdocseditor.feature.model.domain.formatCount
 import de.markusressel.mkdocseditor.feature.model.domain.isModel
+import de.markusressel.mkdocseditor.feature.model.domain.isOpenScad
 import de.markusressel.mkdocseditor.feature.model.ui.compose.ModelViewer
 import de.markusressel.mkdocseditor.feature.resource.domain.ResourceLookup
 import de.markusressel.mkdocseditor.feature.resource.domain.TextPreview
@@ -244,7 +245,7 @@ private fun Fact(label: Int, value: String, tag: String? = null) {
     )
 }
 
-private fun kindLabel(resource: ResourceData): Int = if (isModel(resource.name)) R.string.resource_kind_model else when (resource.resourceKind()) {
+private fun kindLabel(resource: ResourceData): Int = if (isOpenScad(resource.name)) R.string.resource_kind_openscad else if (isModel(resource.name)) R.string.resource_kind_model else when (resource.resourceKind()) {
     ResourceKind.IMAGE -> R.string.resource_kind_image
     ResourceKind.VIDEO -> R.string.resource_kind_video
     ResourceKind.AUDIO -> R.string.resource_kind_audio

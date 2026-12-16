@@ -181,6 +181,10 @@ internal class ResourceViewModel @Inject constructor(
         val kind = previewKindOf(resource.name)
         if (kind == PreviewKind.None) return setPreview(Preview.None)
         if (isOpenScad(resource.name)) return loadServerModel(resource)
+        loadFilePreview(resource, kind)
+    }
+
+    private suspend fun loadFilePreview(resource: ResourceData, kind: PreviewKind) {
         if (kind == PreviewKind.Model && resource.filesize > MAX_MODEL_BYTES) return setPreview(Preview.TooLarge)
         if (kind == PreviewKind.Svg && resource.filesize > MAX_SVG_BYTES) return setPreview(Preview.TooLarge)
         setPreview(Preview.Loading)
@@ -215,6 +219,8 @@ internal class ResourceViewModel @Inject constructor(
         val preview = when (val model = loadServerModelUseCase(resource.id)) {
             is ServerModel.Loaded -> Preview.Model(model.mesh)
             is ServerModel.RenderFailed -> Preview.RenderFailed(model.message)
+            // the source is text, and still worth a look
+            ServerModel.Unavailable -> return loadFilePreview(resource, PreviewKind.Text)
             ServerModel.Failed -> Preview.Failed
         }
         setPreview(preview)

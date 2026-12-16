@@ -14,6 +14,9 @@ internal sealed interface ServerModel {
     /** OpenSCAD could not render the file; [message] is its output */
     data class RenderFailed(val message: String) : ServerModel
 
+    /** the server does not render this file: OpenSCAD is off or missing there, or the server is older */
+    data object Unavailable : ServerModel
+
     data object Failed : ServerModel
 }
 
@@ -35,6 +38,7 @@ internal class LoadServerModelUseCase @Inject constructor(
             }
         },
         failure = { error ->
+            if (error.response.statusCode == 404) return@fold ServerModel.Unavailable
             error.modelRenderError()?.let { ServerModel.RenderFailed(it) } ?: run {
                 Timber.w(error, "Could not load the model")
                 ServerModel.Failed
