@@ -27,6 +27,7 @@ import de.markusressel.mkdocseditor.event.EventBusManager
 import de.markusressel.mkdocseditor.extensions.common.android.launch
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigFlowUseCase
 import de.markusressel.mkdocseditor.feature.common.ui.compose.topbar.TopAppBarAction
+import de.markusressel.mkdocseditor.feature.auth.common.domain.ObserveProfileBadgeUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DataRepository
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DocumentData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceData
@@ -93,6 +94,7 @@ internal class FileBrowserViewModel @Inject constructor(
     private val getCurrentBackendConfigFlowUseCase: GetCurrentBackendConfigFlowUseCase,
     private val localDocumentStore: LocalDocumentStore,
     private val mainNavigationRequests: MainNavigationRequests,
+    private val observeProfileBadgeUseCase: ObserveProfileBadgeUseCase,
 ) : ViewModel() {
 
     /** the open folder; the path to it can be computed again from the database */
@@ -149,6 +151,10 @@ internal class FileBrowserViewModel @Inject constructor(
 
     init {
         followParentFolder()
+
+        launch {
+            observeProfileBadgeUseCase().collect { badge -> _uiState.update { it.copy(profileBadge = badge) } }
+        }
 
         launch {
             feedAudienceActions.latest.collect { latest ->

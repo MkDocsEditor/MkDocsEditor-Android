@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.common.ui.compose.topbar
 
+import de.markusressel.mkdocseditor.feature.avatar.data.ProfileBadge
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudience
 import de.markusressel.mkdocsrestclient.dashboard.FeedAuthorModel
 
@@ -47,6 +48,7 @@ internal sealed interface TopAppBarAction {
 
     sealed interface FileBrowser : TopAppBarAction {
         data object Search : FileBrowser
-        data object Profile : FileBrowser
+        /** @param badge the own account, null shows an icon */
+        data class Profile(val badge: ProfileBadge? = null) : FileBrowser
     }
 }

@@ -19,6 +19,8 @@ import de.markusressel.mkdocseditor.feature.backendconfig.common.data.SyncStatus
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigFlowUseCase
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ServerEvents
 import de.markusressel.mkdocseditor.feature.common.ui.compose.topbar.TopAppBarAction
+import de.markusressel.mkdocseditor.feature.auth.common.domain.ObserveProfileBadgeUseCase
+import de.markusressel.mkdocseditor.feature.avatar.data.ProfileBadge
 import de.markusressel.mkdocseditor.feature.dashboard.data.DashboardStore
 import de.markusressel.mkdocseditor.feature.dashboard.data.FeedFilterStore
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FamilyPinPermission
@@ -90,6 +92,7 @@ internal class DashboardViewModel @Inject constructor(
     private val mainNavigationRequests: MainNavigationRequests,
     private val notificationPermission: NotificationPermission,
     private val preferencesHolder: KutePreferencesHolder,
+    private val observeProfileBadgeUseCase: ObserveProfileBadgeUseCase,
     editorResources: EditorResources,
 ) : ViewModel() {
 
@@ -105,6 +108,9 @@ internal class DashboardViewModel @Inject constructor(
 
     init {
         launch {
+            observeProfileBadgeUseCase().collect { badge -> _uiState.update { it.copy(profileBadge = badge) } }
+        }
+        launch {
             if (notificationPermission.takeDashboardRequest(preferencesHolder.wikiChangeNotificationsPreference.persistedValue.value)) {
                 _events.send(DashboardEvent.AskForNotifications)
             }
@@ -112,7 +118,12 @@ internal class DashboardViewModel @Inject constructor(
         launch {
             getCurrentBackendConfigFlowUseCase().distinctUntilChanged { old, new -> old?.id == new?.id }.collect { config ->
                 olderFeed?.cancel()
-                _uiState.value = UiState(lastSync = config?.let { syncStatusStore.lastSync(it.id) }, feedFilters = uiState.value.feedFilters)
+                _uiState.value = UiState(
+                    lastSync = config?.let { syncStatusStore.lastSync(it.id) },
+                    feedFilters = uiState.value.feedFilters,
+                    // has its own flow, which follows the backend too
+                    profileBadge = uiState.value.profileBadge,
+                )
                 config ?: return@collect
                 showStored(config)
                 refreshAll()
@@ -152,7 +163,7 @@ internal class DashboardViewModel @Inject constructor(
                 is UiEvent.TopAppBarActionClicked -> when (event.action) {
                     TopAppBarAction.FileBrowser.Search -> _events.send(DashboardEvent.OpenSearch)
                     // the account screen sends the user to the login when there is no session
-                    TopAppBarAction.FileBrowser.Profile -> currentConfig()?.let { _events.send(DashboardEvent.OpenAccount(it.id)) }
+                    is TopAppBarAction.FileBrowser.Profile -> currentConfig()?.let { _events.send(DashboardEvent.OpenAccount(it.id)) }
                 }
             }
         }
@@ -380,6 +391,8 @@ internal class DashboardViewModel @Inject constructor(
      * older page adds to it, because the entries it had are still in it.
      */
     data class UiState(
+        /** the own account for the profile button */
+        val profileBadge: ProfileBadge? = null,
         val homePage: HomePageState? = null,
         val familyPins: List<PinModel> = emptyList(),
         val personalPins: List<PinModel> = emptyList(),

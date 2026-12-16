@@ -96,7 +96,7 @@ internal fun DashboardScreenContent(
                 canGoBack = false,
                 title = stringResource(R.string.screen_dashboard_title),
                 subtitle = syncStatusText(uiState.lastSync, uiState.lastSyncFailed),
-                actions = listOf(TopAppBarAction.FileBrowser.Search, TopAppBarAction.FileBrowser.Profile),
+                actions = listOf(TopAppBarAction.FileBrowser.Search, TopAppBarAction.FileBrowser.Profile(uiState.profileBadge)),
                 onActionClicked = { onUiEvent(UiEvent.TopAppBarActionClicked(it)) },
             )
         },

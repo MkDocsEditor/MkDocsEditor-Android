@@ -1,5 +1,8 @@
 package de.markusressel.mkdocseditor.feature.auth.account.ui
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import de.markusressel.mkdocseditor.feature.auth.common.data.OwnAccounts
 import androidx.lifecycle.ViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import de.markusressel.mkdocseditor.R
@@ -47,6 +50,7 @@ internal class AccountViewModel @Inject constructor(
     private val passkeyPromptStore: PasskeyPromptStore,
     private val credentialProviders: CredentialProviders,
     private val avatarImageEncoder: AvatarImageEncoder,
+    private val ownAccounts: OwnAccounts,
 ) : ViewModel() {
 
     /** for tests */
@@ -59,6 +63,15 @@ internal class AccountViewModel @Inject constructor(
     internal val events = _events.receiveAsFlow()
 
     private var backend: BackendRef? = null
+
+    init {
+        // the profile button shows a new picture, name or color at once
+        launch {
+            uiState.map { it.backendId to it.account }.distinctUntilChanged().collect { (backendId, account) ->
+                if (backendId != null && account != null) ownAccounts.remember(backendId, account)
+            }
+        }
+    }
 
     /** the sensitive action that waits for the step-up */
     private var pendingAction: (suspend () -> Unit)? = null
@@ -336,6 +349,7 @@ internal class AccountViewModel @Inject constructor(
     private suspend fun signOut() {
         val ref = backend ?: return
         authRepository.signOut(ref)
+        ownAccounts.forget(ref.id)
         _events.send(AccountEvent.SignedOut)
     }
 
