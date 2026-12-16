@@ -51,6 +51,8 @@ import kotlinx.coroutines.flow.drop
 import de.markusressel.mkdocseditor.feature.editor.data.EditorModeMemory
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.EditorSettings
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import de.markusressel.mkdocseditor.feature.editor.domain.TextPositions
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.DEFAULT_SPLIT_RATIO
@@ -260,6 +262,8 @@ internal class CodeEditorViewModel @Inject constructor(
     /** every new value asks the backend again who wrote what, once the text has settled */
     private val authorshipRequests = MutableStateFlow(0)
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     private val editorText = EditorTextController(
         editModeActive = { uiState.value.editModeActive },
         onPeersChanged = ::publishPeers,
@@ -278,6 +282,8 @@ internal class CodeEditorViewModel @Inject constructor(
             refreshQrKeys()
             restoreViewOnce()
         },
+        formatTables = { preferencesHolder.editorFormatTablesPreference.persistedValue.value },
+        post = { mainHandler.post(it) },
     )
 
     private val authorshipLoader = AuthorshipLoader(
@@ -1210,6 +1216,7 @@ internal class CodeEditorViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        mainHandler.removeCallbacksAndMessages(null)
         rememberModeOnLeave()
         saveViewOnLeave()
         leavePage()
@@ -1343,6 +1350,7 @@ internal class CodeEditorViewModel @Inject constructor(
     }
 
     private fun disableEditMode() {
+        if (uiState.value.editModeActive) editorText.formatTableAtCursor()
         restoringEditMode.value = false
         _uiState.update { old ->
             old.copy(

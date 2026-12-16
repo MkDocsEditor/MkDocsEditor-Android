@@ -16,6 +16,8 @@ import de.markusressel.kodeeditor.library.compose.state.KodeEditorState
 import de.markusressel.mkdocseditor.feature.editor.domain.FormatAction
 import de.markusressel.mkdocseditor.feature.editor.domain.FormatEdit
 import de.markusressel.mkdocseditor.feature.editor.domain.MarkdownFormatting
+import de.markusressel.mkdocseditor.feature.editor.domain.MarkdownTables
+import de.markusressel.mkdocseditor.feature.editor.domain.ReferenceLinks
 import de.markusressel.mkdocsrestclient.sync.automerge.DocumentVersion
 import de.markusressel.mkdocsrestclient.sync.automerge.EditableTextDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.RemotePeer
@@ -40,6 +42,8 @@ import de.markusressel.kodeeditor.library.compose.state.TextSplice as EditorSpli
  * @param onEdited an edit that does not come from the user typing in the editor was applied
  * @param onLocalEdit the user changed the text, by typing or with an action
  * @param onDocumentChanged the text changed in any way
+ * @param formatTables whether a table is formatted when the cursor leaves it (setting "Format tables")
+ * @param post runs a block later on the main thread, for an edit that follows an edit of the user
  */
 internal class EditorTextController(
     private val editModeActive: () -> Boolean,
@@ -48,6 +52,8 @@ internal class EditorTextController(
     private val onEdited: () -> Unit = {},
     private val onLocalEdit: () -> Unit = {},
     private val onDocumentChanged: () -> Unit = {},
+    private val formatTables: () -> Boolean = { false },
+    private val post: (() -> Unit) -> Unit = { it() },
 ) {
     /** what the editor shows */
     val editorState = KodeEditorState()
@@ -158,9 +164,13 @@ internal class EditorTextController(
             override fun onStateChanged() {
                 val selection = editorState.selection
                 if (selection == reportedSelection) return
+                val left = reportedSelection
                 reportedSelection = selection
                 // a cursor in the text that is typed out shows it at once, the reveal does that itself
-                if (!applyingDocument) onSelectionChanged(selection)
+                if (!applyingDocument) {
+                    onSelectionChanged(selection)
+                    formatTableLeft(left.end, selection)
+                }
             }
         })
     }
@@ -343,6 +353,58 @@ internal class EditorTextController(
         apply(MarkdownFormatting.replaceSelection(text, start, end, replacement))
     }
 
+    /** Formats the table the cursor is in, for example before the edit mode ends */
+    fun formatTableAtCursor() {
+        if (!formatTables()) return
+        val table = MarkdownTables.tableAt(text, selection.end) ?: return
+        formatTable(table)
+    }
+
+    /**
+     * Formats the table at [from] when the cursor moved out of it. Formatting while the cursor is inside would move it
+     * under the fingers of the user.
+     */
+    private fun formatTableLeft(left: Int, to: TextRange) {
+        if (!formatTables() || !editModeActive()) return
+        val text = text
+        val from = left.coerceAtMost(text.length)
+        // still on the same line, which is the common case of typing
+        if (text.indexOf('\n', minOf(from, to.end)).let { it < 0 || it >= maxOf(from, to.end) }) return
+        val table = MarkdownTables.tableAt(text, from) ?: return
+        if (to.start in table || to.end in table) return
+        // not within the edit that moved the cursor
+        post {
+            if (this.text == text && selection.start !in table && selection.end !in table) formatTable(table)
+        }
+    }
+
+    private fun formatTable(table: MarkdownTables.TableRange) {
+        val formatted = MarkdownTables.format(text, table) ?: return
+        if (formatted != text.substring(table.start, table.end)) replaceKeepingSelection(table.start, table.end, formatted)
+    }
+
+    /**
+     * Makes a reference link out of a URL the user pasted over selected text, so that tables stay narrow. It is a second
+     * edit after the paste, which KodeEditor does in one step.
+     *
+     * @param before the text before the paste
+     */
+    private fun linkPastedUrl(before: String, splice: EditorSplice) {
+        val replaced = before.substring(splice.start, splice.start + splice.removedLength)
+        if (!ReferenceLinks.isLinkPaste(before, splice.start, replaced, splice.inserted)) return
+        val pasted = text
+        post {
+            if (text != pasted) return@post
+            val start = splice.start
+            val end = start + splice.inserted.length
+            val label = replaced.trim()
+            val reference = ReferenceLinks.create(pasted, start, end, label, splice.inserted.trim())
+            reference.definition?.let { replaceKeepingSelection(reference.definitionAt, reference.definitionAt, it) }
+            val link = replaced.takeWhile { it.isWhitespace() } + reference.link + replaced.takeLastWhile { it.isWhitespace() }
+            replace(start, end, link)
+        }
+    }
+
     /**
      * Changes the text to [newText] as one edit of the part that differs, so the rest of the text and the cursors in it
      * stay as they are. The selection stays where it is in the text around the change.
@@ -361,14 +423,18 @@ internal class EditorTextController(
         val end = before.length - same
         val inserted = newText.substring(start, newText.length - same)
         if (start == end && inserted.isEmpty()) return
+        replaceKeepingSelection(start, end, inserted)
+    }
 
+    /** replaces a range of [text], the selection stays where it is in the text around it */
+    private fun replaceKeepingSelection(start: Int, end: Int, inserted: String) {
         fun moved(position: Int) = when {
             position <= start -> position
             position >= end -> position + inserted.length - (end - start)
             else -> start + inserted.length
         }
         val selection = selection
-        apply(FormatEdit(newText, moved(selection.start), moved(selection.end)))
+        apply(FormatEdit(text.replaceRange(start, end, inserted), moved(selection.start), moved(selection.end)))
     }
 
     private fun apply(edit: FormatEdit) {
@@ -386,9 +452,11 @@ internal class EditorTextController(
         val version = document.version.takeIf { applyingAction || editModeActive() }
         val applied = version != null && applyToDocument(version, splice)
         if (applied) {
+            val before = documentText
             documentText = editorState.text
             moveAuthors(splice.start, splice.removedLength, splice.inserted.length, document.localAuthor)
             onLocalEdit()
+            if (splice.removedLength > 0 && !applyingAction) linkPastedUrl(before, splice)
         } else {
             onTextReplaced()
         }
