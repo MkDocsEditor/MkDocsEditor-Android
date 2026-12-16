@@ -54,6 +54,19 @@ interface ResourceApi {
     ): Result<ByteArray, FuelError>
 
     /**
+     * A PNG still of a resource the server can show: a 3D model (.stl, .scad), from servers with model previews.
+     *
+     * @param size the edge of the image in pixels
+     */
+    suspend fun getResourceThumbnail(id: String, size: Int): Result<ByteArray, FuelError>
+
+    /**
+     * A 3D model as binary STL: an .stl file itself, an OpenSCAD file rendered by the server. A failed render is a
+     * 422 with the message of OpenSCAD as text, see [modelRenderError].
+     */
+    suspend fun getResourceModel(id: String): Result<ByteArray, FuelError>
+
+    /**
      * Rename a resource
      */
     suspend fun renameResource(id: String, name: String): Result<ResourceModel, FuelError>
@@ -64,3 +77,6 @@ interface ResourceApi {
     suspend fun deleteResource(id: String): Result<String, FuelError>
 
 }
+/** the message of OpenSCAD when the server could not render a model, null for other errors */
+fun FuelError.modelRenderError(): String? =
+    if (response.statusCode == 422) response.data.toString(Charsets.UTF_8).trim().ifEmpty { null } else null

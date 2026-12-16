@@ -5,6 +5,7 @@ import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -168,6 +169,7 @@ private fun LazyListScope.preview(resource: ResourceData, uiState: UiState, pdf:
         Preview.Loading -> if (uiState.previewProgress == null) item(key = "preview-loading") { Loading() }
         Preview.Failed -> item(key = "preview-failed") { Note(R.string.resource_preview_failed) }
         Preview.TooLarge -> item(key = "preview-too-large") { Note(R.string.resource_preview_too_large) }
+        is Preview.RenderFailed -> item(key = "preview-render-failed") { RenderFailed(preview.message) }
         is Preview.Image -> item(key = "preview-image") {
             Box(modifier = Modifier.padding(16.dp)) {
                 ImagePreview(preview.file, resource.name) { Note(R.string.resource_preview_failed) }
@@ -282,6 +284,23 @@ private fun Note(text: Int, tag: String? = null) {
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+}
+
+/** the output of OpenSCAD, in place of the model */
+@Composable
+private fun RenderFailed(message: String) {
+    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+        Text(
+            text = stringResource(R.string.model_render_failed),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.error,
+        )
+        Text(
+            text = message,
+            modifier = Modifier.padding(top = 8.dp).testTag("resource-render-error"),
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+        )
+    }
 }
 
 @Composable

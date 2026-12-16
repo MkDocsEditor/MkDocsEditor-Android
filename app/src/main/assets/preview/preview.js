@@ -1,6 +1,6 @@
 /*
  * The app's side of the markdown preview: renders with the renderer of MkDocsEditor-Web
- * (mkdocs-renderer.js, see `make updatePreview`), hands links to the app and marks missing images.
+ * (mkdocs-renderer.js, see `make updatePreview`), hands links to the app and marks missing images and 3D models.
  * It also tells the app where the page is scrolled to and where its blocks are, puts the source line of the
  * editor at a height of the view, and lights up the changed lines that the app opened the page at.
  */
@@ -25,6 +25,28 @@
     }
   }
 
+  var MODEL_SOURCE = /\.(stl|scad)([?#].*)?$/i
+
+  /**
+   * An image of a 3D model (.stl, .scad) shows a still that the app gets from the server, with its alt text as a label
+   * below. A tap on it or the label opens the model in the app.
+   */
+  function markModels() {
+    var images = document.getElementById('content').querySelectorAll('img')
+    for (var i = 0; i < images.length; i++) {
+      var image = images[i]
+      if (!MODEL_SOURCE.test(image.getAttribute('src') || '')) continue
+      var figure = document.createElement('span')
+      figure.className = 'preview-model'
+      image.parentNode.insertBefore(figure, image)
+      figure.appendChild(image)
+      var label = document.createElement('span')
+      label.className = 'preview-model-label'
+      label.textContent = image.getAttribute('alt') || ''
+      figure.appendChild(label)
+    }
+  }
+
   document.addEventListener('click', function (event) {
     if (event.defaultPrevented || !event.target.closest) return
     var anchor = event.target.closest('a')
@@ -36,7 +58,8 @@
       return
     }
     // an image outside of a link: the app opens the page of the file, if it is one of the wiki
-    var image = event.target.closest('img')
+    var model = event.target.closest('.preview-model')
+    var image = model ? model.querySelector('img') : event.target.closest('img')
     var src = image && image.getAttribute('src')
     if (src && bridge && bridge.openImage) bridge.openImage(src)
   })
@@ -366,6 +389,7 @@
       } catch (e) {
         content.textContent = String(e)
       }
+      markModels()
       fitTables()
       blocks = null
       sourceLines = source.split('\n')

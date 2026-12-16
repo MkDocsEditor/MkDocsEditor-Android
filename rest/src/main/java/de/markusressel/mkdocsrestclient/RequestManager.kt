@@ -278,8 +278,9 @@ class RequestManager(
     suspend fun download(
         url: String,
         onProgress: (doneBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        urlParameters: Parameters = emptyList(),
     ): Result<ByteArray, FuelError> {
-        val request = createRequest(url = url, method = Method.GET, kind = RequestKind.Transfer)
+        val request = createRequest(url = url, urlParameters = urlParameters, method = Method.GET, kind = RequestKind.Transfer)
         request.responseProgress(onProgress)
         return awaitInterruptible { request.response(ByteArrayDeserializer()).third }
     }

@@ -107,6 +107,7 @@
     <string name="model_dimensions">%1$s · %2$s triangles</string>
     <string name="model_gestures">Drag to turn, pinch to zoom, two fingers to move. Squares are 10 mm.</string>
     <string name="model_reset_view">Whole model</string>
+    <string name="model_render_failed">The server could not render this model:</string>
     <string name="model_open_with">Open with…</string>
     <string name="resource_not_found">This file does not exist (any more).</string>
     <string name="resource_share">Share</string>

@@ -54,6 +54,12 @@ class ResourceApiImpl(
         return requestManager.download("/resource/$id/content/", onProgress)
     }
 
+    override suspend fun getResourceThumbnail(id: String, size: Int): Result<ByteArray, FuelError> =
+        requestManager.download("/resource/$id/thumbnail/", urlParameters = listOf("size" to size))
+
+    override suspend fun getResourceModel(id: String): Result<ByteArray, FuelError> =
+        requestManager.download("/resource/$id/model/")
+
     override suspend fun renameResource(
         id: String,
         name: String

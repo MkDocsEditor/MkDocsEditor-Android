@@ -67,3 +67,33 @@ body { position: relative; }
   0%, 70% { opacity: 1; }
   100% { opacity: 0; }
 }
+
+/* a 3D model: the still from the server, with the alt text below and a mark that it opens as a model */
+.preview-model {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 100%;
+  margin: 4px 0;
+  padding: 8px;
+  border: 1px solid rgba(var(--md-border-color-rgb), 0.5);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.preview-model img {
+  max-width: 256px;
+  width: 100%;
+}
+
+.preview-model-label::before {
+  content: "3D · ";
+  font-weight: 600;
+}
+
+.preview-model-label {
+  font-size: 0.85em;
+  opacity: 0.8;
+  margin-top: 4px;
+  text-align: center;
+}

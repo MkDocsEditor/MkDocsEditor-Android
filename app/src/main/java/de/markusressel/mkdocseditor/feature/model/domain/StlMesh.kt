@@ -7,8 +7,16 @@ import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-/** an STL file, by its name: the backend only tells it apart by its MIME type `model/stl` from late 2026 on */
-internal fun isModel(name: String): Boolean = name.endsWith(".stl", ignoreCase = true)
+/**
+ * A 3D model by its name: an STL file, or an OpenSCAD file the server renders to STL. Older backends tell them apart
+ * only by their names.
+ */
+internal fun isModel(name: String): Boolean = isStl(name) || isOpenScad(name)
+
+internal fun isStl(name: String): Boolean = name.endsWith(".stl", ignoreCase = true)
+
+/** an OpenSCAD file: its model comes from the server, see `getResourceModel` */
+internal fun isOpenScad(name: String): Boolean = name.endsWith(".scad", ignoreCase = true)
 
 /** a larger model is not shown: it would take too much memory, offered for download instead (as in the web client) */
 internal const val MAX_MODEL_BYTES = 50L * 1024 * 1024
