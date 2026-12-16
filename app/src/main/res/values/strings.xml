@@ -306,6 +306,8 @@
     <string name="sync_not_connected">Not connected</string>
     <string name="sync_not_connected_since">Not connected · %1$s</string>
     <string name="servers_title">Servers</string>
+    <string name="account_server">Server</string>
+    <string name="account_manage_servers">Manage servers</string>
     <string name="server_edit_title">Edit server</string>
     <string name="server_address">Server address</string>
     <string name="server_web_address">Web client address</string>

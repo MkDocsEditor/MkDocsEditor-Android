@@ -49,8 +49,17 @@ class ReferenceLinksTest {
     }
 
     @Test
-    fun `brackets and colons are dropped from the name`() {
-        assertEquals("[a: [b]][a-b]\n\n[a-b]: $url", paste("a: [b]", "a: [b]"))
+    fun `colons are dropped from the name`() {
+        assertEquals("[a: b][a-b]\n\n[a-b]: $url", paste("a: b", "a: b"))
+    }
+
+    @Test
+    fun `in an admonition or a quote the definition keeps the prefix of the block`() {
+        assertEquals(
+            "!!! note\n\n    Ein [Buch][buch]\n\n    [buch]: $url\n\n    more",
+            paste("!!! note\n\n    Ein Buch\n\n    more", "Buch"),
+        )
+        assertEquals("> Ein [Buch][buch]\n>\n> [buch]: $url\n>\n> more", paste("> Ein Buch\n>\n> more", "Buch"))
     }
 
     @Test
@@ -63,5 +72,17 @@ class ReferenceLinksTest {
         assertFalse(ReferenceLinks.isLinkPaste("`a Buch`", 3, "Buch", url))
         assertFalse(ReferenceLinks.isLinkPaste("```\nBuch\n```", 4, "Buch", url))
         assertTrue(ReferenceLinks.isLinkPaste("```\nx\n```\nBuch", 10, "Buch", url))
+        assertFalse(ReferenceLinks.isLinkPaste("> ```\n> Buch\n> ```", 8, "Buch", url))
+    }
+
+    @Test
+    fun `no link over brackets, attribute values, front matter or a definition`() {
+        // also what an undo of a made link looks like
+        assertFalse(ReferenceLinks.isLinkPaste("a [Buch][buch]", 2, "[Buch][buch]", url))
+        assertFalse(ReferenceLinks.isLinkPaste("a]b", 0, "a]b", url))
+        assertFalse(ReferenceLinks.isLinkPaste("<a href=\"TODO\">", 9, "TODO", url))
+        assertFalse(ReferenceLinks.isLinkPaste("---\nhomepage: TBD\n---\n", 14, "TBD", url))
+        assertTrue(ReferenceLinks.isLinkPaste("---\nx: y\n---\nBuch", 14, "Buch", url))
+        assertFalse(ReferenceLinks.isLinkPaste("[x]: placeholder", 5, "placeholder", url))
     }
 }

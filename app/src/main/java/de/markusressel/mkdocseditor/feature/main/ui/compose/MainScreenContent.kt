@@ -40,6 +40,7 @@ import de.markusressel.mkdocseditor.feature.main.ui.compose.tab.SettingsTab
 import de.markusressel.mkdocseditor.ui.activity.MainViewModel
 import de.markusressel.mkdocseditor.ui.activity.UiState
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 val LocalMainScreenOnBack = staticCompositionLocalOf<() -> Unit> { {} }
 
@@ -53,6 +54,7 @@ internal fun MainScreenContent(
     navigationType: NavigationLayoutType,
     uiState: UiState,
     fileBrowserRequests: Flow<Unit>,
+    serverListRequests: Flow<Unit> = emptyFlow(),
 ) {
     val navigator = LocalNavigator.current
     var globalTabNavigator: TabNavigator? by remember {
@@ -75,6 +77,7 @@ internal fun MainScreenContent(
             MainTabNavigator(
                 initialTab = uiState.initialTab.toTab(),
                 fileBrowserRequests = fileBrowserRequests,
+                serverListRequests = serverListRequests,
             ) { tabNavigator ->
                 globalTabNavigator = tabNavigator
 
@@ -129,18 +132,24 @@ internal fun MainScreenContent(
 
 /**
  * The tabs of the main screen. Their navigator, with the screens open in each tab, survives the recreation of the
- * activity, for example by a rotation. A request for the file browser shows it once, see [MainViewModel.fileBrowserRequests].
+ * activity, for example by a rotation. A request for the file browser shows it once, see [MainViewModel.fileBrowserRequests],
+ * and so does one for the server list, which is not in the navigation bar once a server is set up.
  */
 @Composable
 internal fun MainTabNavigator(
     initialTab: Tab,
     fileBrowserRequests: Flow<Unit>,
     fileBrowserTab: Tab = FileBrowserTab,
+    serverListRequests: Flow<Unit> = emptyFlow(),
+    serverListTab: Tab = BackendSelectionTab,
     content: @Composable (TabNavigator) -> Unit,
 ) {
     TabNavigator(tab = initialTab) { tabNavigator ->
         LaunchedEffect(tabNavigator, fileBrowserRequests) {
             fileBrowserRequests.collect { tabNavigator.current = fileBrowserTab }
+        }
+        LaunchedEffect(tabNavigator, serverListRequests) {
+            serverListRequests.collect { tabNavigator.current = serverListTab }
         }
         content(tabNavigator)
     }

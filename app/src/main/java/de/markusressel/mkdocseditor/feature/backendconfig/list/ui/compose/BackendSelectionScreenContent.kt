@@ -33,12 +33,14 @@ internal fun BackendSelectionScreenContent(
     onUiEvent: (BackendSelectionViewModel.UiEvent) -> Unit,
     modifier: Modifier = Modifier,
     onDevBackendClicked: () -> Unit = {},
+    onBackClicked: (() -> Unit)? = null,
 ) {
     TabContentScaffold(
         modifier = modifier,
         topBar = {
             MkDocsEditorTopAppBar(
-                canGoBack = false,
+                canGoBack = onBackClicked != null,
+                onBackClicked = onBackClicked,
                 title = stringResource(R.string.servers_title),
             )
         },

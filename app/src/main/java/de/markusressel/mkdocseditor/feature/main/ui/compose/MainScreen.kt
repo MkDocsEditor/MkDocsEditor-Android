@@ -26,6 +26,7 @@ internal fun MainScreen(
     MainScreenLayout(
         uiState = uiState,
         fileBrowserRequests = mainViewModel.fileBrowserRequests,
+        serverListRequests = mainViewModel.serverListRequests,
         windowSize = windowSize,
         devicePosture = devicePosture,
     )
@@ -74,6 +75,7 @@ private fun MainScreenPreviewDesktop() {
 private fun MainScreenLayout(
     uiState: UiState,
     fileBrowserRequests: Flow<Unit>,
+    serverListRequests: Flow<Unit> = emptyFlow(),
     windowSize: WindowWidthSizeClass,
     devicePosture: DevicePosture,
 ) {
@@ -84,6 +86,7 @@ private fun MainScreenLayout(
                 navigationType = navigationType,
                 uiState = uiState,
                 fileBrowserRequests = fileBrowserRequests,
+                serverListRequests = serverListRequests,
             )
         }
 

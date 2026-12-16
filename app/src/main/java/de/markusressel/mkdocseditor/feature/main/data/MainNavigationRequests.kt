@@ -54,6 +54,15 @@ class MainNavigationRequests @Inject constructor() {
         _showFileBrowser.tryEmit(Unit)
     }
 
+    private val _showServers = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    /** the server list, which has no place in the navigation bar once a server is set up */
+    val showServers: SharedFlow<Unit> = _showServers.asSharedFlow()
+
+    fun showServers() {
+        _showServers.tryEmit(Unit)
+    }
+
     private val _sectionToShow = MutableStateFlow<String?>(null)
 
     /** a folder for the file browser to open. A state, because the file browser may not exist yet. */

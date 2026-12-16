@@ -74,6 +74,9 @@ internal class EditorTextController(
 
     private var reportedSelection = editorState.selection
 
+    /** the local edits of the change at hand, [reportedSelection] still refers to the text before them */
+    private val pendingSplices = mutableListOf<EditorSplice>()
+
     /** the peers as the document reports them, see [peers] */
     private var reportedPeers = emptyList<RemotePeer>()
 
@@ -159,17 +162,23 @@ internal class EditorTextController(
 
     init {
         editorState.addListener(object : KodeEditorListener {
-            override fun onLocalEdit(splice: EditorSplice) = applyToDocument(splice)
+            override fun onLocalEdit(splice: EditorSplice) {
+                pendingSplices += splice
+                applyToDocument(splice)
+            }
 
             override fun onStateChanged() {
                 val selection = editorState.selection
+                val splices = pendingSplices.toList()
+                pendingSplices.clear()
                 if (selection == reportedSelection) return
-                val left = reportedSelection
+                // the cursor before the edits, in the text after them
+                val left = splices.fold(reportedSelection.end) { position, splice -> moved(position, splice) }
                 reportedSelection = selection
                 // a cursor in the text that is typed out shows it at once, the reveal does that itself
                 if (!applyingDocument) {
                     onSelectionChanged(selection)
-                    formatTableLeft(left.end, selection)
+                    formatTableLeft(left, selection)
                 }
             }
         })
@@ -371,13 +380,25 @@ internal class EditorTextController(
         // still on the same line, which is the common case of typing
         if (text.indexOf('\n', minOf(from, to.end)).let { it < 0 || it >= maxOf(from, to.end) }) return
         val table = MarkdownTables.tableAt(text, from) ?: return
-        if (to.start in table || to.end in table) return
+        if (to.start in table || to.end in table || othersIn(table)) return
         // not within the edit that moved the cursor
         post {
-            if (this.text == text && selection.start !in table && selection.end !in table) formatTable(table)
+            if (this.text == text && selection.start !in table && selection.end !in table && !othersIn(table)) formatTable(table)
         }
     }
 
+    /**
+     * Whether another user has a cursor in [table]. Both would format it when they leave it at about the same time, and
+     * the document would keep both edits, with the padding or the table twice. MkDocsEditor-Web does the same check.
+     */
+    private fun othersIn(table: MarkdownTables.TableRange) = reportedPeers.any { peer ->
+        peer.selections.any { it.start <= table.end && it.end >= table.start }
+    }
+
+    /**
+     * Like the other actions this restarts the keyboard. It runs after the cursor left the table, where no key repeat
+     * or composition goes on in the table any more.
+     */
     private fun formatTable(table: MarkdownTables.TableRange) {
         val formatted = MarkdownTables.format(text, table) ?: return
         if (formatted != text.substring(table.start, table.end)) replaceKeepingSelection(table.start, table.end, formatted)
@@ -473,6 +494,8 @@ internal class EditorTextController(
     }
 
     private inline fun showInEditor(change: () -> Unit) {
+        // the text is set anew, so the selection refers to the new text
+        pendingSplices.clear()
         applyingDocument = true
         try {
             change()
@@ -482,6 +505,13 @@ internal class EditorTextController(
         reportedSelection = editorState.selection
         documentText = editorState.text
     }
+}
+
+/** where [position] in the text before [splice] is in the text after it */
+private fun moved(position: Int, splice: EditorSplice): Int = when {
+    position <= splice.start -> position
+    position >= splice.start + splice.removedLength -> position + splice.inserted.length - splice.removedLength
+    else -> splice.start
 }
 
 /** a longer change of an agent shows at once */

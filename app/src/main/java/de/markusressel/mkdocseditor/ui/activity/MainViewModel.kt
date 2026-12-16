@@ -29,15 +29,19 @@ sealed class SnackbarData {
     data class Message(val text: String) : SnackbarData()
 }
 
+/**
+ * The tabs in the navigation bar. The server list is only there before the first server is set up: later it is rarely
+ * needed, and opens from the profile, see [MainNavigationRequests.showServers].
+ */
+internal fun navItemsFor(hasBackend: Boolean): List<NavItem> = if (hasBackend) {
+    listOf(NavItem.Dashboard, NavItem.FileBrowser, NavItem.Settings, NavItem.About)
+} else {
+    listOf(NavItem.BackendSelection, NavItem.Settings, NavItem.About)
+}
+
 internal data class UiState(
 
-    val bottomBarNavItems: List<NavItem> = listOf(
-        NavItem.BackendSelection,
-        NavItem.Dashboard,
-        NavItem.FileBrowser,
-        NavItem.Settings,
-        NavItem.About,
-    ),
+    val bottomBarNavItems: List<NavItem> = navItemsFor(hasBackend = true),
 
     val snackbar: SnackbarData? = null,
 
@@ -57,13 +61,7 @@ internal class MainViewModel @Inject constructor(
     private val _uiState = runBlocking {
         MutableStateFlow(
             UiState(
-                bottomBarNavItems = listOf(
-                    NavItem.BackendSelection,
-                    NavItem.Dashboard,
-                    NavItem.FileBrowser,
-                    NavItem.Settings,
-                    NavItem.About,
-                ),
+                bottomBarNavItems = navItemsFor(hasBackend = true),
                 initialTab = getInitialTabUseCase(),
             )
         )
@@ -78,6 +76,9 @@ internal class MainViewModel @Inject constructor(
      * rotation, and a state would switch to the file browser again in the new activity.
      */
     internal val fileBrowserRequests: Flow<Unit> = _fileBrowserRequests.receiveAsFlow()
+
+    /** switches to the server list, see [MainNavigationRequests.showServers] */
+    internal val serverListRequests: Flow<Unit> = mainNavigationRequests.showServers
 
     init {
         launch {
@@ -105,21 +106,7 @@ internal class MainViewModel @Inject constructor(
     }
 
     private suspend fun updateNavItems(backendConfig: BackendConfig?) {
-        val newNavItems = when {
-            backendConfig != null -> listOf(
-                NavItem.BackendSelection,
-                NavItem.Dashboard,
-                NavItem.FileBrowser,
-                NavItem.Settings,
-                NavItem.About,
-            )
-
-            else -> listOf(
-                NavItem.BackendSelection,
-                NavItem.Settings,
-                NavItem.About,
-            )
-        }
+        val newNavItems = navItemsFor(hasBackend = backendConfig != null)
         _uiState.update { old ->
             old.copy(
                 bottomBarNavItems = newNavItems,

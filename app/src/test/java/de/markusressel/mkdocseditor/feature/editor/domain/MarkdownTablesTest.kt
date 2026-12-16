@@ -100,6 +100,17 @@ class MarkdownTablesTest {
     }
 
     @Test
+    fun `a table in fenced code in a quote stays as it is`() {
+        val text = "> ```\n> | a | b |\n> |-|-|\n> ```"
+        assertEquals(text, MarkdownTables.formatAll(text))
+    }
+
+    @Test
+    fun `a table with CRLF keeps them`() {
+        assertEquals("| a   |\r\n|-----|\r\n| x   |\r\n", MarkdownTables.formatAll("| a |\r\n|-|\r\n| x |\r\n"))
+    }
+
+    @Test
     fun `a formatted table stays the same`() {
         val formatted = "| Person     | Geschenk |\n|------------|----------|\n| Karl-Heinz | Buch     |"
         assertEquals(formatted, MarkdownTables.formatAll(formatted))

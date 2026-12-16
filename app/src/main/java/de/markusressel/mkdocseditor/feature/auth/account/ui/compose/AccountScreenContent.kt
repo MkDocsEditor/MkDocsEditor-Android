@@ -85,6 +85,7 @@ internal fun AccountScreenContent(
     onShareText: (String) -> Unit,
     onAccessRequestsClicked: () -> Unit,
     onPickAvatarClicked: () -> Unit = {},
+    onManageServersClicked: (() -> Unit)? = null,
 ) {
     TabContentScaffold(
         topBar = {
@@ -118,6 +119,8 @@ internal fun AccountScreenContent(
             uiState.info?.let {
                 Text(text = it.resolve(), style = MaterialTheme.typography.bodyMedium)
             }
+
+            onManageServersClicked?.let { ServerSection(uiState, it) }
 
             val account = uiState.account
             if (account != null && uiState.showPasskeyReminder) {
@@ -173,6 +176,24 @@ private fun PasskeyReminderCard(loading: Boolean, onUiEvent: (UiEvent) -> Unit) 
             TextButton(onClick = { onUiEvent(UiEvent.PasskeyReminderDismissed) }) {
                 Text(stringResource(R.string.passkey_reminder_dismiss))
             }
+        }
+    }
+}
+
+/** the server of this account, with the way to the other servers */
+@Composable
+private fun ServerSection(uiState: AccountViewModel.UiState, onManageServersClicked: () -> Unit) {
+    SectionCard(title = stringResource(R.string.account_server)) {
+        Text(text = uiState.backendName, style = MaterialTheme.typography.bodyLarge)
+        if (uiState.backendAddress.isNotEmpty()) {
+            Text(
+                text = uiState.backendAddress,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onManageServersClicked) {
+            Text(stringResource(R.string.account_manage_servers))
         }
     }
 }
@@ -667,6 +688,7 @@ private fun AccountScreenContentPreview() {
         AccountScreenContent(
             uiState = AccountViewModel.UiState(
                 backendName = "wiki",
+                backendAddress = "wiki.example.com",
                 account = AccountInfo(
                     id = "u1",
                     username = "markus",
@@ -686,6 +708,7 @@ private fun AccountScreenContentPreview() {
             onOpenUri = { true },
             onShareText = {},
             onAccessRequestsClicked = {},
+            onManageServersClicked = {},
         )
     }
 }

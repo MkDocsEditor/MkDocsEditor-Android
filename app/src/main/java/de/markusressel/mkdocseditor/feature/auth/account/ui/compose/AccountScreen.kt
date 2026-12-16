@@ -28,13 +28,18 @@ import de.markusressel.mkdocseditor.feature.auth.common.ui.compose.LocalAuthFlow
 import de.markusressel.mkdocseditor.feature.auth.common.ui.compose.findActivity
 import de.markusressel.mkdocseditor.feature.auth.common.ui.compose.popOrExit
 import de.markusressel.mkdocseditor.feature.auth.login.ui.compose.LoginScreen
+import de.markusressel.mkdocseditor.feature.main.data.rememberMainNavigationRequests
 import kotlinx.coroutines.launch
 
 /**
  * The account of the signed-in user on one backend
+ *
+ * @param showServers whether the screen offers the server list. It does when opened from the main tabs, where the list
+ * is not in the navigation bar once a server is set up.
  */
 data class AccountScreen(
     val backendId: Long,
+    val showServers: Boolean = false,
 ) : Screen {
 
     @Composable
@@ -42,6 +47,7 @@ data class AccountScreen(
         val context = LocalContext.current
         val navigator = LocalNavigator.currentOrThrow
         val exit = LocalAuthFlowExit.current
+        val mainNavigationRequests = rememberMainNavigationRequests()
 
         val viewModel = getViewModel<AccountViewModel>()
         val uiState by viewModel.uiState.collectAsState()
@@ -113,6 +119,13 @@ data class AccountScreen(
             uiState = uiState,
             onUiEvent = viewModel::onUiEvent,
             onBackClicked = { navigator.popOrExit(exit) },
+            // the profile belongs to the current server, so it closes before another one can be chosen
+            onManageServersClicked = if (showServers) {
+                {
+                    navigator.pop()
+                    mainNavigationRequests.showServers()
+                }
+            } else null,
             onOpenUri = { uri ->
                 try {
                     context.startActivity(Intent(Intent.ACTION_VIEW, uri.toUri()))

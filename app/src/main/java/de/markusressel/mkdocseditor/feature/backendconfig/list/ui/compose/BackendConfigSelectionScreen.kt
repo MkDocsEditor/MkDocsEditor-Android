@@ -13,11 +13,13 @@ import cafe.adriel.voyager.navigator.currentOrThrow
 import de.markusressel.mkdocseditor.feature.auth.onboarding.ui.compose.ConnectServerScreen
 import de.markusressel.mkdocseditor.feature.backendconfig.edit.ui.compose.BackendConfigEditScreen
 import de.markusressel.mkdocseditor.feature.backendconfig.list.ui.BackendSelectionViewModel
+import de.markusressel.mkdocseditor.feature.main.ui.compose.LocalMainScreenOnBack
 
 object BackendConfigSelectionScreen : Screen {
     @Composable
     override fun Content() {
         val navigator = LocalNavigator.currentOrThrow
+        val onBack = LocalMainScreenOnBack.current
 
         val viewModel = getViewModel<BackendSelectionViewModel>()
         val uiState by viewModel.uiState.collectAsState()
@@ -50,6 +52,8 @@ object BackendConfigSelectionScreen : Screen {
             uiState = uiState,
             onUiEvent = viewModel::onUiEvent,
             onDevBackendClicked = { navigator.push(ConnectServerScreen(devBackend = true)) },
+            // once a server is selected, the list is not in the navigation bar and opens from the profile
+            onBackClicked = onBack.takeIf { uiState.listItems.any { it.isSelected } },
         )
     }
 }
