@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui
 
+import de.markusressel.mkdocseditor.feature.avatar.data.ProfileBadge
 import de.markusressel.mkdocsrestclient.dashboard.PinsModel
 import de.markusressel.mkdocsrestclient.dashboard.FeedAudiencesModel
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudience
@@ -189,6 +190,8 @@ data class MovePreview(
 )
 
 internal data class UiState(
+    /** the own account for the profile button */
+    val profileBadge: ProfileBadge? = null,
     val unsyncedDocumentIds: Set<String> = emptySet(),
     val currentDialogState: DialogState? = null,
 

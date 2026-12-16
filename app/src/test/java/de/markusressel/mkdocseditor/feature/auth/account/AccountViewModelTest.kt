@@ -1,5 +1,7 @@
 package de.markusressel.mkdocseditor.feature.auth.account
 
+import kotlinx.coroutines.flow.first
+import de.markusressel.mkdocseditor.feature.auth.common.data.OwnAccounts
 import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.auth.FakeAuthApi
 import de.markusressel.mkdocseditor.auth.InMemoryTokenStore
@@ -51,6 +53,8 @@ class AccountViewModelTest {
     private val providers = FakeCredentialProviders()
     private val now = Instant.parse("2026-11-01T12:00:00Z")
     private lateinit var viewModel: AccountViewModel
+
+    private lateinit var ownAccounts: OwnAccounts
     private val events = mutableListOf<AccountEvent>()
     private val encoded = ByteArray(3)
     private val encodedUris = mutableListOf<String>()
@@ -75,13 +79,16 @@ class AccountViewModelTest {
         api.onSessions = {
             listOf(SessionInfo(id = "s2", deviceName = "Firefox"), SessionInfo(id = "s1", deviceName = "Pixel", current = true))
         }
+        val authRepository = AuthRepository(store, { api }, deviceName = "Pixel 8")
+        ownAccounts = OwnAccounts(backends, authRepository)
         viewModel = AccountViewModel(
-            AuthRepository(store, { api }, deviceName = "Pixel 8"),
+            authRepository,
             backends,
             UnusedCredentialClient,
             promptStore,
             providers,
             { uri -> encoded.also { encodedUris += uri } },
+            ownAccounts,
         )
         viewModel.clock = Clock.fixed(now, ZoneOffset.UTC)
     }
@@ -127,6 +134,16 @@ class AccountViewModelTest {
         assertEquals(listOf("content://media/picker/1"), encodedUris)
         assertTrue(api.calls.contains("uploadAvatar:image/jpeg:3"))
         assertEquals("0123456789abcdef", viewModel.uiState.value.account?.avatar)
+        // the profile button shows it too
+        assertEquals("0123456789abcdef", ownAccounts.of(1).first()?.avatar)
+    }
+
+    @Test
+    fun `signing out forgets the own account of the profile button`() = runTest {
+        start()
+        assertEquals("markus", ownAccounts.of(1).first()?.username)
+        viewModel.onUiEvent(UiEvent.SignOutClicked)
+        assertNull(ownAccounts.of(1).first())
     }
 
     @Test

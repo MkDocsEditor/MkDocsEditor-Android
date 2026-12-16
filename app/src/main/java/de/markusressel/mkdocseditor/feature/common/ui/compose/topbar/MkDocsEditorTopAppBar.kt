@@ -104,6 +104,7 @@ internal fun <T : TopAppBarAction> MkDocsEditorTopAppBar(
                     is TopAppBarAction.FileBrowser.Profile -> {
                         ProfileAction(
                             modifier = Modifier.align(Alignment.CenterVertically),
+                            badge = action.badge,
                             onClick = { onActionClicked(action) }
                         )
                     }

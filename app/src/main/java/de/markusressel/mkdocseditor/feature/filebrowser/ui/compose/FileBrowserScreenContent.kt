@@ -102,7 +102,7 @@ internal fun FileBrowserScreenContent(
                     subtitle = syncStatusText(uiState.lastSync, uiState.lastSyncFailed),
                     actions = listOf(
                         TopAppBarAction.FileBrowser.Search,
-                        TopAppBarAction.FileBrowser.Profile,
+                        TopAppBarAction.FileBrowser.Profile(uiState.profileBadge),
                     ),
                     onActionClicked = { action ->
                         onUiEvent(UiEvent.TopAppBarActionClicked(action))
