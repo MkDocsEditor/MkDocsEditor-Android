@@ -15,6 +15,7 @@ import androidx.compose.ui.test.hasScrollAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTreeTest.Companion.res
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.ItemAction
+import de.markusressel.mkdocseditor.feature.model.domain.StlMesh
 import de.markusressel.mkdocseditor.feature.resource.domain.ResourceLookup
 import de.markusressel.mkdocseditor.feature.resource.domain.TextPreview
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.Preview
@@ -110,6 +111,28 @@ class ResourceScreenContentTest {
         composeRule.onNodeWithText("ERROR: Parser error, line 3").assertIsDisplayed()
         composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("resource-path"))
         composeRule.onNodeWithText("3D model (OpenSCAD)").assertIsDisplayed()
+    }
+
+    @Test
+    fun `a model fills the page and keeps the facts and the other actions in a sheet`() {
+        val stl = ResourceLookup.Found(res("r-scene", "scene.stl"), path = "Teile/scene.stl", folder = "Teile")
+        val mesh = StlMesh(floatArrayOf(0f, 0f, 0f, 10f, 0f, 0f, 0f, 20f, 0f))
+        show(UiState(lookup = stl, preview = Preview.Model(mesh), usedBy = UsedBy.Loaded(listOf(backlink))))
+
+        composeRule.onNodeWithTag("resource-model").assertIsDisplayed()
+        composeRule.onNodeWithTag("resource-path").assertDoesNotExist()
+        listOf("model-reset", "resource-open", "resource-share").forEach { composeRule.onNodeWithTag(it).performClick() }
+        assertEquals(listOf(UiEvent.ResetViewClicked, UiEvent.OpenWithClicked, UiEvent.ShareClicked), events)
+
+        events.clear()
+        composeRule.onNodeWithTag("model-details").performClick()
+        composeRule.onNodeWithTag("resource-details").assertIsDisplayed()
+        composeRule.onNodeWithText("3D model (STL)").assertExists()
+        // a dialog opens over the page, so the sheet closes
+        composeRule.onNodeWithTag("resource-rename").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("resource-details").assertDoesNotExist()
+        assertEquals(listOf<UiEvent>(UiEvent.ActionClicked(ItemAction.Rename)), events)
     }
 
     @Test

@@ -37,6 +37,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -58,7 +70,6 @@ import de.markusressel.mkdocseditor.feature.model.domain.dimensionsOf
 import de.markusressel.mkdocseditor.feature.model.domain.formatCount
 import de.markusressel.mkdocseditor.feature.model.domain.isModel
 import de.markusressel.mkdocseditor.feature.model.domain.isOpenScad
-import de.markusressel.mkdocseditor.feature.model.ui.compose.ModelView
 import de.markusressel.mkdocseditor.feature.model.ui.compose.ModelViewer
 import de.markusressel.mkdocseditor.feature.resource.domain.ResourceLookup
 import de.markusressel.mkdocseditor.feature.resource.domain.TextPreview
@@ -99,7 +110,12 @@ internal fun ResourceScreenContent(uiState: UiState, onUiEvent: (UiEvent) -> Uni
 @Composable
 private fun FoundResource(found: ResourceLookup.Found, uiState: UiState, onUiEvent: (UiEvent) -> Unit) {
     val resource = found.resource
-    val pdf = (uiState.preview as? Preview.Pdf)?.let { rememberPdfDocument(it.file) }
+    val preview = uiState.preview
+    if (preview is Preview.Model) {
+        ModelPage(found, preview, uiState, onUiEvent)
+        return
+    }
+    val pdf = (preview as? Preview.Pdf)?.let { rememberPdfDocument(it.file) }
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         item(key = "header") { Header(found) }
         item(key = "actions") { Actions(onUiEvent) }
@@ -126,13 +142,15 @@ private fun Header(found: ResourceLookup.Found) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Actions(onUiEvent: (UiEvent) -> Unit) {
+private fun Actions(onUiEvent: (UiEvent) -> Unit, withOpen: Boolean = true) {
     FlowRow(
         modifier = Modifier.padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Action(Icons.Outlined.OpenInNew, R.string.model_open_with, "resource-open") { onUiEvent(UiEvent.OpenWithClicked) }
-        Action(Icons.Outlined.Share, R.string.resource_share, "resource-share") { onUiEvent(UiEvent.ShareClicked) }
+        if (withOpen) {
+            Action(Icons.Outlined.OpenInNew, R.string.model_open_with, "resource-open") { onUiEvent(UiEvent.OpenWithClicked) }
+            Action(Icons.Outlined.Share, R.string.resource_share, "resource-share") { onUiEvent(UiEvent.ShareClicked) }
+        }
         Action(Icons.Outlined.ContentCopy, R.string.resource_copy_path, "resource-copy-path") { onUiEvent(UiEvent.CopyPathClicked) }
         Action(Icons.Outlined.DriveFileRenameOutline, R.string.item_action_rename, "resource-rename") {
             onUiEvent(UiEvent.ActionClicked(ItemAction.Rename))
@@ -192,45 +210,112 @@ private fun LazyListScope.preview(resource: ResourceData, uiState: UiState, pdf:
             }
         }
 
-        is Preview.Model -> item(key = "preview-model") {
-            ModelPreview(preview, uiState.resetKey, uiState.modelView, uiState.failedUpdate, onUiEvent)
+        // the model gets the whole page, see ModelPage
+        is Preview.Model -> Unit
+    }
+}
+
+/**
+ * A model fills the page, so turning it never scrolls anything and a large screen shows it large. Opening it elsewhere,
+ * sharing it and resetting the view float over it; the facts, what uses it and the other actions are in a sheet.
+ */
+@Composable
+private fun ModelPage(found: ResourceLookup.Found, preview: Preview.Model, uiState: UiState, onUiEvent: (UiEvent) -> Unit) {
+    val mesh = preview.mesh
+    var detailsShown by rememberSaveable { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxSize()) {
+        ModelViewer(
+            mesh = mesh,
+            resetKey = uiState.resetKey,
+            view = uiState.modelView,
+            modifier = Modifier.fillMaxSize().testTag("resource-model"),
+        )
+        Column(modifier = Modifier.align(Alignment.TopStart).fillMaxWidth()) {
+            uiState.previewProgress?.let { TransferProgressBar(progress = it, onCancel = null) }
+            uiState.failedUpdate?.let { failure ->
+                Surface(
+                    modifier = Modifier.padding(12.dp),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                ) {
+                    // the output of OpenSCAD can be long; the model stays visible below it
+                    Box(modifier = Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) { FailedUpdate(failure) }
+                }
+            }
+            Surface(
+                modifier = Modifier.padding(12.dp),
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
+            ) {
+                Text(
+                    text = stringResource(R.string.model_dimensions, dimensionsOf(mesh.bounds), formatCount(mesh.triangleCount)),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        ModelToolbar(
+            modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
+            onUiEvent = onUiEvent,
+            onDetailsClicked = { detailsShown = true },
+        )
+    }
+    if (detailsShown) {
+        ModelDetails(found, uiState.usedBy, onDismiss = { detailsShown = false }) { event ->
+            // the dialogs and the editor open over the page, not over the sheet
+            detailsShown = false
+            onUiEvent(event)
         }
     }
 }
 
 @Composable
-private fun ModelPreview(
-    preview: Preview.Model,
-    resetKey: Int,
-    view: ModelView,
-    failedUpdate: Preview?,
-    onUiEvent: (UiEvent) -> Unit,
-) {
-    val mesh = preview.mesh
-    Column(modifier = Modifier.padding(vertical = 16.dp)) {
-        if (failedUpdate != null) FailedUpdate(failedUpdate)
-        Text(
-            text = stringResource(R.string.model_dimensions, dimensionsOf(mesh.bounds), formatCount(mesh.triangleCount)),
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        ModelViewer(
-            mesh = mesh,
-            resetKey = resetKey,
-            view = view,
-            modifier = Modifier.fillMaxWidth().height(420.dp).testTag("resource-model"),
-        )
-        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = stringResource(R.string.model_gestures),
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            OutlinedButton(onClick = { onUiEvent(UiEvent.ResetViewClicked) }, modifier = Modifier.padding(start = 8.dp)) {
-                Icon(Icons.Outlined.CenterFocusStrong, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text(stringResource(R.string.model_reset_view), modifier = Modifier.padding(start = 8.dp))
+private fun ModelToolbar(modifier: Modifier, onUiEvent: (UiEvent) -> Unit, onDetailsClicked: () -> Unit) {
+    Surface(
+        modifier = modifier,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 3.dp,
+        shadowElevation = 3.dp,
+    ) {
+        Row(modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
+            ToolbarButton(Icons.Outlined.CenterFocusStrong, R.string.model_reset_view, "model-reset") { onUiEvent(UiEvent.ResetViewClicked) }
+            ToolbarButton(Icons.Outlined.OpenInNew, R.string.model_open_with, "resource-open") { onUiEvent(UiEvent.OpenWithClicked) }
+            ToolbarButton(Icons.Outlined.Share, R.string.resource_share, "resource-share") { onUiEvent(UiEvent.ShareClicked) }
+            ToolbarButton(Icons.Outlined.Info, R.string.resource_details, "model-details", onClick = onDetailsClicked)
+        }
+    }
+}
+
+@Composable
+private fun ToolbarButton(icon: ImageVector, text: Int, tag: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.testTag(tag)) {
+        Icon(icon, contentDescription = stringResource(text))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ModelDetails(found: ResourceLookup.Found, usedBy: UsedBy, onDismiss: () -> Unit, onUiEvent: (UiEvent) -> Unit) {
+    // the rows of the facts and of what uses the file have the surface color
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("resource-details"),
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        LazyColumn {
+            item(key = "header") { Header(found) }
+            item(key = "actions") { Actions(onUiEvent, withOpen = false) }
+            item(key = "gestures") {
+                Text(
+                    text = stringResource(R.string.model_gestures),
+                    modifier = Modifier.padding(16.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
+            item(key = "facts") { Facts(found) }
+            usedBy(usedBy, onUiEvent)
         }
     }
 }
