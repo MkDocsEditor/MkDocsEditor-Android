@@ -58,6 +58,7 @@ import de.markusressel.mkdocseditor.feature.model.domain.dimensionsOf
 import de.markusressel.mkdocseditor.feature.model.domain.formatCount
 import de.markusressel.mkdocseditor.feature.model.domain.isModel
 import de.markusressel.mkdocseditor.feature.model.domain.isOpenScad
+import de.markusressel.mkdocseditor.feature.model.ui.compose.ModelView
 import de.markusressel.mkdocseditor.feature.model.ui.compose.ModelViewer
 import de.markusressel.mkdocseditor.feature.resource.domain.ResourceLookup
 import de.markusressel.mkdocseditor.feature.resource.domain.TextPreview
@@ -191,20 +192,34 @@ private fun LazyListScope.preview(resource: ResourceData, uiState: UiState, pdf:
             }
         }
 
-        is Preview.Model -> item(key = "preview-model") { ModelPreview(preview, uiState.resetKey, onUiEvent) }
+        is Preview.Model -> item(key = "preview-model") {
+            ModelPreview(preview, uiState.resetKey, uiState.modelView, uiState.failedUpdate, onUiEvent)
+        }
     }
 }
 
 @Composable
-private fun ModelPreview(preview: Preview.Model, resetKey: Int, onUiEvent: (UiEvent) -> Unit) {
+private fun ModelPreview(
+    preview: Preview.Model,
+    resetKey: Int,
+    view: ModelView,
+    failedUpdate: Preview?,
+    onUiEvent: (UiEvent) -> Unit,
+) {
     val mesh = preview.mesh
     Column(modifier = Modifier.padding(vertical = 16.dp)) {
+        if (failedUpdate != null) FailedUpdate(failedUpdate)
         Text(
             text = stringResource(R.string.model_dimensions, dimensionsOf(mesh.bounds), formatCount(mesh.triangleCount)),
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             style = MaterialTheme.typography.bodyMedium,
         )
-        ModelViewer(mesh = mesh, resetKey = resetKey, modifier = Modifier.fillMaxWidth().height(420.dp).testTag("resource-model"))
+        ModelViewer(
+            mesh = mesh,
+            resetKey = resetKey,
+            view = view,
+            modifier = Modifier.fillMaxWidth().height(420.dp).testTag("resource-model"),
+        )
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = stringResource(R.string.model_gestures),
@@ -301,6 +316,31 @@ private fun RenderFailed(message: String) {
             modifier = Modifier.padding(top = 8.dp).testTag("resource-render-error"),
             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
         )
+    }
+}
+
+/** a new version of the model could not be shown; the page keeps the one before */
+@Composable
+private fun FailedUpdate(failure: Preview) {
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("resource-failed-update")) {
+        Text(
+            text = stringResource(
+                when (failure) {
+                    is Preview.RenderFailed -> R.string.model_update_render_failed
+                    Preview.TooLarge -> R.string.model_update_too_large
+                    else -> R.string.model_update_failed
+                }
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.error,
+        )
+        if (failure is Preview.RenderFailed) {
+            Text(
+                text = failure.message,
+                modifier = Modifier.padding(top = 8.dp),
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            )
+        }
     }
 }
 

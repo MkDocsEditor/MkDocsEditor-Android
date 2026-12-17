@@ -8,5 +8,7 @@ data class ResourceData(
     val name: String,
     val filesize: Long,
     val modtime: Date,
-    val isOfflineAvailable: Boolean
+    val isOfflineAvailable: Boolean,
+    /** changes with the 3D model of the file, see `ResourceModel.modelRevision` */
+    val modelRevision: String? = null,
 )

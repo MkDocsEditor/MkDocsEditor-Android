@@ -82,6 +82,28 @@ class ModelStillsTest {
     }
 
     @Test
+    fun `with a revision of the server a still loads again only when the revision changes`() = runTest {
+        val revised = scad.copy(modelRevision = "a")
+        assertContentEquals(png, stills().get(revised))
+        assertContentEquals(png, stills().get(revised))
+        assertEquals(1, sentEtags.size)
+
+        etag = "\"v2\""
+        answer = Result.success(newerPng)
+        assertContentEquals(newerPng, stills().get(revised.copy(modelRevision = "b")))
+        assertEquals(2, sentEtags.size)
+    }
+
+    @Test
+    fun `a new version of an OpenSCAD file loads its still again on the same screen`() = runTest {
+        val stills = stills()
+        assertContentEquals(png, stills.get(scad))
+        etag = "\"v2\""
+        answer = Result.success(newerPng)
+        assertContentEquals(newerPng, stills.get(scad.copy(modtime = Date(1000))))
+    }
+
+    @Test
     fun `a failed still is asked for again only after a while`() = runTest {
         answer = httpError(404)
         val stills = stills()

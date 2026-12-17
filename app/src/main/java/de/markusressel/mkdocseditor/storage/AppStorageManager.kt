@@ -1,5 +1,7 @@
 package de.markusressel.mkdocseditor.storage
 
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import android.content.Context
 import java.nio.file.Path
 import javax.inject.Inject
@@ -50,10 +52,12 @@ class AppStorageManager @Inject constructor(
     fun writeToFile(id: String, name: String, data: ByteArray, override: Boolean = false): Path {
         val path = getFile(id, name)
         if (path.exists() && override.not()) throw FileAlreadyExistsException(path.toFile())
-        return path.apply {
-            parent?.createDirectories()
-            writeBytes(data)
-        }
+        path.parent?.createDirectories()
+        // a new version replaces the file at once, so a kill while writing never leaves half a file behind
+        val temporary = path.resolveSibling(".${path.fileName}.tmp")
+        temporary.writeBytes(data)
+        Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        return path
     }
 
 }

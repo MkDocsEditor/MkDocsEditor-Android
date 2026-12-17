@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.tree
 
+import de.markusressel.mkdocseditor.feature.resource.domain.version
 import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -301,7 +302,7 @@ private fun ItemIcon(item: WikiItem, thumbnailLoader: ThumbnailLoader?) {
     val resource = (item as? WikiItem.Resource)?.resource
     if (resource != null && thumbnailLoader != null && resource.resourceKind() == ResourceKind.IMAGE) {
         var bitmap by remember(resource.id) { mutableStateOf<ImageBitmap?>(null) }
-        LaunchedEffect(resource.id, resource.modtime) { bitmap = thumbnailLoader.load(resource) }
+        LaunchedEffect(resource.id, resource.version()) { bitmap = thumbnailLoader.load(resource) }
         bitmap?.let {
             Image(
                 bitmap = it,

@@ -37,6 +37,10 @@ import de.markusressel.mkdocseditor.feature.editor.ui.compose.ScrollSync
 import kotlinx.coroutines.delay
 import org.json.JSONException
 import org.json.JSONObject
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import androidx.compose.runtime.collectAsState
+import android.net.Uri
 import com.github.ajalt.timberkt.Timber
 import java.io.ByteArrayInputStream
 import kotlin.math.ceil
@@ -52,6 +56,15 @@ fun interface PreviewResourceLoader {
      * @return the file, or null if it does not exist or can't be loaded
      */
     fun load(encodedPath: String): WebResourceResponse?
+
+    /**
+     * The version of the 3D model at [encodedPath], null if it is none. The page puts it into the address of the
+     * still, because the WebView keeps an image it loaded once for the same address. Called on a background thread.
+     */
+    fun modelVersion(encodedPath: String): String? = null
+
+    /** changes whenever a 3D model of the wiki changes; the page then looks at the versions of its models again */
+    val modelGeneration: Flow<Int> get() = flowOf(0)
 }
 
 /**
@@ -130,6 +143,7 @@ internal fun MarkdownPreview(
     val growsWithContent = onContentHeight != null
 
     val state = remember { PreviewRenderState() }
+    val modelGeneration by resourceLoader.modelGeneration.collectAsState(initial = 0)
 
     val webView = remember {
         WebView(context).apply {
@@ -186,6 +200,14 @@ internal fun MarkdownPreview(
                     mainHandler.post { currentOnImageClicked(src) }
                 }
 
+                /** synchronous: the page asks while it renders */
+                @JavascriptInterface
+                fun modelVersion(url: String): String {
+                    val uri = Uri.parse(url)
+                    val path = PreviewPage.wikiPathOf(uri.host, uri.encodedPath) ?: return ""
+                    return currentLoader.modelVersion(path).orEmpty()
+                }
+
                 @JavascriptInterface
                 fun contentHeight(height: Double) {
                     mainHandler.post { currentOnContentHeight?.invoke(contentHeightDp(height)) }
@@ -231,6 +253,8 @@ internal fun MarkdownPreview(
             }, "MkDocsPreviewBridge")
         }
     }
+
+    LaunchedEffect(modelGeneration) { webView.refreshModels() }
 
     DisposableEffect(webView) {
         onDispose {
@@ -353,6 +377,10 @@ private fun parsePreviewScroll(json: String): PreviewScroll? = try {
 /** room below the end of the page, so a button over the page does not cover its last lines; a CSS pixel is a dp */
 private fun WebView.setBottomSpace(dp: Int) {
     evaluateJavascript("window.MkDocsPreview && MkDocsPreview.setBottomSpace($dp)", null)
+}
+
+private fun WebView.refreshModels() {
+    evaluateJavascript("window.MkDocsPreview && MkDocsPreview.refreshModels()", null)
 }
 
 private fun WebView.renderMarkdown(text: String) {

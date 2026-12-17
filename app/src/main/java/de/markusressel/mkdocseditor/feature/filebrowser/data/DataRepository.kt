@@ -174,7 +174,8 @@ class DataRepository @Inject constructor(
             id = id,
             name = name,
             filesize = filesize,
-            modtime = modtime
+            modtime = modtime,
+            modelRevision = modelRevision,
         )
         r.parentSection.target = parentSection
         return r

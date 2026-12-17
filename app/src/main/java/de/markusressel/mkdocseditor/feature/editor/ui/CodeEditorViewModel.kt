@@ -257,7 +257,7 @@ internal class CodeEditorViewModel @Inject constructor(
     internal val photoUriFactory = editorFiles.photoUriFactory
 
     /** loads the images of the preview */
-    val previewResourceLoader = editorResources.previewResourceLoader { wikiTreeHolder.tree.value }
+    val previewResourceLoader = editorResources.previewResourceLoader(wikiTreeHolder.tree)
 
     init {
         addCloseable(editorResources)

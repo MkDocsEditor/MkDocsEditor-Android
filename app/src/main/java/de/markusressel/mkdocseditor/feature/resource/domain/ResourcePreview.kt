@@ -73,8 +73,11 @@ private fun decode(bytes: ByteArray, end: Int): String = try {
     String(bytes, 0, end, StandardCharsets.UTF_8)
 }
 
-/** changes when the file was replaced, so its preview loads again */
-internal fun ResourceData.version(): String = "${modtime.time} $filesize"
+/**
+ * Changes when the file was replaced, so its preview loads again. A 3D model also changes with the files it includes,
+ * which the server tells with its revision.
+ */
+internal fun ResourceData.version(): String = modelRevision ?: "${modtime.time} $filesize"
 
 /**
  * Where the page of a file stands in the tree

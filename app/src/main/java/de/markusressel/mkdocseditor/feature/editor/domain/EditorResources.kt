@@ -15,7 +15,13 @@ import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeTextDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.withIndex
 import kotlinx.coroutines.runBlocking
+import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionData
+import de.markusressel.mkdocseditor.feature.resource.domain.version
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
@@ -59,20 +65,41 @@ internal class EditorResources @Inject constructor(
      * from the server with the session, or from the offline cache. They show no progress: the page renders around
      * them, as in a browser.
      */
-    fun previewResourceLoader(tree: () -> WikiTree?) = PreviewResourceLoader { encodedPath ->
-        val current = tree() ?: return@PreviewResourceLoader null
-        val resource = (current.resolve(current.root, encodedPath) as? WikiItem.Resource)?.resource
-            ?: return@PreviewResourceLoader null
-        if (isModel(resource.name)) {
-            // a PNG rendered by the server; without one the preview shows a tile, and a tap opens the model on its page
-            val still = runBlocking { modelStills.get(resource) } ?: return@PreviewResourceLoader null
-            return@PreviewResourceLoader WebResourceResponse("image/png", null, still.inputStream())
+    fun previewResourceLoader(tree: StateFlow<WikiTree?>) = object : PreviewResourceLoader {
+        override val modelGeneration = tree.map { modelVersionsOf(it) }.distinctUntilChanged().withIndex().map { it.index }
+
+        override fun modelVersion(encodedPath: String): String? {
+            val current = tree.value ?: return null
+            val resource = (current.resolve(current.root, encodedPath) as? WikiItem.Resource)?.resource ?: return null
+            return resource.takeIf { isModel(it.name) }?.version()
         }
-        val bytes = runBlocking { previewFileCache.get(resource) } ?: return@PreviewResourceLoader null
-        val extension = resource.name.substringAfterLast('.', "").lowercase()
-        val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
-        WebResourceResponse(mimeType, null, bytes.inputStream())
+
+        override fun load(encodedPath: String): WebResourceResponse? {
+            val current = tree.value ?: return null
+            val resource = (current.resolve(current.root, encodedPath) as? WikiItem.Resource)?.resource ?: return null
+            if (isModel(resource.name)) {
+                // a PNG rendered by the server; without one the preview shows a tile, and a tap opens the model on its page
+                val still = runBlocking { modelStills.get(resource) } ?: return null
+                return WebResourceResponse("image/png", null, still.inputStream())
+            }
+            val bytes = runBlocking { previewFileCache.get(resource) } ?: return null
+            val extension = resource.name.substringAfterLast('.', "").lowercase()
+            val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
+            return WebResourceResponse(mimeType, null, bytes.inputStream())
+        }
     }
 
     override fun close() = modelStills.close()
+}
+
+/** the versions of the 3D models in [tree]; they change whenever a model changes */
+internal fun modelVersionsOf(tree: WikiTree?): List<String> {
+    if (tree == null) return emptyList()
+    val versions = mutableListOf<String>()
+    fun collect(section: SectionData) {
+        section.resources.filter { isModel(it.name) }.forEach { versions += "${it.id} ${it.version()}" }
+        section.subsections.forEach(::collect)
+    }
+    collect(tree.root)
+    return versions
 }

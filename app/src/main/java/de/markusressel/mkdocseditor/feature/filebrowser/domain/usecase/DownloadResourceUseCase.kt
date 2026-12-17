@@ -22,8 +22,15 @@ class DownloadResourceUseCase @Inject constructor(
      * Cancelling the coroutine ends the download
      *
      * @param onProgress how far the download is, on a network thread
+     * @param orStored whether a failed download returns the file downloaded before, if there is one; a new version of
+     * a file must not, or the old one would pass for it
      */
-    suspend operator fun invoke(resourceId: String, name: String, onProgress: (TransferProgress) -> Unit = {}): Path {
+    suspend operator fun invoke(
+        resourceId: String,
+        name: String,
+        onProgress: (TransferProgress) -> Unit = {},
+        orStored: Boolean = true,
+    ): Path {
 //        val request = DownloadManager.Request(resourceId).apply {
 //            setTitle("Downloading '$name'...")
 //            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
@@ -50,7 +57,7 @@ class DownloadResourceUseCase @Inject constructor(
         } catch (ex: CancellationException) {
             throw ex
         } catch (ex: Exception) {
-            if (existingFile.exists()) {
+            if (orStored && existingFile.exists()) {
                 return existingFile
             }
             throw ex

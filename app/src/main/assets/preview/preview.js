@@ -39,6 +39,10 @@
       var image = images[i]
       var src = image.getAttribute('src') || ''
       if (!MODEL_SOURCE.test(src) || REMOTE_SOURCE.test(src)) continue
+      image.setAttribute('data-model-src', src)
+      // the address the app resolves, before the version goes into it
+      image.setAttribute('data-model-url', image.src)
+      showModelVersion(image)
       var figure = document.createElement('span')
       figure.className = 'preview-model'
       image.parentNode.insertBefore(figure, image)
@@ -48,6 +52,22 @@
       label.textContent = image.getAttribute('alt') || ''
       figure.appendChild(label)
     }
+  }
+
+  /**
+   * Puts the version of the model into the address of its still, so the WebView asks the app for a new version
+   * instead of showing the image it keeps; the app ignores the query. Only a changed model loads again.
+   */
+  function showModelVersion(image) {
+    var version = bridge && bridge.modelVersion ? bridge.modelVersion(image.getAttribute('data-model-url')) : ''
+    if (image.hasAttribute('data-model-version') && image.getAttribute('data-model-version') === version) return
+    image.setAttribute('data-model-version', version)
+    var src = image.getAttribute('data-model-src')
+    var hash = src.indexOf('#')
+    var path = hash < 0 ? src : src.substring(0, hash)
+    if (image.parentNode.classList) image.parentNode.classList.remove('preview-model-unavailable')
+    image.setAttribute('src', path + (path.indexOf('?') < 0 ? '?' : '&') + 'model-version=' + encodeURIComponent(version) +
+      (hash < 0 ? '' : src.substring(hash)))
   }
 
   document.addEventListener('click', function (event) {
@@ -63,7 +83,7 @@
     // an image outside of a link: the app opens the page of the file, if it is one of the wiki
     var model = event.target.closest('.preview-model')
     var image = model ? model.querySelector('img') : event.target.closest('img')
-    var src = image && image.getAttribute('src')
+    var src = image && (image.getAttribute('data-model-src') || image.getAttribute('src'))
     if (src && bridge && bridge.openImage) bridge.openImage(src)
   })
 
@@ -387,6 +407,11 @@
   }
 
   window.MkDocsPreview = {
+    /** a 3D model of the wiki changed: the stills of the changed ones load again */
+    refreshModels: function () {
+      var images = document.querySelectorAll('#content img[data-model-src]')
+      for (var i = 0; i < images.length; i++) showModelVersion(images[i])
+    },
     render: function (source) {
       var content = document.getElementById('content')
       try {
