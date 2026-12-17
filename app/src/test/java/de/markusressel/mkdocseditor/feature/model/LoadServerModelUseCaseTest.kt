@@ -8,7 +8,7 @@ import de.markusressel.mkdocseditor.feature.model.domain.LoadServerModelUseCase
 import de.markusressel.mkdocseditor.feature.model.domain.ServerModel
 import de.markusressel.mkdocseditor.feature.model.domain.isModel
 import de.markusressel.mkdocseditor.feature.model.domain.isOpenScad
-import de.markusressel.mkdocseditor.feature.model.data.ModelCache
+import de.markusressel.mkdocseditor.feature.model.data.ModelFiles
 import de.markusressel.mkdocseditor.feature.model.domain.MAX_MODEL_BYTES
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.Preview
 import de.markusressel.mkdocseditor.feature.resource.ui.previewOf
@@ -18,7 +18,9 @@ import de.markusressel.mkdocsrestclient.ResponseTooLargeException
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import kotlinx.coroutines.test.runTest
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.IOException
+import org.junit.jupiter.api.io.TempDir
 import java.net.URL
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -43,7 +45,10 @@ class LoadServerModelUseCaseTest {
             return answer.fold({ Result.success(CachedDownload(it, currentEtag)) }, { Result.error(it) })
         }
     }
-    private val loadModel = LoadServerModelUseCase(client, ModelCache())
+    @TempDir
+    lateinit var dir: File
+
+    private val loadModel by lazy { LoadServerModelUseCase(client, ModelFiles(dir)) }
 
     private val stl = """
         solid test
@@ -107,6 +112,9 @@ class LoadServerModelUseCaseTest {
         // 304: the copy from before
         assertIs<ServerModel.Loaded>(loadModel("r1"))
         assertEquals(listOf(null, "\"v1\""), sentEtags)
+        // after process death too
+        assertIs<ServerModel.Loaded>(LoadServerModelUseCase(client, ModelFiles(dir))("r1"))
+        assertEquals(listOf(null, "\"v1\"", "\"v1\""), sentEtags)
 
         currentEtag = "\"v2\""
         answer = Result.error(FuelError.wrap(IOException("offline")))
