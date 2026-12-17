@@ -148,6 +148,9 @@ class ResourceScreenContentTest {
         composeRule.onAllNodesWithTag("resource-model").assertCountEquals(1)
         composeRule.onNodeWithTag("visual-reset").performClick()
         assertEquals(listOf<UiEvent>(UiEvent.ResetViewClicked), events)
+        // a tap on a button of the toolbar is no tap that hides it
+        composeRule.mainClock.advanceTimeBy(1000)
+        composeRule.onNodeWithTag("visual-exit-full-screen").assertIsDisplayed()
 
         composeRule.onNodeWithTag("visual-exit-full-screen").performClick()
         composeRule.onNodeWithTag("resource-full-screen").assertDoesNotExist()
@@ -160,7 +163,7 @@ class ResourceScreenContentTest {
         show(UiState(lookup = svg, preview = Preview.Svg("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"/>")))
         composeRule.onNodeWithTag("resource-svg").assertIsDisplayed()
         composeRule.onNodeWithTag("visual-details").performClick()
-        composeRule.onNodeWithText("Pinch or double-tap to zoom, drag to move. In full screen, a tap hides the bars.").assertExists()
+        composeRule.onNodeWithText("Pinch to zoom, drag to move. In full screen, a tap hides the bars.").assertExists()
     }
 
     @Test

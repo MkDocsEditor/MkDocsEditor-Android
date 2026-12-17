@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -52,7 +53,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import de.markusressel.mkdocseditor.feature.resource.domain.Zoom
+import de.markusressel.mkdocseditor.feature.resource.data.Zoom
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -100,11 +101,10 @@ internal fun rememberImage(file: Path): Result<Drawable>? {
 /**
  * An image that fits its view, zoomed by pinching or a double tap
  *
- * @param reset changes when the user asks for the whole image again
+ * @param zoom kept by the page, so the full screen view starts where the page was, and back
  */
 @Composable
-internal fun ZoomableImage(image: Drawable, description: String, reset: Int, modifier: Modifier = Modifier) {
-    var zoom by remember(reset) { mutableStateOf(Zoom()) }
+internal fun ZoomableImage(image: Drawable, description: String, zoom: MutableState<Zoom>, modifier: Modifier = Modifier) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     val view = Zoom.Size(size.width.toFloat(), size.height.toFloat())
     // the image as FIT_CENTER shows it
@@ -118,31 +118,33 @@ internal fun ZoomableImage(image: Drawable, description: String, reset: Int, mod
             Zoom.Size(width * fit, height * fit)
         }
     }
+    // the zoom may come from a view of another size
+    val shown = zoom.value.clamped(view, fitted)
     fun fromCenter(position: Offset) = Offset(position.x - size.width / 2f, position.y - size.height / 2f)
     Box(
         modifier = modifier
             .clipToBounds()
             .onSizeChanged { size = it }
-            .pointerInput(reset, fitted) {
+            .pointerInput(fitted) {
                 detectTransformGestures { centroid, pan, factor, _ ->
                     val c = fromCenter(centroid)
-                    zoom = zoom.transformed(c.x, c.y, pan.x, pan.y, factor, view, fitted)
+                    zoom.value = zoom.value.clamped(view, fitted).transformed(c.x, c.y, pan.x, pan.y, factor, view, fitted)
                 }
             }
-            .pointerInput(reset, fitted) {
+            .pointerInput(fitted) {
                 detectTapGestures(onDoubleTap = { position ->
                     val c = fromCenter(position)
-                    zoom = zoom.toggled(c.x, c.y, view, fitted)
+                    zoom.value = zoom.value.clamped(view, fitted).toggled(c.x, c.y, view, fitted)
                 })
             }
             .testTag("resource-image"),
     ) {
         AndroidView(
             modifier = Modifier.fillMaxSize().graphicsLayer {
-                scaleX = zoom.scale
-                scaleY = zoom.scale
-                translationX = zoom.offsetX
-                translationY = zoom.offsetY
+                scaleX = shown.scale
+                scaleY = shown.scale
+                translationX = shown.offsetX
+                translationY = shown.offsetY
             },
             factory = { context ->
                 ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
@@ -256,14 +258,9 @@ internal fun FullScreen(
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             if (chrome) controller.show(WindowInsetsCompat.Type.systemBars()) else controller.hide(WindowInsetsCompat.Type.systemBars())
         }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(background)
-                .onSingleTap { chrome = !chrome }
-                .testTag("resource-full-screen"),
-        ) {
-            content(Modifier.fillMaxSize())
+        Box(modifier = Modifier.fillMaxSize().background(background).testTag("resource-full-screen")) {
+            // not around the toolbar: a tap on its buttons would hide it
+            Box(modifier = Modifier.fillMaxSize().onSingleTap { chrome = !chrome }) { content(Modifier.fillMaxSize()) }
             AnimatedVisibility(
                 visible = chrome,
                 modifier = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(16.dp),

@@ -1,4 +1,4 @@
-package de.markusressel.mkdocseditor.feature.resource.domain
+package de.markusressel.mkdocseditor.feature.resource.data
 
 /**
  * How far an image is zoomed in and moved, as a scale around the center of its view and an offset in pixels. The image
@@ -37,7 +37,8 @@ internal data class Zoom(val scale: Float = 1f, val offsetX: Float = 0f, val off
     fun toggled(tapX: Float, tapY: Float, view: Size, image: Size = view): Zoom =
         if (scale > 1f) Zoom() else transformed(tapX, tapY, 0f, 0f, DOUBLE_TAP_SCALE, view, image)
 
-    private fun clamped(view: Size, image: Size): Zoom {
+    /** this zoom for a view or an image of another size, as after a rotation or with full screen */
+    fun clamped(view: Size, image: Size): Zoom {
         val maxX = ((image.width * scale - view.width) / 2f).coerceAtLeast(0f)
         val maxY = ((image.height * scale - view.height) / 2f).coerceAtLeast(0f)
         return copy(offsetX = offsetX.coerceIn(-maxX, maxX), offsetY = offsetY.coerceIn(-maxY, maxY))

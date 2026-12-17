@@ -1,6 +1,6 @@
 package de.markusressel.mkdocseditor.feature.resource
 
-import de.markusressel.mkdocseditor.feature.resource.domain.Zoom
+import de.markusressel.mkdocseditor.feature.resource.data.Zoom
 import kotlin.test.Test
 import kotlin.test.assertEquals
 

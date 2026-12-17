@@ -49,6 +49,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -74,6 +75,7 @@ import de.markusressel.mkdocseditor.feature.model.domain.formatCount
 import de.markusressel.mkdocseditor.feature.model.domain.isModel
 import de.markusressel.mkdocseditor.feature.model.domain.isOpenScad
 import de.markusressel.mkdocseditor.feature.model.ui.compose.ModelViewer
+import de.markusressel.mkdocseditor.feature.resource.data.Zoom
 import de.markusressel.mkdocseditor.feature.resource.domain.ResourceLookup
 import de.markusressel.mkdocseditor.feature.resource.domain.TextPreview
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.Preview
@@ -219,7 +221,8 @@ private fun LazyListScope.preview(resource: ResourceData, uiState: UiState, pdf:
 private enum class VisualKind(val reset: Int, val gestures: Int) {
     Model(R.string.model_reset_view, R.string.model_gestures),
     Image(R.string.resource_whole_image, R.string.resource_zoom_gestures),
-    Drawing(R.string.resource_whole_image, R.string.resource_zoom_gestures),
+    // a page with width=device-width does not zoom by double tap in a WebView
+    Drawing(R.string.resource_whole_image, R.string.resource_drawing_gestures),
 }
 
 @Composable
@@ -241,12 +244,14 @@ private fun ModelPage(found: ResourceLookup.Found, preview: Preview.Model, uiSta
 @Composable
 private fun ImagePage(found: ResourceLookup.Found, preview: Preview.Image, uiState: UiState, onUiEvent: (UiEvent) -> Unit) {
     val image = rememberImage(preview.file)
-    VisualPage(found, uiState, onUiEvent, VisualKind.Image) { modifier, reset ->
+    // here, not in the view: entering full screen makes a new one, and must not show the whole image again
+    val zoom = remember { mutableStateOf(Zoom()) }
+    VisualPage(found, uiState, onUiEvent, VisualKind.Image, onReset = { zoom.value = Zoom() }) { modifier, _ ->
         val drawable = image?.getOrNull()
         when {
             image == null -> Box(modifier = modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             drawable == null -> Box(modifier = modifier, contentAlignment = Alignment.Center) { Note(R.string.resource_preview_failed) }
-            else -> ZoomableImage(drawable, found.resource.name, reset, modifier)
+            else -> ZoomableImage(drawable, found.resource.name, zoom, modifier)
         }
     }
 }
