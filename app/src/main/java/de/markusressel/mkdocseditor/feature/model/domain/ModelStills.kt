@@ -78,7 +78,8 @@ internal class ModelStills(
             },
             failure = { e ->
                 Timber.w(e, "Could not load the still of a model")
-                failedAt[key] = now()
+                // right after signing in the still is there, without the wait
+                if (e.response.statusCode != 401 && e.response.statusCode != 403) failedAt[key] = now()
                 // offline the last still is better than none; an answer of the server replaces it
                 if (e.response.statusCode == -1) cached?.bytes else null.also { cache.stills.remove(key) }
             },

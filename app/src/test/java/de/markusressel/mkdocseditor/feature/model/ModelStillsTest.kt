@@ -95,6 +95,15 @@ class ModelStillsTest {
     }
 
     @Test
+    fun `a still is asked for again at once after signing in`() = runTest {
+        answer = httpError(401)
+        val stills = stills()
+        assertNull(stills.get(scad))
+        answer = Result.success(png)
+        assertContentEquals(png, stills.get(scad))
+    }
+
+    @Test
     fun `offline the last still shows, a failed render removes it`() = runTest {
         assertContentEquals(png, stills().get(scad))
         etag = "\"v2\""
