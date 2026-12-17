@@ -102,6 +102,17 @@ class ResourceScreenContentTest {
     }
 
     @Test
+    fun `an OpenSCAD file the server could not render shows the message of OpenSCAD`() {
+        val scad = ResourceLookup.Found(res("r-halter", "halter.scad"), path = "Teile/halter.scad", folder = "Teile")
+        show(UiState(lookup = scad, preview = Preview.RenderFailed("ERROR: Parser error, line 3")))
+        composeRule.onNodeWithText("The server could not render this model:").assertIsDisplayed()
+        composeRule.onNodeWithTag("resource-render-error").assertIsDisplayed()
+        composeRule.onNodeWithText("ERROR: Parser error, line 3").assertIsDisplayed()
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("resource-path"))
+        composeRule.onNodeWithText("3D model (OpenSCAD)").assertIsDisplayed()
+    }
+
+    @Test
     fun `a file that is gone says so`() {
         show(UiState(lookup = ResourceLookup.Missing))
         composeRule.onNodeWithTag("resource-not-found").assertIsDisplayed()

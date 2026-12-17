@@ -13,6 +13,9 @@ extensions.configure<LibraryExtension> {
     testFixtures {
         enable = true
     }
+
+    // Fuel's Android environment asks for the main looper; the tests only use blocking requests
+    testOptions.unitTests.isReturnDefaultValues = true
 }
 
 dependencies {
@@ -44,6 +47,7 @@ dependencies {
     testFixturesImplementation(libs.moshi)
 
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.okhttp.mockwebserver)
     // checks that every server event can be read
     testImplementation(libs.kotlin.reflect)
 

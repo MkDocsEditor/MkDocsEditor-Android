@@ -27,6 +27,7 @@ class ResourcePreviewTest {
         assertEquals(PreviewKind.Pdf, previewKindOf("manual.pdf"))
         assertEquals(PreviewKind.Text, previewKindOf("data.csv"))
         assertEquals(PreviewKind.Model, previewKindOf("Halter.stl"))
+        assertEquals(PreviewKind.Model, previewKindOf("halter.scad"))
         assertEquals(PreviewKind.None, previewKindOf("holiday.mp4"))
         assertEquals(PreviewKind.None, previewKindOf("song.mp3"))
         assertEquals(PreviewKind.None, previewKindOf("backup.zip"))

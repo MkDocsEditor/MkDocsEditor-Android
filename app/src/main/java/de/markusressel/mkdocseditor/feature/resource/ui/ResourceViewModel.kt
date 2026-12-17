@@ -35,6 +35,9 @@ import de.markusressel.mkdocseditor.feature.model.domain.MAX_MODEL_BYTES
 import de.markusressel.mkdocseditor.feature.model.domain.MAX_MODEL_TRIANGLES
 import de.markusressel.mkdocseditor.feature.model.domain.StlMesh
 import de.markusressel.mkdocseditor.feature.model.domain.StlParser
+import de.markusressel.mkdocseditor.feature.model.domain.LoadServerModelUseCase
+import de.markusressel.mkdocseditor.feature.model.domain.ServerModel
+import de.markusressel.mkdocseditor.feature.model.domain.isOpenScad
 import de.markusressel.mkdocseditor.feature.resource.domain.FindMovedResourceUseCase
 import de.markusressel.mkdocseditor.feature.resource.domain.MAX_SVG_BYTES
 import de.markusressel.mkdocseditor.feature.resource.domain.MAX_TEXT_PREVIEW_BYTES
@@ -78,6 +81,7 @@ internal class ResourceViewModel @Inject constructor(
     private val downloadResourceUseCase: DownloadResourceUseCase,
     private val shareFileUseCase: ShareFileUseCase,
     private val getBacklinksUseCase: GetBacklinksUseCase,
+    private val loadServerModelUseCase: LoadServerModelUseCase,
     moveItemUseCase: MoveItemUseCase,
     loadWikiTreeUseCase: LoadWikiTreeUseCase,
     deleteItemUseCase: DeleteItemUseCase,
@@ -176,6 +180,11 @@ internal class ResourceViewModel @Inject constructor(
     private suspend fun loadPreview(resource: ResourceData) {
         val kind = previewKindOf(resource.name)
         if (kind == PreviewKind.None) return setPreview(Preview.None)
+        if (isOpenScad(resource.name)) return loadServerModel(resource)
+        loadFilePreview(resource, kind)
+    }
+
+    private suspend fun loadFilePreview(resource: ResourceData, kind: PreviewKind) {
         if (kind == PreviewKind.Model && resource.filesize > MAX_MODEL_BYTES) return setPreview(Preview.TooLarge)
         if (kind == PreviewKind.Svg && resource.filesize > MAX_SVG_BYTES) return setPreview(Preview.TooLarge)
         setPreview(Preview.Loading)
@@ -202,6 +211,14 @@ internal class ResourceViewModel @Inject constructor(
             Preview.Failed
         }
         _uiState.update { it.copy(previewProgress = null, preview = preview) }
+    }
+
+    /** the server renders an OpenSCAD file; the file itself is only its source */
+    private suspend fun loadServerModel(resource: ResourceData) {
+        setPreview(Preview.Loading)
+        // the source is text, and still worth a look
+        val preview = previewOf(loadServerModelUseCase(resource.id)) ?: return loadFilePreview(resource, PreviewKind.Text)
+        setPreview(preview)
     }
 
     private fun read(kind: PreviewKind, path: Path): Preview = when (kind) {
@@ -326,6 +343,9 @@ internal class ResourceViewModel @Inject constructor(
         data class Pdf(val file: Path) : Preview
         data class Text(val text: TextPreview) : Preview
         data class Model(val mesh: StlMesh) : Preview
+
+        /** the server could not render the model, [message] says why */
+        data class RenderFailed(val message: String) : Preview
     }
 
     sealed interface UsedBy {
@@ -357,4 +377,13 @@ internal class ResourceViewModel @Inject constructor(
         data class Toast(val text: String) : ResourceEvent
         data object Close : ResourceEvent
     }
+}
+
+/** the preview of a model the server rendered; null when it renders none, and the page shows the source instead */
+internal fun previewOf(model: ServerModel): ResourceViewModel.Preview? = when (model) {
+    is ServerModel.Loaded -> ResourceViewModel.Preview.Model(model.mesh)
+    is ServerModel.RenderFailed -> ResourceViewModel.Preview.RenderFailed(model.message)
+    ServerModel.Unavailable -> null
+    ServerModel.TooLarge -> ResourceViewModel.Preview.TooLarge
+    ServerModel.Failed -> ResourceViewModel.Preview.Failed
 }

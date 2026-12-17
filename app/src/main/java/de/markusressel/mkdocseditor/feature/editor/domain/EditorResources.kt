@@ -1,5 +1,7 @@
 package de.markusressel.mkdocseditor.feature.editor.domain
 
+import de.markusressel.mkdocseditor.feature.model.domain.ModelStills
+import de.markusressel.mkdocseditor.feature.model.domain.isModel
 import android.util.LruCache
 import android.webkit.MimeTypeMap
 import android.webkit.WebResourceResponse
@@ -21,13 +23,14 @@ private const val THUMBNAIL_SIZE_PX = 128
 private const val THUMBNAIL_CACHE_SIZE = 200
 
 /**
- * What the pickers and the preview show from other pages and files
+ * What the pickers and the preview show from other pages and files, for one screen. Its ViewModel closes it.
  */
 internal class EditorResources @Inject constructor(
     restClient: IMkDocsRestClient,
     localDocumentStore: LocalDocumentStore,
     private val previewFileCache: PreviewFileCache,
-) {
+    private val modelStills: ModelStills,
+) : AutoCloseable {
     /** the text of other documents, for their headings in the link picker */
     val documentTextLoader = DocumentTextLoader { documentId ->
         withContext(Dispatchers.IO) {
@@ -60,9 +63,16 @@ internal class EditorResources @Inject constructor(
         val current = tree() ?: return@PreviewResourceLoader null
         val resource = (current.resolve(current.root, encodedPath) as? WikiItem.Resource)?.resource
             ?: return@PreviewResourceLoader null
+        if (isModel(resource.name)) {
+            // a PNG rendered by the server; without one the preview shows a tile, and a tap opens the model on its page
+            val still = runBlocking { modelStills.get(resource) } ?: return@PreviewResourceLoader null
+            return@PreviewResourceLoader WebResourceResponse("image/png", null, still.inputStream())
+        }
         val bytes = runBlocking { previewFileCache.get(resource) } ?: return@PreviewResourceLoader null
         val extension = resource.name.substringAfterLast('.', "").lowercase()
         val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
         WebResourceResponse(mimeType, null, bytes.inputStream())
     }
+
+    override fun close() = modelStills.close()
 }

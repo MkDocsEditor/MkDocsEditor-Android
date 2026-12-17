@@ -223,6 +223,12 @@ class DummyMkDocsRestClient : IMkDocsRestClient {
         return Result.success("")
     }
 
+    override suspend fun getResourceThumbnail(id: String, size: Int, cached: CachedDownload?, maxBytes: Long): Result<CachedDownload, FuelError> =
+        Result.error(FuelError.wrap(Exception("The demo has no model previews")))
+
+    override suspend fun getResourceModel(id: String, maxBytes: Long, cached: CachedDownload?): Result<CachedDownload, FuelError> =
+        Result.error(FuelError.wrap(Exception("The demo has no model previews")))
+
     override suspend fun downloadResource(
         id: String,
         onProgress: (doneBytes: Long, totalBytes: Long) -> Unit,

@@ -21,6 +21,7 @@ package de.markusressel.mkdocsrestclient.resource
 import com.github.kittinunf.fuel.core.FuelError
 import com.github.kittinunf.fuel.core.Method
 import com.github.kittinunf.result.Result
+import de.markusressel.mkdocsrestclient.CachedDownload
 import de.markusressel.mkdocsrestclient.RequestKind
 import de.markusressel.mkdocsrestclient.RequestManager
 
@@ -53,6 +54,12 @@ class ResourceApiImpl(
     ): Result<ByteArray, FuelError> {
         return requestManager.download("/resource/$id/content/", onProgress)
     }
+
+    override suspend fun getResourceThumbnail(id: String, size: Int, cached: CachedDownload?, maxBytes: Long): Result<CachedDownload, FuelError> =
+        requestManager.downloadRevalidated("/resource/$id/thumbnail/", cached, maxBytes, urlParameters = listOf("size" to size))
+
+    override suspend fun getResourceModel(id: String, maxBytes: Long, cached: CachedDownload?): Result<CachedDownload, FuelError> =
+        requestManager.downloadRevalidated("/resource/$id/model/", cached, maxBytes)
 
     override suspend fun renameResource(
         id: String,

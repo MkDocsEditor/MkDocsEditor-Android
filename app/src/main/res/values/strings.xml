@@ -107,6 +107,7 @@
     <string name="model_dimensions">%1$s · %2$s triangles</string>
     <string name="model_gestures">Drag to turn, pinch to zoom, two fingers to move. Squares are 10 mm.</string>
     <string name="model_reset_view">Whole model</string>
+    <string name="model_render_failed">The server could not render this model:</string>
     <string name="model_open_with">Open with…</string>
     <string name="resource_not_found">This file does not exist (any more).</string>
     <string name="resource_share">Share</string>
@@ -123,6 +124,7 @@
     <string name="resource_kind_text">Text</string>
     <string name="resource_kind_archive">Archive</string>
     <string name="resource_kind_model">3D model (STL)</string>
+    <string name="resource_kind_openscad">3D model (OpenSCAD)</string>
     <string name="resource_kind_other">File</string>
     <string name="resource_preview_failed">This file can\'t be shown here. Another app may open it.</string>
     <string name="resource_preview_too_large">This file is too large to show here. Another app may open it.</string>

@@ -278,10 +278,33 @@ class RequestManager(
     suspend fun download(
         url: String,
         onProgress: (doneBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        urlParameters: Parameters = emptyList(),
     ): Result<ByteArray, FuelError> {
-        val request = createRequest(url = url, method = Method.GET, kind = RequestKind.Transfer)
+        val request = createRequest(url = url, urlParameters = urlParameters, method = Method.GET, kind = RequestKind.Transfer)
         request.responseProgress(onProgress)
         return awaitInterruptible { request.response(ByteArrayDeserializer()).third }
+    }
+
+    /**
+     * Downloads a file, or only asks whether it changed when [cached] has an ETag: on 304 it returns [cached]. A file
+     * larger than [maxBytes] fails with [ResponseTooLargeException].
+     */
+    suspend fun downloadRevalidated(
+        url: String,
+        cached: CachedDownload?,
+        maxBytes: Long,
+        urlParameters: Parameters = emptyList(),
+    ): Result<CachedDownload, FuelError> {
+        val request = createRequest(url = url, urlParameters = urlParameters, method = Method.GET, kind = RequestKind.Transfer)
+        cached?.etag?.let { request.header("If-None-Match" to it) }
+        return awaitInterruptible {
+            val (_, response, result) = request.response(LimitedByteArrayDeserializer(maxBytes))
+            if (cached != null && response.statusCode == 304) Result.success(cached)
+            else result.fold(
+                { Result.success(CachedDownload(it, response.header("ETag").firstOrNull())) },
+                { Result.error(it) },
+            )
+        }
     }
 
     /**
