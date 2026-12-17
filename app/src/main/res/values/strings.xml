@@ -113,6 +113,10 @@
     <string name="model_update_failed">The model changed, but the new version could not be loaded. This is the one before.</string>
     <string name="model_open_with">Open with…</string>
     <string name="resource_details">Details</string>
+    <string name="resource_full_screen">Full screen</string>
+    <string name="resource_exit_full_screen">Leave full screen</string>
+    <string name="resource_whole_image">Whole image</string>
+    <string name="resource_zoom_gestures">Pinch or double-tap to zoom, drag to move. In full screen, a tap hides the bars.</string>
     <string name="resource_not_found">This file does not exist (any more).</string>
     <string name="resource_share">Share</string>
     <string name="resource_copy_path">Copy path</string>

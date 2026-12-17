@@ -41,11 +41,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -110,16 +113,20 @@ internal fun ResourceScreenContent(uiState: UiState, onUiEvent: (UiEvent) -> Uni
 @Composable
 private fun FoundResource(found: ResourceLookup.Found, uiState: UiState, onUiEvent: (UiEvent) -> Unit) {
     val resource = found.resource
-    val preview = uiState.preview
-    if (preview is Preview.Model) {
-        ModelPage(found, preview, uiState, onUiEvent)
-        return
+    when (val preview = uiState.preview) {
+        is Preview.Model -> return ModelPage(found, preview, uiState, onUiEvent)
+        is Preview.Image -> return ImagePage(found, preview, uiState, onUiEvent)
+        is Preview.Svg -> return VisualPage(found, uiState, onUiEvent, VisualKind.Drawing) { modifier, reset ->
+            ZoomableSvg(preview.markup, reset, modifier)
+        }
+
+        else -> Unit
     }
-    val pdf = (preview as? Preview.Pdf)?.let { rememberPdfDocument(it.file) }
+    val pdf = (uiState.preview as? Preview.Pdf)?.let { rememberPdfDocument(it.file) }
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         item(key = "header") { Header(found) }
         item(key = "actions") { Actions(onUiEvent) }
-        preview(resource, uiState, pdf, onUiEvent)
+        preview(resource, uiState, pdf)
         item(key = "facts") { Facts(found) }
         usedBy(uiState.usedBy, onUiEvent)
     }
@@ -180,7 +187,7 @@ private fun Action(icon: ImageVector, text: Int, tag: String, destructive: Boole
     }
 }
 
-private fun LazyListScope.preview(resource: ResourceData, uiState: UiState, pdf: Result<PdfDocument>?, onUiEvent: (UiEvent) -> Unit) {
+private fun LazyListScope.preview(resource: ResourceData, uiState: UiState, pdf: Result<PdfDocument>?) {
     uiState.previewProgress?.let { progress ->
         item(key = "preview-progress") { TransferProgressBar(progress = progress, onCancel = null) }
     }
@@ -190,13 +197,6 @@ private fun LazyListScope.preview(resource: ResourceData, uiState: UiState, pdf:
         Preview.Failed -> item(key = "preview-failed") { Note(R.string.resource_preview_failed) }
         Preview.TooLarge -> item(key = "preview-too-large") { Note(R.string.resource_preview_too_large) }
         is Preview.RenderFailed -> item(key = "preview-render-failed") { RenderFailed(preview.message) }
-        is Preview.Image -> item(key = "preview-image") {
-            Box(modifier = Modifier.padding(16.dp)) {
-                ImagePreview(preview.file, resource.name) { Note(R.string.resource_preview_failed) }
-            }
-        }
-
-        is Preview.Svg -> item(key = "preview-svg") { Box(modifier = Modifier.padding(16.dp)) { SvgPreview(preview.markup) } }
         is Preview.Text -> {
             item(key = "text-top") { Box(modifier = Modifier.height(16.dp)) }
             textFilePreview(preview.text)
@@ -210,26 +210,74 @@ private fun LazyListScope.preview(resource: ResourceData, uiState: UiState, pdf:
             }
         }
 
-        // the model gets the whole page, see ModelPage
-        is Preview.Model -> Unit
+        // they get the whole page, see VisualPage
+        is Preview.Model, is Preview.Image, is Preview.Svg -> Unit
+    }
+}
+
+/** what a [VisualPage] shows: the button and the hint differ */
+private enum class VisualKind(val reset: Int, val gestures: Int) {
+    Model(R.string.model_reset_view, R.string.model_gestures),
+    Image(R.string.resource_whole_image, R.string.resource_zoom_gestures),
+    Drawing(R.string.resource_whole_image, R.string.resource_zoom_gestures),
+}
+
+@Composable
+private fun ModelPage(found: ResourceLookup.Found, preview: Preview.Model, uiState: UiState, onUiEvent: (UiEvent) -> Unit) {
+    val mesh = preview.mesh
+    VisualPage(
+        found = found,
+        uiState = uiState,
+        onUiEvent = onUiEvent,
+        kind = VisualKind.Model,
+        label = stringResource(R.string.model_dimensions, dimensionsOf(mesh.bounds), formatCount(mesh.triangleCount)),
+        // the camera is in the ViewModel, so the page and the full screen view share it
+        onReset = { onUiEvent(UiEvent.ResetViewClicked) },
+    ) { modifier, _ ->
+        ModelViewer(mesh = mesh, resetKey = uiState.resetKey, view = uiState.modelView, modifier = modifier.testTag("resource-model"))
+    }
+}
+
+@Composable
+private fun ImagePage(found: ResourceLookup.Found, preview: Preview.Image, uiState: UiState, onUiEvent: (UiEvent) -> Unit) {
+    val image = rememberImage(preview.file)
+    VisualPage(found, uiState, onUiEvent, VisualKind.Image) { modifier, reset ->
+        val drawable = image?.getOrNull()
+        when {
+            image == null -> Box(modifier = modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            drawable == null -> Box(modifier = modifier, contentAlignment = Alignment.Center) { Note(R.string.resource_preview_failed) }
+            else -> ZoomableImage(drawable, found.resource.name, reset, modifier)
+        }
     }
 }
 
 /**
- * A model fills the page, so turning it never scrolls anything and a large screen shows it large. Opening it elsewhere,
- * sharing it and resetting the view float over it; the facts, what uses it and the other actions are in a sheet.
+ * A model, an image or a drawing fills the page, so turning or zooming it never scrolls anything and a large screen
+ * shows it large. Resetting the view, full screen, opening it elsewhere and sharing it float over it; the facts, what
+ * uses it and the other actions are in a sheet.
+ *
+ * @param content gets the number of resets, so it can show the whole of it again
  */
 @Composable
-private fun ModelPage(found: ResourceLookup.Found, preview: Preview.Model, uiState: UiState, onUiEvent: (UiEvent) -> Unit) {
-    val mesh = preview.mesh
+private fun VisualPage(
+    found: ResourceLookup.Found,
+    uiState: UiState,
+    onUiEvent: (UiEvent) -> Unit,
+    kind: VisualKind,
+    label: String? = null,
+    onReset: () -> Unit = {},
+    content: @Composable (modifier: Modifier, reset: Int) -> Unit,
+) {
     var detailsShown by rememberSaveable { mutableStateOf(false) }
+    var fullScreen by rememberSaveable { mutableStateOf(false) }
+    var reset by rememberSaveable { mutableIntStateOf(0) }
+    val resetView = {
+        reset++
+        onReset()
+    }
     Box(modifier = Modifier.fillMaxSize()) {
-        ModelViewer(
-            mesh = mesh,
-            resetKey = uiState.resetKey,
-            view = uiState.modelView,
-            modifier = Modifier.fillMaxSize().testTag("resource-model"),
-        )
+        // only one view at a time: two would decode, render and play it twice
+        if (!fullScreen) content(Modifier.fillMaxSize(), reset)
         Column(modifier = Modifier.align(Alignment.TopStart).fillMaxWidth()) {
             uiState.previewProgress?.let { TransferProgressBar(progress = it, onCancel = null) }
             uiState.failedUpdate?.let { failure ->
@@ -242,26 +290,46 @@ private fun ModelPage(found: ResourceLookup.Found, preview: Preview.Model, uiSta
                     Box(modifier = Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) { FailedUpdate(failure) }
                 }
             }
-            Surface(
-                modifier = Modifier.padding(12.dp),
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
-            ) {
-                Text(
-                    text = stringResource(R.string.model_dimensions, dimensionsOf(mesh.bounds), formatCount(mesh.triangleCount)),
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                )
+            if (label != null) {
+                Surface(
+                    modifier = Modifier.padding(12.dp),
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
+                ) {
+                    Text(
+                        text = label,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         }
-        ModelToolbar(
-            modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
-            onUiEvent = onUiEvent,
-            onDetailsClicked = { detailsShown = true },
+        if (!fullScreen) {
+            Toolbar(Modifier.align(Alignment.BottomCenter).padding(16.dp)) {
+                ToolbarButton(Icons.Outlined.CenterFocusStrong, kind.reset, "visual-reset", onClick = resetView)
+                ToolbarButton(Icons.Outlined.Fullscreen, R.string.resource_full_screen, "visual-full-screen") { fullScreen = true }
+                ToolbarButton(Icons.Outlined.OpenInNew, R.string.model_open_with, "resource-open") { onUiEvent(UiEvent.OpenWithClicked) }
+                ToolbarButton(Icons.Outlined.Share, R.string.resource_share, "resource-share") { onUiEvent(UiEvent.ShareClicked) }
+                ToolbarButton(Icons.Outlined.Info, R.string.resource_details, "visual-details") { detailsShown = true }
+            }
+        }
+    }
+    if (fullScreen) {
+        FullScreen(
+            onExit = { fullScreen = false },
+            toolbar = { modifier ->
+                Toolbar(modifier) {
+                    ToolbarButton(Icons.Outlined.CenterFocusStrong, kind.reset, "visual-reset", onClick = resetView)
+                    ToolbarButton(Icons.Outlined.FullscreenExit, R.string.resource_exit_full_screen, "visual-exit-full-screen") {
+                        fullScreen = false
+                    }
+                }
+            },
+            content = { modifier -> content(modifier, reset) },
         )
     }
     if (detailsShown) {
-        ModelDetails(found, uiState.usedBy, onDismiss = { detailsShown = false }) { event ->
+        Details(found, uiState.usedBy, kind, onDismiss = { detailsShown = false }) { event ->
             // the dialogs and the editor open over the page, not over the sheet
             detailsShown = false
             onUiEvent(event)
@@ -270,7 +338,7 @@ private fun ModelPage(found: ResourceLookup.Found, preview: Preview.Model, uiSta
 }
 
 @Composable
-private fun ModelToolbar(modifier: Modifier, onUiEvent: (UiEvent) -> Unit, onDetailsClicked: () -> Unit) {
+private fun Toolbar(modifier: Modifier, buttons: @Composable () -> Unit) {
     Surface(
         modifier = modifier,
         shape = CircleShape,
@@ -278,12 +346,7 @@ private fun ModelToolbar(modifier: Modifier, onUiEvent: (UiEvent) -> Unit, onDet
         tonalElevation = 3.dp,
         shadowElevation = 3.dp,
     ) {
-        Row(modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
-            ToolbarButton(Icons.Outlined.CenterFocusStrong, R.string.model_reset_view, "model-reset") { onUiEvent(UiEvent.ResetViewClicked) }
-            ToolbarButton(Icons.Outlined.OpenInNew, R.string.model_open_with, "resource-open") { onUiEvent(UiEvent.OpenWithClicked) }
-            ToolbarButton(Icons.Outlined.Share, R.string.resource_share, "resource-share") { onUiEvent(UiEvent.ShareClicked) }
-            ToolbarButton(Icons.Outlined.Info, R.string.resource_details, "model-details", onClick = onDetailsClicked)
-        }
+        Row(modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) { buttons() }
     }
 }
 
@@ -296,7 +359,7 @@ private fun ToolbarButton(icon: ImageVector, text: Int, tag: String, onClick: ()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ModelDetails(found: ResourceLookup.Found, usedBy: UsedBy, onDismiss: () -> Unit, onUiEvent: (UiEvent) -> Unit) {
+private fun Details(found: ResourceLookup.Found, usedBy: UsedBy, kind: VisualKind, onDismiss: () -> Unit, onUiEvent: (UiEvent) -> Unit) {
     // the rows of the facts and of what uses the file have the surface color
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -308,7 +371,7 @@ private fun ModelDetails(found: ResourceLookup.Found, usedBy: UsedBy, onDismiss:
             item(key = "actions") { Actions(onUiEvent, withOpen = false) }
             item(key = "gestures") {
                 Text(
-                    text = stringResource(R.string.model_gestures),
+                    text = stringResource(kind.gestures),
                     modifier = Modifier.padding(16.dp),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -4,7 +4,9 @@ import android.app.Application
 import androidx.compose.runtime.Composable
 import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.navigator.Navigator
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -121,11 +123,11 @@ class ResourceScreenContentTest {
 
         composeRule.onNodeWithTag("resource-model").assertIsDisplayed()
         composeRule.onNodeWithTag("resource-path").assertDoesNotExist()
-        listOf("model-reset", "resource-open", "resource-share").forEach { composeRule.onNodeWithTag(it).performClick() }
+        listOf("visual-reset", "resource-open", "resource-share").forEach { composeRule.onNodeWithTag(it).performClick() }
         assertEquals(listOf(UiEvent.ResetViewClicked, UiEvent.OpenWithClicked, UiEvent.ShareClicked), events)
 
         events.clear()
-        composeRule.onNodeWithTag("model-details").performClick()
+        composeRule.onNodeWithTag("visual-details").performClick()
         composeRule.onNodeWithTag("resource-details").assertIsDisplayed()
         composeRule.onNodeWithText("3D model (STL)").assertExists()
         // a dialog opens over the page, so the sheet closes
@@ -133,6 +135,32 @@ class ResourceScreenContentTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("resource-details").assertDoesNotExist()
         assertEquals(listOf<UiEvent>(UiEvent.ActionClicked(ItemAction.Rename)), events)
+    }
+
+    @Test
+    fun `full screen shows the model alone and back on the page when left`() {
+        val stl = ResourceLookup.Found(res("r-scene", "scene.stl"), path = "Teile/scene.stl", folder = "Teile")
+        show(UiState(lookup = stl, preview = Preview.Model(StlMesh(floatArrayOf(0f, 0f, 0f, 10f, 0f, 0f, 0f, 20f, 0f)))))
+
+        composeRule.onNodeWithTag("visual-full-screen").performClick()
+        composeRule.onNodeWithTag("resource-full-screen").assertIsDisplayed()
+        // one viewer at a time
+        composeRule.onAllNodesWithTag("resource-model").assertCountEquals(1)
+        composeRule.onNodeWithTag("visual-reset").performClick()
+        assertEquals(listOf<UiEvent>(UiEvent.ResetViewClicked), events)
+
+        composeRule.onNodeWithTag("visual-exit-full-screen").performClick()
+        composeRule.onNodeWithTag("resource-full-screen").assertDoesNotExist()
+        composeRule.onNodeWithTag("resource-model").assertIsDisplayed()
+    }
+
+    @Test
+    fun `a drawing fills the page like a model`() {
+        val svg = ResourceLookup.Found(res("r-plan", "plan.svg"), path = "Garten/plan.svg", folder = "Garten")
+        show(UiState(lookup = svg, preview = Preview.Svg("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"/>")))
+        composeRule.onNodeWithTag("resource-svg").assertIsDisplayed()
+        composeRule.onNodeWithTag("visual-details").performClick()
+        composeRule.onNodeWithText("Pinch or double-tap to zoom, drag to move. In full screen, a tap hides the bars.").assertExists()
     }
 
     @Test
