@@ -112,6 +112,7 @@
     <string name="model_update_too_large">The model changed, but the new version is too large to show here. This is the one before.</string>
     <string name="model_update_failed">The model changed, but the new version could not be loaded. This is the one before.</string>
     <string name="model_open_with">Open with…</string>
+    <string name="resource_details">Details</string>
     <string name="resource_not_found">This file does not exist (any more).</string>
     <string name="resource_share">Share</string>
     <string name="resource_copy_path">Copy path</string>
