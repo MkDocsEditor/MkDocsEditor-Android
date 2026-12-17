@@ -39,6 +39,8 @@
       var image = images[i]
       var src = image.getAttribute('src') || ''
       if (!MODEL_SOURCE.test(src) || REMOTE_SOURCE.test(src)) continue
+      image.setAttribute('data-model-src', src)
+      image.setAttribute('src', modelAddress(src))
       var figure = document.createElement('span')
       figure.className = 'preview-model'
       image.parentNode.insertBefore(figure, image)
@@ -48,6 +50,16 @@
       label.textContent = image.getAttribute('alt') || ''
       figure.appendChild(label)
     }
+  }
+
+  /** changes with every change of a 3D model of the wiki, see `PreviewResourceLoader.modelGeneration` */
+  var modelGeneration = 0
+
+  /** a new address for each generation, so the WebView asks the app for the still again; the app ignores the query */
+  function modelAddress(src) {
+    var hash = src.indexOf('#')
+    var path = hash < 0 ? src : src.substring(0, hash)
+    return path + (path.indexOf('?') < 0 ? '?' : '&') + 'model-generation=' + modelGeneration + (hash < 0 ? '' : src.substring(hash))
   }
 
   document.addEventListener('click', function (event) {
@@ -63,7 +75,7 @@
     // an image outside of a link: the app opens the page of the file, if it is one of the wiki
     var model = event.target.closest('.preview-model')
     var image = model ? model.querySelector('img') : event.target.closest('img')
-    var src = image && image.getAttribute('src')
+    var src = image && (image.getAttribute('data-model-src') || image.getAttribute('src'))
     if (src && bridge && bridge.openImage) bridge.openImage(src)
   })
 
@@ -387,6 +399,16 @@
   }
 
   window.MkDocsPreview = {
+    /** a 3D model of the wiki changed: the stills load again, also those that had none */
+    setModelGeneration: function (generation) {
+      if (generation === modelGeneration) return
+      modelGeneration = generation
+      var images = document.querySelectorAll('#content img[data-model-src]')
+      for (var i = 0; i < images.length; i++) {
+        images[i].parentNode.classList.remove('preview-model-unavailable')
+        images[i].setAttribute('src', modelAddress(images[i].getAttribute('data-model-src')))
+      }
+    },
     render: function (source) {
       var content = document.getElementById('content')
       try {

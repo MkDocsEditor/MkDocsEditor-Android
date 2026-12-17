@@ -48,6 +48,23 @@ internal class OrbitCamera(private val fovYDegrees: Float = 45f) {
         pitch = (PI / 8).toFloat()
     }
 
+    /**
+     * Keeps the view for a new version of the model with [bounds]: only the clipping planes and the zoom limits follow
+     * its size, measured from where the camera looks, so no part of it is cut off.
+     */
+    fun refit(bounds: FloatArray) {
+        var farthest = 0f
+        for (corner in 0 until 8) {
+            var sum = 0f
+            for (axis in 0..2) {
+                val d = bounds[if (corner shr axis and 1 == 0) axis else axis + 3] - target[axis]
+                sum += d * d
+            }
+            farthest = maxOf(farthest, sqrt(sum))
+        }
+        radius = farthest.takeIf { it > 0f } ?: 1f
+    }
+
     /** turns by a drag of [dx], [dy] pixels on a view [viewHeight] pixels high */
     fun rotate(dx: Float, dy: Float, viewHeight: Float) {
         val perPixel = PI.toFloat() / viewHeight.coerceAtLeast(1f)

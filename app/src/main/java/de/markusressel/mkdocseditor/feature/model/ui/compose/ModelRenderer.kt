@@ -27,14 +27,17 @@ internal class ModelRenderer(
     private val background: Int,
 ) : GLSurfaceView.Renderer {
 
-    /** position and normal of each corner, interleaved; kept, a new surface needs it again */
-    private val vertices: ByteBuffer = interleave(mesh)
-    private val vertexCount = mesh.triangleCount * 3
+    /** the mesh drawn; set on the GL thread */
+    @Volatile
+    var mesh: StlMesh = mesh
+        private set
 
-    private val grid: ByteBuffer = gridLines(mesh.bounds).let { lines ->
-        ByteBuffer.allocateDirect(lines.size * 4).order(ByteOrder.nativeOrder()).also { it.asFloatBuffer().put(lines) }
-    }
-    private val gridVertexCount = grid.capacity() / 12
+    /** position and normal of each corner, interleaved; kept, a new surface needs it again */
+    private var vertices: ByteBuffer = interleave(mesh)
+    private var vertexCount = mesh.triangleCount * 3
+
+    private var grid: ByteBuffer = gridOf(mesh)
+    private var gridVertexCount = grid.capacity() / 12
     private var gridProgram = 0
     private var gridBuffer = 0
 
@@ -49,12 +52,30 @@ internal class ModelRenderer(
         GLES30.glGenBuffers(2, ids, 0)
         buffer = ids[0]
         gridBuffer = ids[1]
+        upload()
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+    }
+
+    /**
+     * Draws [mesh] from now on, in the same view: the camera stays where the user put it. Call on the GL thread
+     * (`queueEvent`).
+     */
+    fun setMesh(mesh: StlMesh) {
+        if (mesh === this.mesh) return
+        this.mesh = mesh
+        vertices = interleave(mesh)
+        vertexCount = mesh.triangleCount * 3
+        grid = gridOf(mesh)
+        gridVertexCount = grid.capacity() / 12
+        if (buffer != 0) upload()
+    }
+
+    private fun upload() {
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, buffer)
         GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, vertices.capacity(), vertices.position(0), GLES30.GL_STATIC_DRAW)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, gridBuffer)
         GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, grid.capacity(), grid.position(0), GLES30.GL_STATIC_DRAW)
-        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
-        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -127,6 +148,10 @@ internal class ModelRenderer(
         private const val GRID_ALPHA = 0.25f
 
         private fun channel(argb: Int, shift: Int) = ((argb shr shift) and 0xFF) / 255f
+
+        private fun gridOf(mesh: StlMesh): ByteBuffer = gridLines(mesh.bounds).let { lines ->
+            ByteBuffer.allocateDirect(lines.size * 4).order(ByteOrder.nativeOrder()).also { it.asFloatBuffer().put(lines) }
+        }
 
         private fun interleave(mesh: StlMesh): ByteBuffer {
             val data = ByteBuffer.allocateDirect(mesh.positions.size * 2 * 4).order(ByteOrder.nativeOrder())

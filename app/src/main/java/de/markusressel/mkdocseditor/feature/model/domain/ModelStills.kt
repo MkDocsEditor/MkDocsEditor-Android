@@ -2,6 +2,7 @@ package de.markusressel.mkdocseditor.feature.model.domain
 
 import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceData
 import de.markusressel.mkdocseditor.feature.model.data.ModelCache
+import de.markusressel.mkdocseditor.feature.resource.domain.version
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -26,8 +27,9 @@ internal const val MODEL_STILL_RETRY_MS = 60_000L
 
 /**
  * The PNG stills of 3D models for the preview of one screen, rendered by the server. The preview asks for them on
- * every render, so a still is loaded once at a time, a failure waits [MODEL_STILL_RETRY_MS], and the still of an
- * OpenSCAD file is checked with the server once per screen. [close] ends the loads when the screen goes away.
+ * every render, so a still is loaded once at a time, and a failure waits [MODEL_STILL_RETRY_MS]. A still is loaded
+ * again for a new revision of the model; from a server without revisions, the still of an OpenSCAD file is checked
+ * with the server once per screen. [close] ends the loads when the screen goes away.
  */
 internal class ModelStills(
     private val restClient: IMkDocsRestClient,
@@ -49,11 +51,12 @@ internal class ModelStills(
      * [timeoutMs]
      */
     suspend fun get(resource: ResourceData, timeoutMs: Long = MODEL_STILL_TIMEOUT_MS): ByteArray? {
-        val openScad = isOpenScad(resource.name)
-        // an .stl changes only with the file
-        val key = if (openScad) resource.id else "${resource.id}@${resource.modtime.time}"
+        // the revision of the server changes with the model; without one, an OpenSCAD file also changes with the files
+        // it includes, which only the server can tell
+        val checkWithServer = resource.modelRevision == null && isOpenScad(resource.name)
+        val key = "${resource.id}@${resource.version()}"
         val cached = cache.stills[key]
-        if (cached != null && (!openScad || key in checked)) return cached.bytes
+        if (cached != null && (!checkWithServer || key in checked)) return cached.bytes
         failedAt[key]?.let { if (now() - it < MODEL_STILL_RETRY_MS) return cached?.bytes }
 
         val load = loading.computeIfAbsent(key) {

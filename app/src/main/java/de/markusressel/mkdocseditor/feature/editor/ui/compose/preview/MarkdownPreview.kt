@@ -37,6 +37,9 @@ import de.markusressel.mkdocseditor.feature.editor.ui.compose.ScrollSync
 import kotlinx.coroutines.delay
 import org.json.JSONException
 import org.json.JSONObject
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import androidx.compose.runtime.collectAsState
 import com.github.ajalt.timberkt.Timber
 import java.io.ByteArrayInputStream
 import kotlin.math.ceil
@@ -52,6 +55,12 @@ fun interface PreviewResourceLoader {
      * @return the file, or null if it does not exist or can't be loaded
      */
     fun load(encodedPath: String): WebResourceResponse?
+
+    /**
+     * Changes whenever a 3D model of the wiki changes. The page then asks for the stills of its models again: the
+     * WebView keeps an image it loaded once for the same address.
+     */
+    val modelGeneration: Flow<Int> get() = flowOf(0)
 }
 
 /**
@@ -130,6 +139,8 @@ internal fun MarkdownPreview(
     val growsWithContent = onContentHeight != null
 
     val state = remember { PreviewRenderState() }
+    val modelGeneration by resourceLoader.modelGeneration.collectAsState(initial = 0)
+    val currentModelGeneration by rememberUpdatedState(modelGeneration)
 
     val webView = remember {
         WebView(context).apply {
@@ -221,6 +232,7 @@ internal fun MarkdownPreview(
                 fun pageReady() {
                     mainHandler.post {
                         setBottomSpace(currentBottomSpace)
+                        setModelGeneration(currentModelGeneration)
                         state.onPageReady(currentText, ::renderMarkdown, currentVisible)
                         if (!currentVisible && currentOnPageMeta != null) state.readMeta(currentText, ::readMeta)
                         // a new page starts at the top
@@ -231,6 +243,8 @@ internal fun MarkdownPreview(
             }, "MkDocsPreviewBridge")
         }
     }
+
+    LaunchedEffect(modelGeneration) { webView.setModelGeneration(modelGeneration) }
 
     DisposableEffect(webView) {
         onDispose {
@@ -353,6 +367,10 @@ private fun parsePreviewScroll(json: String): PreviewScroll? = try {
 /** room below the end of the page, so a button over the page does not cover its last lines; a CSS pixel is a dp */
 private fun WebView.setBottomSpace(dp: Int) {
     evaluateJavascript("window.MkDocsPreview && MkDocsPreview.setBottomSpace($dp)", null)
+}
+
+private fun WebView.setModelGeneration(generation: Int) {
+    evaluateJavascript("window.MkDocsPreview && MkDocsPreview.setModelGeneration($generation)", null)
 }
 
 private fun WebView.renderMarkdown(text: String) {

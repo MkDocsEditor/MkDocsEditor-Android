@@ -108,6 +108,24 @@ class StlModelTest {
     }
 
     @Test
+    fun `a larger new version keeps the view and is not cut off`() {
+        val camera = OrbitCamera().apply { frame(bounds) }
+        camera.rotate(dx = 300f, dy = 200f, viewHeight = 1000f)
+        val yaw = camera.yaw
+        val distance = camera.distance
+        val larger = floatArrayOf(-40f, 20f, 0f, 160f, 70f, 40f)
+        camera.refit(larger)
+        assertEquals(yaw, camera.yaw)
+        assertEquals(distance, camera.distance)
+        val m = OrbitCamera.multiply(camera.projectionMatrix(1f), camera.viewMatrix())
+        for (i in 0 until 8) {
+            val (x, y, z) = floatArrayOf(larger[if (i and 1 == 0) 0 else 3], larger[if (i and 2 == 0) 1 else 4], larger[if (i and 4 == 0) 2 else 5])
+            val clip = FloatArray(4) { row -> m[row] * x + m[4 + row] * y + m[8 + row] * z + m[12 + row] }
+            assertTrue(abs(clip[2] / clip[3]) <= 1f, "corner $i is clipped")
+        }
+    }
+
+    @Test
     fun `on a narrow view the model fits the width`() {
         val camera = OrbitCamera().apply { frame(bounds, aspect = 0.4f) }
         corners().forEach { (x, y, z) ->

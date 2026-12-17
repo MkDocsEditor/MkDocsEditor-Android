@@ -34,6 +34,7 @@ import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.text
 import de.markusressel.mkdocseditor.feature.model.domain.MAX_MODEL_BYTES
 import de.markusressel.mkdocseditor.feature.model.domain.MAX_MODEL_TRIANGLES
 import de.markusressel.mkdocseditor.feature.model.domain.StlMesh
+import de.markusressel.mkdocseditor.feature.model.ui.compose.ModelView
 import de.markusressel.mkdocseditor.feature.model.domain.StlParser
 import de.markusressel.mkdocseditor.feature.model.domain.LoadServerModelUseCase
 import de.markusressel.mkdocseditor.feature.model.domain.ServerModel
@@ -108,6 +109,13 @@ internal class ResourceViewModel @Inject constructor(
         _uiState.update { old -> old.copy(transfer = change(old.transfer)) }
     }
 
+    private val previews = ResourcePreviews(
+        state = _uiState,
+        downloadFile = { resource, onProgress -> downloadResourceUseCase(resource.id, resource.name, onProgress) },
+        loadServerModel = { loadServerModelUseCase(it) },
+        onDownloaded = { resource, path -> file = resource.id to path },
+    )
+
     private val itemActions = ItemActions(
         state = DialogSlot({ _uiState.value.dialog }) { change ->
             _uiState.update { it.copy(dialog = change(it.dialog)) }
@@ -163,74 +171,9 @@ internal class ResourceViewModel @Inject constructor(
     }
 
     private suspend fun loadPreviews() {
-        _uiState.map { (it.lookup as? ResourceLookup.Found)?.resource }
-            .filterNotNull()
-            .map { PreviewRequest(it) }
-            .distinctUntilChanged()
-            .collect { request -> loadPreview(request.resource) }
+        previews.follow(_uiState.map { (it.lookup as? ResourceLookup.Found)?.resource }.filterNotNull())
     }
 
-    /** a new id or a new version of the file loads its preview again; a rename alone does not */
-    private class PreviewRequest(val resource: ResourceData) {
-        private val key = resource.id to resource.version()
-        override fun equals(other: Any?) = other is PreviewRequest && other.key == key
-        override fun hashCode() = key.hashCode()
-    }
-
-    private suspend fun loadPreview(resource: ResourceData) {
-        val kind = previewKindOf(resource.name)
-        if (kind == PreviewKind.None) return setPreview(Preview.None)
-        if (isOpenScad(resource.name)) return loadServerModel(resource)
-        loadFilePreview(resource, kind)
-    }
-
-    private suspend fun loadFilePreview(resource: ResourceData, kind: PreviewKind) {
-        if (kind == PreviewKind.Model && resource.filesize > MAX_MODEL_BYTES) return setPreview(Preview.TooLarge)
-        if (kind == PreviewKind.Svg && resource.filesize > MAX_SVG_BYTES) return setPreview(Preview.TooLarge)
-        setPreview(Preview.Loading)
-        val path = try {
-            downloadResourceUseCase(resource.id, resource.name) { progress -> _uiState.update { it.copy(previewProgress = progress) } }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Timber.w(e, "Could not download the file")
-            _uiState.update { it.copy(previewProgress = null, preview = Preview.Failed) }
-            return
-        }
-        file = resource.id to path
-        val preview = try {
-            withContext(Dispatchers.IO) { read(kind, path) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Timber.w(e, "Could not read the file")
-            Preview.Failed
-        } catch (e: OutOfMemoryError) {
-            // no reason to end the app
-            Timber.w(e, "The file does not fit into memory")
-            Preview.Failed
-        }
-        _uiState.update { it.copy(previewProgress = null, preview = preview) }
-    }
-
-    /** the server renders an OpenSCAD file; the file itself is only its source */
-    private suspend fun loadServerModel(resource: ResourceData) {
-        setPreview(Preview.Loading)
-        // the source is text, and still worth a look
-        val preview = previewOf(loadServerModelUseCase(resource.id)) ?: return loadFilePreview(resource, PreviewKind.Text)
-        setPreview(preview)
-    }
-
-    private fun read(kind: PreviewKind, path: Path): Preview = when (kind) {
-        PreviewKind.Image -> Preview.Image(path)
-        PreviewKind.Pdf -> Preview.Pdf(path)
-        PreviewKind.Svg -> Preview.Svg(Files.readAllBytes(path).toString(Charsets.UTF_8))
-        PreviewKind.Text -> Preview.Text(Files.newInputStream(path).use { textPreviewOf(it.readNBytes(MAX_TEXT_PREVIEW_BYTES + 1)) })
-        PreviewKind.Model -> Preview.Model(StlParser.parse(Files.readAllBytes(path), MAX_MODEL_TRIANGLES))
-        PreviewKind.None -> Preview.None
-    }
-
-    private fun setPreview(preview: Preview) = _uiState.update { it.copy(preview = preview, previewProgress = null) }
 
     private suspend fun loadBacklinks() {
         _uiState.map { (it.lookup as? ResourceLookup.Found)?.resource }
@@ -318,6 +261,8 @@ internal class ResourceViewModel @Inject constructor(
      * @param previewProgress the download of the preview, while it runs
      * @param transfer a download for another app, which the user can cancel
      * @param resetKey shows the whole 3D model again when it changes
+     * @param failedUpdate why a new version of the shown 3D model could not be shown; the old one stays
+     * @param modelView where the user looks at the 3D model from, kept for its new versions
      */
     data class UiState(
         val lookup: ResourceLookup = ResourceLookup.Pending,
@@ -328,6 +273,8 @@ internal class ResourceViewModel @Inject constructor(
         val dialog: DialogState? = null,
         val transfer: TransferProgress? = null,
         val resetKey: Int = 0,
+        val failedUpdate: Preview? = null,
+        val modelView: ModelView = ModelView(),
     )
 
     sealed interface Preview {
@@ -377,13 +324,4 @@ internal class ResourceViewModel @Inject constructor(
         data class Toast(val text: String) : ResourceEvent
         data object Close : ResourceEvent
     }
-}
-
-/** the preview of a model the server rendered; null when it renders none, and the page shows the source instead */
-internal fun previewOf(model: ServerModel): ResourceViewModel.Preview? = when (model) {
-    is ServerModel.Loaded -> ResourceViewModel.Preview.Model(model.mesh)
-    is ServerModel.RenderFailed -> ResourceViewModel.Preview.RenderFailed(model.message)
-    ServerModel.Unavailable -> null
-    ServerModel.TooLarge -> ResourceViewModel.Preview.TooLarge
-    ServerModel.Failed -> ResourceViewModel.Preview.Failed
 }

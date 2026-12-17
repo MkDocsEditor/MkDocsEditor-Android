@@ -102,7 +102,7 @@ internal class DashboardViewModel @Inject constructor(
     private val _events = Channel<DashboardEvent>(Channel.BUFFERED)
     val events = _events.receiveAsFlow()
 
-    val previewResourceLoader = editorResources.previewResourceLoader { wikiTreeHolder.tree.value }
+    val previewResourceLoader = editorResources.previewResourceLoader(wikiTreeHolder.tree)
 
     init {
         addCloseable(editorResources)

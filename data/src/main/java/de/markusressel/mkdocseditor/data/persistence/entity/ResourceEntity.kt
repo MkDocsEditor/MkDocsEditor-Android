@@ -17,7 +17,9 @@ data class ResourceEntity(
     @Unique(onConflict = ConflictStrategy.REPLACE) val id: String = "",
     val name: String = "",
     var filesize: Long = -1L,
-    var modtime: Date = Date()
+    var modtime: Date = Date(),
+    /** see `ResourceModel.modelRevision`; older rows and servers have none */
+    var modelRevision: String? = null,
 ) {
     lateinit var parentSection: ToOne<SectionEntity>
 
