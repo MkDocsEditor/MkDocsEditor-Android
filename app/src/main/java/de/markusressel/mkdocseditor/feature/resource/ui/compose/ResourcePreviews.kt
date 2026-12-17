@@ -2,14 +2,8 @@ package de.markusressel.mkdocseditor.feature.resource.ui.compose
 
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.ImageDecoder
-import android.graphics.drawable.AnimatedImageDrawable
-import android.graphics.drawable.Drawable
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
-import android.util.Base64
-import android.webkit.WebView
-import android.widget.ImageView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -17,7 +11,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -25,7 +18,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
@@ -47,85 +39,6 @@ import timber.log.Timber
 import java.io.Closeable
 import java.nio.file.Path
 
-private const val SVG_HEIGHT_DP = 360
-
-/** the longer side of a decoded image, so a photo of a camera does not take hundreds of MB */
-private const val MAX_IMAGE_SIDE = 4096
-
-/**
- * A raster image; animated GIF and WebP play
- *
- * @param onFailed the file is no image this device can decode
- */
-@Composable
-internal fun ImagePreview(file: Path, description: String, onFailed: @Composable () -> Unit) {
-    val drawable by produceState<Result<Drawable>?>(null, file) {
-        value = withContext(Dispatchers.IO) {
-            try {
-                Result.success(ImageDecoder.decodeDrawable(ImageDecoder.createSource(file.toFile())) { decoder, info, _ ->
-                    val side = maxOf(info.size.width, info.size.height)
-                    if (side > MAX_IMAGE_SIDE) {
-                        val scale = MAX_IMAGE_SIDE.toFloat() / side
-                        decoder.setTargetSize((info.size.width * scale).toInt().coerceAtLeast(1), (info.size.height * scale).toInt().coerceAtLeast(1))
-                    }
-                })
-            } catch (e: Exception) {
-                Timber.w(e, "Could not decode the image")
-                Result.failure(e)
-            } catch (e: OutOfMemoryError) {
-                Result.failure(e)
-            }
-        }
-    }
-    val result = drawable ?: return Loading()
-    val image = result.getOrNull() ?: return onFailed()
-    DisposableEffect(image) {
-        (image as? AnimatedImageDrawable)?.start()
-        onDispose { (image as? AnimatedImageDrawable)?.stop() }
-    }
-    AndroidView(
-        modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp).testTag("resource-image"),
-        factory = { context ->
-            ImageView(context).apply {
-                adjustViewBounds = true
-                scaleType = ImageView.ScaleType.FIT_CENTER
-            }
-        },
-        update = { view ->
-            view.setImageDrawable(image)
-            view.contentDescription = description
-        },
-    )
-}
-
-/**
- * A drawing, shown as an image in a WebView without scripts or network: an SVG can hold both
- */
-@Composable
-internal fun SvgPreview(markup: String) {
-    val html = "<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width\">" +
-        "<style>html,body{margin:0;background:transparent;overflow:hidden}" +
-        // a drawing with only a viewBox has no size of its own, so the image takes the whole box. Its height is fixed:
-        // the WebView takes the height of its view for percentages and vh while the view still measures 0.
-        // With width=device-width, a CSS pixel is a dp.
-        "img{display:block;width:100%;height:${SVG_HEIGHT_DP}px;object-fit:contain}</style></head><body>" +
-        "<img src=\"data:image/svg+xml;base64,${Base64.encodeToString(markup.toByteArray(), Base64.NO_WRAP)}\">" +
-        "</body></html>"
-    AndroidView(
-        modifier = Modifier.fillMaxWidth().height(SVG_HEIGHT_DP.dp).testTag("resource-svg"),
-        factory = { context ->
-            WebView(context).apply {
-                settings.javaScriptEnabled = false
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                settings.blockNetworkLoads = true
-                setBackgroundColor(Color.TRANSPARENT)
-            }
-        },
-        update = { view -> view.loadDataWithBaseURL(null, html, "text/html", "utf-8", null) },
-        onRelease = { it.destroy() },
-    )
-}
 
 /** lines per item of the list: the list only lays out what shows, a text of 200 KB at once takes long */
 private const val LINES_PER_BLOCK = 100
