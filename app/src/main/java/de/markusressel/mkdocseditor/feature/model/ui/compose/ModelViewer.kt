@@ -1,6 +1,9 @@
 package de.markusressel.mkdocseditor.feature.model.ui.compose
 
 import android.opengl.GLSurfaceView
+import javax.microedition.khronos.egl.EGL10
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.egl.EGLDisplay
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -40,6 +43,19 @@ internal class ModelView {
 }
 
 /**
+ * The mesh the viewer asked the renderer for last, on the main thread. The renderer takes a new one later, on its
+ * thread, so it can not tell what was asked for.
+ */
+internal class RequestedMesh(private var mesh: StlMesh? = null) {
+    /** @return whether [next] has to go to the renderer */
+    fun request(next: StlMesh): Boolean {
+        if (next === mesh) return false
+        mesh = next
+        return true
+    }
+}
+
+/**
  * Shows a 3D model: one finger turns it, a pinch zooms, two fingers move it. A new [mesh] replaces the old one in the
  * same view.
  *
@@ -55,6 +71,7 @@ internal fun ModelViewer(mesh: StlMesh, resetKey: Int, modifier: Modifier = Modi
     var aspect by remember { mutableFloatStateOf(0f) }
     val surface = remember { arrayOfNulls<GLSurfaceView>(1) }
     val renderer = remember { arrayOfNulls<ModelRenderer>(1) }
+    val requested = remember { RequestedMesh() }
 
     LaunchedEffect(resetKey, aspect > 0f) {
         if (aspect <= 0f || view.framedFor == resetKey) return@LaunchedEffect
@@ -65,7 +82,7 @@ internal fun ModelViewer(mesh: StlMesh, resetKey: Int, modifier: Modifier = Modi
 
     LaunchedEffect(mesh) {
         val current = renderer[0] ?: return@LaunchedEffect
-        if (current.mesh === mesh) return@LaunchedEffect
+        if (!requested.request(mesh)) return@LaunchedEffect
         synchronized(camera) { camera.refit(mesh.bounds) }
         surface[0]?.queueEvent { current.setMesh(mesh) }
         surface[0]?.requestRender()
@@ -116,15 +133,35 @@ internal fun ModelViewer(mesh: StlMesh, resetKey: Int, modifier: Modifier = Modi
             factory = { context ->
                 GLSurfaceView(context).apply {
                     setEGLContextClientVersion(3)
-                    setEGLConfigChooser(8, 8, 8, 8, 16, 0)
+                    // 16 bits of depth make close faces flicker when a new version is much larger than the view
+                    setEGLConfigChooser(DepthConfigChooser)
                     preserveEGLContextOnPause = true
                     val modelRenderer = ModelRenderer(mesh, camera, color, gridColor, background)
                     setRenderer(modelRenderer)
                     renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
                     surface[0] = this
                     renderer[0] = modelRenderer
+                    requested.request(mesh)
                 }
             },
         )
+    }
+}
+
+/** RGBA with 24 bits of depth where the device has them, else 16 */
+private object DepthConfigChooser : GLSurfaceView.EGLConfigChooser {
+    private const val EGL_OPENGL_ES3_BIT_KHR = 0x40
+
+    override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
+        for (depth in intArrayOf(24, 16)) {
+            val attributes = intArrayOf(
+                EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8, EGL10.EGL_ALPHA_SIZE, 8,
+                EGL10.EGL_DEPTH_SIZE, depth, EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR, EGL10.EGL_NONE,
+            )
+            val configs = arrayOfNulls<EGLConfig>(1)
+            val count = IntArray(1)
+            if (egl.eglChooseConfig(display, attributes, configs, 1, count) && count[0] > 0) configs[0]?.let { return it }
+        }
+        throw IllegalStateException("No EGL config for the model viewer")
     }
 }

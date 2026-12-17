@@ -50,7 +50,8 @@ internal class OrbitCamera(private val fovYDegrees: Float = 45f) {
 
     /**
      * Keeps the view for a new version of the model with [bounds]: only the clipping planes and the zoom limits follow
-     * its size, measured from where the camera looks, so no part of it is cut off.
+     * its size, measured from where the camera looks, so no part of it is cut off. Only a camera beyond the new zoom
+     * limits moves to them.
      */
     fun refit(bounds: FloatArray) {
         var farthest = 0f
@@ -63,6 +64,7 @@ internal class OrbitCamera(private val fovYDegrees: Float = 45f) {
             farthest = maxOf(farthest, sqrt(sum))
         }
         radius = farthest.takeIf { it > 0f } ?: 1f
+        distance = distance.coerceIn(radius * MIN_DISTANCE, radius * MAX_DISTANCE)
     }
 
     /** turns by a drag of [dx], [dy] pixels on a view [viewHeight] pixels high */

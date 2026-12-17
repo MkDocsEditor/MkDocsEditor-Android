@@ -40,7 +40,9 @@
       var src = image.getAttribute('src') || ''
       if (!MODEL_SOURCE.test(src) || REMOTE_SOURCE.test(src)) continue
       image.setAttribute('data-model-src', src)
-      image.setAttribute('src', modelAddress(src))
+      // the address the app resolves, before the version goes into it
+      image.setAttribute('data-model-url', image.src)
+      showModelVersion(image)
       var figure = document.createElement('span')
       figure.className = 'preview-model'
       image.parentNode.insertBefore(figure, image)
@@ -52,14 +54,20 @@
     }
   }
 
-  /** changes with every change of a 3D model of the wiki, see `PreviewResourceLoader.modelGeneration` */
-  var modelGeneration = 0
-
-  /** a new address for each generation, so the WebView asks the app for the still again; the app ignores the query */
-  function modelAddress(src) {
+  /**
+   * Puts the version of the model into the address of its still, so the WebView asks the app for a new version
+   * instead of showing the image it keeps; the app ignores the query. Only a changed model loads again.
+   */
+  function showModelVersion(image) {
+    var version = bridge && bridge.modelVersion ? bridge.modelVersion(image.getAttribute('data-model-url')) : ''
+    if (image.hasAttribute('data-model-version') && image.getAttribute('data-model-version') === version) return
+    image.setAttribute('data-model-version', version)
+    var src = image.getAttribute('data-model-src')
     var hash = src.indexOf('#')
     var path = hash < 0 ? src : src.substring(0, hash)
-    return path + (path.indexOf('?') < 0 ? '?' : '&') + 'model-generation=' + modelGeneration + (hash < 0 ? '' : src.substring(hash))
+    if (image.parentNode.classList) image.parentNode.classList.remove('preview-model-unavailable')
+    image.setAttribute('src', path + (path.indexOf('?') < 0 ? '?' : '&') + 'model-version=' + encodeURIComponent(version) +
+      (hash < 0 ? '' : src.substring(hash)))
   }
 
   document.addEventListener('click', function (event) {
@@ -399,15 +407,10 @@
   }
 
   window.MkDocsPreview = {
-    /** a 3D model of the wiki changed: the stills load again, also those that had none */
-    setModelGeneration: function (generation) {
-      if (generation === modelGeneration) return
-      modelGeneration = generation
+    /** a 3D model of the wiki changed: the stills of the changed ones load again */
+    refreshModels: function () {
       var images = document.querySelectorAll('#content img[data-model-src]')
-      for (var i = 0; i < images.length; i++) {
-        images[i].parentNode.classList.remove('preview-model-unavailable')
-        images[i].setAttribute('src', modelAddress(images[i].getAttribute('data-model-src')))
-      }
+      for (var i = 0; i < images.length; i++) showModelVersion(images[i])
     },
     render: function (source) {
       var content = document.getElementById('content')

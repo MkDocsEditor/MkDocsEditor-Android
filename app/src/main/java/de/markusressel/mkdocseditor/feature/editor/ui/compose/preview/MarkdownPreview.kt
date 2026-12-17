@@ -40,6 +40,7 @@ import org.json.JSONObject
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import androidx.compose.runtime.collectAsState
+import android.net.Uri
 import com.github.ajalt.timberkt.Timber
 import java.io.ByteArrayInputStream
 import kotlin.math.ceil
@@ -57,9 +58,12 @@ fun interface PreviewResourceLoader {
     fun load(encodedPath: String): WebResourceResponse?
 
     /**
-     * Changes whenever a 3D model of the wiki changes. The page then asks for the stills of its models again: the
-     * WebView keeps an image it loaded once for the same address.
+     * The version of the 3D model at [encodedPath], null if it is none. The page puts it into the address of the
+     * still, because the WebView keeps an image it loaded once for the same address. Called on a background thread.
      */
+    fun modelVersion(encodedPath: String): String? = null
+
+    /** changes whenever a 3D model of the wiki changes; the page then looks at the versions of its models again */
     val modelGeneration: Flow<Int> get() = flowOf(0)
 }
 
@@ -140,7 +144,6 @@ internal fun MarkdownPreview(
 
     val state = remember { PreviewRenderState() }
     val modelGeneration by resourceLoader.modelGeneration.collectAsState(initial = 0)
-    val currentModelGeneration by rememberUpdatedState(modelGeneration)
 
     val webView = remember {
         WebView(context).apply {
@@ -197,6 +200,14 @@ internal fun MarkdownPreview(
                     mainHandler.post { currentOnImageClicked(src) }
                 }
 
+                /** synchronous: the page asks while it renders */
+                @JavascriptInterface
+                fun modelVersion(url: String): String {
+                    val uri = Uri.parse(url)
+                    val path = PreviewPage.wikiPathOf(uri.host, uri.encodedPath) ?: return ""
+                    return currentLoader.modelVersion(path).orEmpty()
+                }
+
                 @JavascriptInterface
                 fun contentHeight(height: Double) {
                     mainHandler.post { currentOnContentHeight?.invoke(contentHeightDp(height)) }
@@ -232,7 +243,6 @@ internal fun MarkdownPreview(
                 fun pageReady() {
                     mainHandler.post {
                         setBottomSpace(currentBottomSpace)
-                        setModelGeneration(currentModelGeneration)
                         state.onPageReady(currentText, ::renderMarkdown, currentVisible)
                         if (!currentVisible && currentOnPageMeta != null) state.readMeta(currentText, ::readMeta)
                         // a new page starts at the top
@@ -244,7 +254,7 @@ internal fun MarkdownPreview(
         }
     }
 
-    LaunchedEffect(modelGeneration) { webView.setModelGeneration(modelGeneration) }
+    LaunchedEffect(modelGeneration) { webView.refreshModels() }
 
     DisposableEffect(webView) {
         onDispose {
@@ -369,8 +379,8 @@ private fun WebView.setBottomSpace(dp: Int) {
     evaluateJavascript("window.MkDocsPreview && MkDocsPreview.setBottomSpace($dp)", null)
 }
 
-private fun WebView.setModelGeneration(generation: Int) {
-    evaluateJavascript("window.MkDocsPreview && MkDocsPreview.setModelGeneration($generation)", null)
+private fun WebView.refreshModels() {
+    evaluateJavascript("window.MkDocsPreview && MkDocsPreview.refreshModels()", null)
 }
 
 private fun WebView.renderMarkdown(text: String) {

@@ -1,6 +1,6 @@
 package de.markusressel.mkdocseditor.feature.editor
 
-import de.markusressel.mkdocseditor.feature.editor.domain.modelGenerationOf
+import de.markusressel.mkdocseditor.feature.editor.domain.modelVersionsOf
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTreeTest.Companion.res
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTreeTest.Companion.section
@@ -29,10 +29,10 @@ class ModelGenerationTest {
 
     @Test
     fun `the stills of the preview load again when a model changes, not for other files`() {
-        val generation = modelGenerationOf(tree())
-        assertEquals(generation, modelGenerationOf(tree()))
-        assertEquals(generation, modelGenerationOf(tree(photoTime = 1000)))
-        assertNotEquals(generation, modelGenerationOf(tree(model = "b")))
-        assertNotEquals(generation, modelGenerationOf(tree(stlTime = 1000)))
+        val generation = modelVersionsOf(tree())
+        assertEquals(generation, modelVersionsOf(tree()))
+        assertEquals(generation, modelVersionsOf(tree(photoTime = 1000)))
+        assertNotEquals(generation, modelVersionsOf(tree(model = "b")))
+        assertNotEquals(generation, modelVersionsOf(tree(stlTime = 1000)))
     }
 }

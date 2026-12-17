@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.withIndex
 import kotlinx.coroutines.runBlocking
 import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionData
 import de.markusressel.mkdocseditor.feature.resource.domain.version
@@ -65,7 +66,13 @@ internal class EditorResources @Inject constructor(
      * them, as in a browser.
      */
     fun previewResourceLoader(tree: StateFlow<WikiTree?>) = object : PreviewResourceLoader {
-        override val modelGeneration = tree.map { modelGenerationOf(it) }.distinctUntilChanged()
+        override val modelGeneration = tree.map { modelVersionsOf(it) }.distinctUntilChanged().withIndex().map { it.index }
+
+        override fun modelVersion(encodedPath: String): String? {
+            val current = tree.value ?: return null
+            val resource = (current.resolve(current.root, encodedPath) as? WikiItem.Resource)?.resource ?: return null
+            return resource.takeIf { isModel(it.name) }?.version()
+        }
 
         override fun load(encodedPath: String): WebResourceResponse? {
             val current = tree.value ?: return null
@@ -85,14 +92,14 @@ internal class EditorResources @Inject constructor(
     override fun close() = modelStills.close()
 }
 
-/** changes whenever a 3D model in [tree] changes, see [PreviewResourceLoader.modelGeneration] */
-internal fun modelGenerationOf(tree: WikiTree?): Int {
-    if (tree == null) return 0
+/** the versions of the 3D models in [tree]; they change whenever a model changes */
+internal fun modelVersionsOf(tree: WikiTree?): List<String> {
+    if (tree == null) return emptyList()
     val versions = mutableListOf<String>()
     fun collect(section: SectionData) {
         section.resources.filter { isModel(it.name) }.forEach { versions += "${it.id} ${it.version()}" }
         section.subsections.forEach(::collect)
     }
     collect(tree.root)
-    return versions.hashCode()
+    return versions
 }

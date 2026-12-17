@@ -27,13 +27,10 @@ internal class ModelRenderer(
     private val background: Int,
 ) : GLSurfaceView.Renderer {
 
-    /** the mesh drawn; set on the GL thread */
-    @Volatile
-    var mesh: StlMesh = mesh
-        private set
+    private var mesh: StlMesh = mesh
 
     /** position and normal of each corner, interleaved; kept, a new surface needs it again */
-    private var vertices: ByteBuffer = interleave(mesh)
+    private var vertices: ByteBuffer = interleave(mesh, reuse = null)
     private var vertexCount = mesh.triangleCount * 3
 
     private var grid: ByteBuffer = gridOf(mesh)
@@ -64,7 +61,8 @@ internal class ModelRenderer(
     fun setMesh(mesh: StlMesh) {
         if (mesh === this.mesh) return
         this.mesh = mesh
-        vertices = interleave(mesh)
+        // one buffer for all versions while they fit: a model can take tens of megabytes outside the heap
+        vertices = interleave(mesh, reuse = vertices)
         vertexCount = mesh.triangleCount * 3
         grid = gridOf(mesh)
         gridVertexCount = grid.capacity() / 12
@@ -73,7 +71,7 @@ internal class ModelRenderer(
 
     private fun upload() {
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, buffer)
-        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, vertices.capacity(), vertices.position(0), GLES30.GL_STATIC_DRAW)
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, vertices.limit(), vertices.position(0), GLES30.GL_STATIC_DRAW)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, gridBuffer)
         GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, grid.capacity(), grid.position(0), GLES30.GL_STATIC_DRAW)
     }
@@ -153,8 +151,12 @@ internal class ModelRenderer(
             ByteBuffer.allocateDirect(lines.size * 4).order(ByteOrder.nativeOrder()).also { it.asFloatBuffer().put(lines) }
         }
 
-        private fun interleave(mesh: StlMesh): ByteBuffer {
-            val data = ByteBuffer.allocateDirect(mesh.positions.size * 2 * 4).order(ByteOrder.nativeOrder())
+        /** into [reuse] if it is large enough; the limit of the buffer is the end of the data */
+        private fun interleave(mesh: StlMesh, reuse: ByteBuffer?): ByteBuffer {
+            val size = mesh.positions.size * 2 * 4
+            val data = reuse?.takeIf { it.capacity() >= size }?.apply { clear() }
+                ?: ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
+            data.limit(size)
             val floats = data.asFloatBuffer()
             val normal = FloatArray(3)
             for (triangle in 0 until mesh.triangleCount) {

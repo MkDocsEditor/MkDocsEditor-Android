@@ -111,7 +111,9 @@ internal class ResourceViewModel @Inject constructor(
 
     private val previews = ResourcePreviews(
         state = _uiState,
-        downloadFile = { resource, onProgress -> downloadResourceUseCase(resource.id, resource.name, onProgress) },
+        downloadFile = { resource, orStored, onProgress ->
+            downloadResourceUseCase(resource.id, resource.name, onProgress, orStored)
+        },
         loadServerModel = { loadServerModelUseCase(it) },
         onDownloaded = { resource, path -> file = resource.id to path },
     )

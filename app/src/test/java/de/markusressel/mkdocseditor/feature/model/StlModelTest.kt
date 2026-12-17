@@ -6,6 +6,7 @@ import de.markusressel.mkdocseditor.feature.model.domain.StlParser
 import de.markusressel.mkdocseditor.feature.model.domain.dimensionsOf
 import de.markusressel.mkdocseditor.feature.model.domain.gridLines
 import de.markusressel.mkdocseditor.feature.model.domain.isModel
+import de.markusressel.mkdocseditor.feature.model.ui.compose.RequestedMesh
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
@@ -123,6 +124,24 @@ class StlModelTest {
             val clip = FloatArray(4) { row -> m[row] * x + m[4 + row] * y + m[8 + row] * z + m[12 + row] }
             assertTrue(abs(clip[2] / clip[3]) <= 1f, "corner $i is clipped")
         }
+    }
+
+    @Test
+    fun `a much smaller new version brings the camera within the zoom limits`() {
+        val camera = OrbitCamera().apply { frame(floatArrayOf(0f, 0f, 0f, 1000f, 1000f, 1000f)) }
+        camera.refit(floatArrayOf(499f, 499f, 499f, 501f, 501f, 501f))
+        assertTrue(camera.distance < 100f, "distance ${camera.distance}")
+    }
+
+    @Test
+    fun `the viewer sends a mesh to the renderer only when it differs from the one asked for last`() {
+        val first = StlParser.parse(binary())
+        val second = StlParser.parse(binary())
+        val requested = RequestedMesh(first)
+        assertTrue(requested.request(second))
+        // back to the first before the renderer took the second: it must go again
+        assertTrue(requested.request(first))
+        assertTrue(!requested.request(first))
     }
 
     @Test

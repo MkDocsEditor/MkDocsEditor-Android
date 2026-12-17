@@ -4,6 +4,7 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTreeTest.Compan
 import de.markusressel.mkdocseditor.feature.model.domain.ServerModel
 import de.markusressel.mkdocseditor.feature.model.domain.StlMesh
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourcePreviews
+import de.markusressel.mkdocseditor.feature.resource.ui.UPDATE_RETRY_MS
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.Preview
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.UiState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,8 +12,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import java.io.IOException
 import java.nio.file.Path
 import java.util.Date
 import kotlin.test.Test
@@ -29,12 +32,24 @@ class ResourcePreviewsTest {
     /** what reading each downloaded version gives, by its modification time */
     private val versions = mutableMapOf<Long, () -> Preview>()
     private val downloads = mutableListOf<Long>()
+    private val storedFallbacks = mutableListOf<Boolean>()
+
+    /** while false, a download fails; with `orStored` it returns the file of version 0 then, as offline */
+    private var online = true
     private var serverModel: () -> ServerModel = { ServerModel.Failed }
     private var serverLoads = 0
 
     private fun TestScope.previews() = ResourcePreviews(
         state = state,
-        downloadFile = { resource, _ -> downloads += resource.modtime.time; Path.of("${resource.modtime.time}") },
+        downloadFile = { resource, orStored, _ ->
+            downloads += resource.modtime.time
+            storedFallbacks += orStored
+            when {
+                online -> Path.of("${resource.modtime.time}")
+                orStored -> Path.of("0")
+                else -> throw IOException("offline")
+            }
+        },
         loadServerModel = { serverLoads++; serverModel() },
         onDownloaded = { _, _ -> },
         read = { _, path -> versions.getValue(path.toString().toLong())() },
@@ -97,6 +112,31 @@ class ResourcePreviewsTest {
         file.value = stl.copy(modtime = Date(2000))
         runCurrent()
         assertSame(third, (state.value.preview as Preview.Model).mesh)
+        assertNull(state.value.failedUpdate)
+    }
+
+    @Test
+    fun `offline the file of the old version does not pass for the new one, which loads when the network is back`() = runTest {
+        val first = mesh()
+        val second = mesh()
+        versions[0] = { Preview.Model(first) }
+        versions[1000] = { Preview.Model(second) }
+        val file = MutableStateFlow(stl)
+        follow(file)
+
+        online = false
+        file.value = stl.copy(modtime = Date(1000))
+        runCurrent()
+        assertEquals(listOf(true, false), storedFallbacks)
+        assertSame(first, (state.value.preview as Preview.Model).mesh)
+        assertEquals(Preview.Failed, state.value.failedUpdate)
+
+        // tried again, still offline: later the next time
+        advanceTimeBy(UPDATE_RETRY_MS + 1)
+        assertEquals(3, downloads.size)
+        online = true
+        advanceTimeBy(2 * UPDATE_RETRY_MS + 1)
+        assertSame(second, (state.value.preview as Preview.Model).mesh)
         assertNull(state.value.failedUpdate)
     }
 

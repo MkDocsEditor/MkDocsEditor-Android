@@ -18,6 +18,7 @@ import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.UiStat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -29,18 +30,24 @@ import timber.log.Timber
 import java.nio.file.Files
 import java.nio.file.Path
 
+/** the first wait before a new version that failed is tried again; it doubles up to [UPDATE_RETRY_MAX_MS] */
+internal const val UPDATE_RETRY_MS = 15_000L
+
+private const val UPDATE_RETRY_MAX_MS = 5 * 60_000L
+
 /**
  * Loads the preview of the file on its page, again for each new version. A new version of a 3D model replaces the
  * shown one in the same view: the old model stays until the new one is read, and when that fails, the page keeps it
- * and says so in [UiState.failedUpdate].
+ * and says so in [UiState.failedUpdate]. A new version that could not be downloaded is tried again, sooner first.
  *
- * @param downloadFile downloads the file, telling the progress
+ * @param downloadFile downloads the file, telling the progress; with `orStored`, a failure returns the file
+ * downloaded before
  * @param loadServerModel the model the server renders from an OpenSCAD file
  * @param onDownloaded the file is on the device, for the other apps
  */
 internal class ResourcePreviews(
     private val state: MutableStateFlow<UiState>,
-    private val downloadFile: suspend (ResourceData, (TransferProgress) -> Unit) -> Path,
+    private val downloadFile: suspend (ResourceData, orStored: Boolean, (TransferProgress) -> Unit) -> Path,
     private val loadServerModel: suspend (resourceId: String) -> ServerModel,
     private val onDownloaded: (ResourceData, Path) -> Unit,
     private val read: (PreviewKind, Path) -> Preview = ::readPreview,
@@ -61,24 +68,39 @@ internal class ResourcePreviews(
     private suspend fun load(resource: ResourceData) {
         val kind = previewKindOf(resource.name)
         if (kind == PreviewKind.None) return show(Preview.None, updating = false)
-        val updating = kind == PreviewKind.Model && state.value.preview is Preview.Model
-        if (isOpenScad(resource.name)) loadServerModel(resource, updating) else loadFile(resource, kind, updating)
+        var updating = kind == PreviewKind.Model && state.value.preview is Preview.Model
+        var wait = UPDATE_RETRY_MS
+        while (true) {
+            val openScad = isOpenScad(resource.name)
+            var preview = if (openScad) serverModel(resource, updating) else null
+            if (preview == null) {
+                // without a model of the server the source is text, and still worth a look
+                if (openScad) updating = false
+                preview = file(resource, if (openScad) PreviewKind.Text else kind, updating)
+            }
+            show(preview, updating)
+            // a new version that could not be loaded is tried again, the network may be back by then
+            if (!updating || preview != Preview.Failed) return
+            delay(wait)
+            wait = (wait * 2).coerceAtMost(UPDATE_RETRY_MAX_MS)
+        }
     }
 
-    private suspend fun loadFile(resource: ResourceData, kind: PreviewKind, updating: Boolean) {
-        if (kind == PreviewKind.Model && resource.filesize > MAX_MODEL_BYTES) return show(Preview.TooLarge, updating)
-        if (kind == PreviewKind.Svg && resource.filesize > MAX_SVG_BYTES) return show(Preview.TooLarge, updating)
+    private suspend fun file(resource: ResourceData, kind: PreviewKind, updating: Boolean): Preview {
+        if (kind == PreviewKind.Model && resource.filesize > MAX_MODEL_BYTES) return Preview.TooLarge
+        if (kind == PreviewKind.Svg && resource.filesize > MAX_SVG_BYTES) return Preview.TooLarge
         if (!updating) show(Preview.Loading, updating = false)
         val path = try {
-            downloadFile(resource) { progress -> if (!updating) state.update { it.copy(previewProgress = progress) } }
+            // the file of the old version would pass for the new one
+            downloadFile(resource, !updating) { progress -> if (!updating) state.update { it.copy(previewProgress = progress) } }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Timber.w(e, "Could not download the file")
-            return show(Preview.Failed, updating)
+            return Preview.Failed
         }
         onDownloaded(resource, path)
-        val preview = try {
+        return try {
             withContext(ioDispatcher) { read(kind, path) }
         } catch (e: CancellationException) {
             throw e
@@ -90,15 +112,12 @@ internal class ResourcePreviews(
             Timber.w(e, "The file does not fit into memory")
             Preview.Failed
         }
-        show(preview, updating)
     }
 
-    /** the server renders an OpenSCAD file; the file itself is only its source */
-    private suspend fun loadServerModel(resource: ResourceData, updating: Boolean) {
+    /** the server renders an OpenSCAD file; null when it renders none */
+    private suspend fun serverModel(resource: ResourceData, updating: Boolean): Preview? {
         if (!updating) show(Preview.Loading, updating = false)
-        // without a model the source is text, and still worth a look
-        val preview = previewOf(loadServerModel(resource.id)) ?: return loadFile(resource, PreviewKind.Text, updating = false)
-        show(preview, updating)
+        return previewOf(loadServerModel(resource.id))
     }
 
     /** while [updating] a shown model, only a new model replaces it */
