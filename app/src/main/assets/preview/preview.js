@@ -26,16 +26,19 @@
   }
 
   var MODEL_SOURCE = /\.(stl|scad)([?#].*)?$/i
+  // a URL with a scheme, or one that starts with //, is not a file of the wiki
+  var REMOTE_SOURCE = /^([a-z][a-z0-9+.-]*:|\/\/)/i
 
   /**
-   * An image of a 3D model (.stl, .scad) shows a still that the app gets from the server, with its alt text as a label
+   * An image of a 3D model of the wiki (.stl, .scad) shows a still that the app gets from the server, with its alt text as a label
    * below. A tap on it or the label opens the model in the app.
    */
   function markModels() {
     var images = document.getElementById('content').querySelectorAll('img')
     for (var i = 0; i < images.length; i++) {
       var image = images[i]
-      if (!MODEL_SOURCE.test(image.getAttribute('src') || '')) continue
+      var src = image.getAttribute('src') || ''
+      if (!MODEL_SOURCE.test(src) || REMOTE_SOURCE.test(src)) continue
       var figure = document.createElement('span')
       figure.className = 'preview-model'
       image.parentNode.insertBefore(figure, image)

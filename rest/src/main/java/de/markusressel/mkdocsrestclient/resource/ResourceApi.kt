@@ -20,6 +20,7 @@ package de.markusressel.mkdocsrestclient.resource
 
 import com.github.kittinunf.fuel.core.FuelError
 import com.github.kittinunf.result.Result
+import de.markusressel.mkdocsrestclient.CachedDownload
 import de.markusressel.mkdocsrestclient.reference.ApiErrorModel
 
 /**
@@ -58,14 +59,20 @@ interface ResourceApi {
      * A PNG still of a resource the server can show: a 3D model (.stl, .scad), from servers with model previews.
      *
      * @param size the edge of the image in pixels
+     * @param cached the still from before: the server only says whether it is still current
+     * @param maxBytes a larger still fails with [de.markusressel.mkdocsrestclient.ResponseTooLargeException]
      */
-    suspend fun getResourceThumbnail(id: String, size: Int): Result<ByteArray, FuelError>
+    suspend fun getResourceThumbnail(id: String, size: Int, cached: CachedDownload? = null, maxBytes: Long = MAX_STILL_BYTES): Result<CachedDownload, FuelError>
 
     /**
      * A 3D model as binary STL: an .stl file itself, an OpenSCAD file rendered by the server. A failed render is a
      * 422 with the message of OpenSCAD as text, see [modelRenderError].
+     *
+     * @param cached the model from before: the server only says whether it is still current
+     * @param maxBytes a larger model fails with [de.markusressel.mkdocsrestclient.ResponseTooLargeException], before
+     * it fills the memory
      */
-    suspend fun getResourceModel(id: String): Result<ByteArray, FuelError>
+    suspend fun getResourceModel(id: String, maxBytes: Long, cached: CachedDownload? = null): Result<CachedDownload, FuelError>
 
     /**
      * Rename a resource
@@ -85,5 +92,13 @@ interface ResourceApi {
 fun FuelError.modelRenderError(): String? {
     if (response.statusCode != 422) return null
     val message = ApiErrorModel.parse(response.data)?.message ?: response.data.toString(Charsets.UTF_8)
-    return message.trim().ifEmpty { null }
+    // a proxy may answer with a whole page
+    val trimmed = message.trim()
+    return if (trimmed.length > MAX_RENDER_ERROR_CHARS) trimmed.take(MAX_RENDER_ERROR_CHARS) + "…" else trimmed.ifEmpty { null }
 }
+
+/** the backend sends at most 2000 bytes of the output of OpenSCAD */
+private const val MAX_RENDER_ERROR_CHARS = 4000
+
+/** a PNG of 256 pixels is far smaller */
+const val MAX_STILL_BYTES = 5L * 1024 * 1024

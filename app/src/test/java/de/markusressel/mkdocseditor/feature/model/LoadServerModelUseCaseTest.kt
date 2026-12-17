@@ -8,25 +8,42 @@ import de.markusressel.mkdocseditor.feature.model.domain.LoadServerModelUseCase
 import de.markusressel.mkdocseditor.feature.model.domain.ServerModel
 import de.markusressel.mkdocseditor.feature.model.domain.isModel
 import de.markusressel.mkdocseditor.feature.model.domain.isOpenScad
+import de.markusressel.mkdocseditor.feature.model.data.ModelCache
+import de.markusressel.mkdocseditor.feature.model.domain.MAX_MODEL_BYTES
+import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.Preview
+import de.markusressel.mkdocseditor.feature.resource.ui.previewOf
+import de.markusressel.mkdocsrestclient.CachedDownload
 import de.markusressel.mkdocsrestclient.DummyMkDocsRestClient
+import de.markusressel.mkdocsrestclient.ResponseTooLargeException
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import kotlinx.coroutines.test.runTest
 import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.net.URL
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LoadServerModelUseCaseTest {
 
     private var answer: Result<ByteArray, FuelError> = Result.success(ByteArray(0))
     private val requested = mutableListOf<String>()
+    private val sentEtags = mutableListOf<String?>()
+
+    /** the server answers 304 to this ETag */
+    private var currentEtag: String? = null
 
     private val client = object : IMkDocsRestClient by DummyMkDocsRestClient() {
-        override suspend fun getResourceModel(id: String): Result<ByteArray, FuelError> = answer.also { requested += id }
+        override suspend fun getResourceModel(id: String, maxBytes: Long, cached: CachedDownload?): Result<CachedDownload, FuelError> {
+            requested += id
+            sentEtags += cached?.etag
+            if (cached != null && cached.etag == currentEtag) return Result.success(cached)
+            return answer.fold({ Result.success(CachedDownload(it, currentEtag)) }, { Result.error(it) })
+        }
     }
-    private val loadModel = LoadServerModelUseCase(client)
+    private val loadModel = LoadServerModelUseCase(client, ModelCache())
 
     private val stl = """
         solid test
@@ -79,6 +96,45 @@ class LoadServerModelUseCaseTest {
 
         answer = Result.success("not a model".toByteArray())
         assertEquals(ServerModel.Failed, loadModel("r1"))
+    }
+
+    @Test
+    fun `a model opened again is only checked with the server, and offline the last one shows`() = runTest {
+        currentEtag = "\"v1\""
+        answer = Result.success(stl)
+        assertIs<ServerModel.Loaded>(loadModel("r1"))
+        answer = Result.success("not a model".toByteArray())
+        // 304: the copy from before
+        assertIs<ServerModel.Loaded>(loadModel("r1"))
+        assertEquals(listOf(null, "\"v1\""), sentEtags)
+
+        currentEtag = "\"v2\""
+        answer = Result.error(FuelError.wrap(IOException("offline")))
+        assertIs<ServerModel.Loaded>(loadModel("r1"))
+
+        // an answer of the server replaces it
+        answer = httpError(422, "ERROR")
+        assertEquals(ServerModel.RenderFailed("ERROR"), loadModel("r1"))
+        answer = Result.error(FuelError.wrap(IOException("offline")))
+        assertEquals(ServerModel.Failed, loadModel("r1"))
+    }
+
+    @Test
+    fun `a model too large for the memory, and a page of a proxy as the message`() = runTest {
+        answer = Result.error(FuelError.wrap(ResponseTooLargeException(MAX_MODEL_BYTES)))
+        assertEquals(ServerModel.TooLarge, loadModel("r1"))
+
+        answer = httpError(422, "<html>" + "x".repeat(100_000))
+        val message = assertIs<ServerModel.RenderFailed>(loadModel("r1")).message
+        assertTrue(message.length <= 4001 && message.endsWith("…"))
+    }
+
+    @Test
+    fun `a model the server does not render shows the source, the others their state`() {
+        assertNull(previewOf(ServerModel.Unavailable))
+        assertEquals(Preview.TooLarge, previewOf(ServerModel.TooLarge))
+        assertEquals(Preview.Failed, previewOf(ServerModel.Failed))
+        assertEquals(Preview.RenderFailed("ERROR"), previewOf(ServerModel.RenderFailed("ERROR")))
     }
 
     @Test

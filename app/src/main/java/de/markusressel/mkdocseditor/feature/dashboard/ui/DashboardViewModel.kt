@@ -104,6 +104,10 @@ internal class DashboardViewModel @Inject constructor(
 
     val previewResourceLoader = editorResources.previewResourceLoader { wikiTreeHolder.tree.value }
 
+    init {
+        addCloseable(editorResources)
+    }
+
     private var olderFeed: Job? = null
 
     init {

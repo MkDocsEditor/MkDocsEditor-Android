@@ -259,6 +259,10 @@ internal class CodeEditorViewModel @Inject constructor(
     /** loads the images of the preview */
     val previewResourceLoader = editorResources.previewResourceLoader { wikiTreeHolder.tree.value }
 
+    init {
+        addCloseable(editorResources)
+    }
+
     /** every new value asks the backend again who wrote what, once the text has settled */
     private val authorshipRequests = MutableStateFlow(0)
 

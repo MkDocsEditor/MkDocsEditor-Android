@@ -216,13 +216,8 @@ internal class ResourceViewModel @Inject constructor(
     /** the server renders an OpenSCAD file; the file itself is only its source */
     private suspend fun loadServerModel(resource: ResourceData) {
         setPreview(Preview.Loading)
-        val preview = when (val model = loadServerModelUseCase(resource.id)) {
-            is ServerModel.Loaded -> Preview.Model(model.mesh)
-            is ServerModel.RenderFailed -> Preview.RenderFailed(model.message)
-            // the source is text, and still worth a look
-            ServerModel.Unavailable -> return loadFilePreview(resource, PreviewKind.Text)
-            ServerModel.Failed -> Preview.Failed
-        }
+        // the source is text, and still worth a look
+        val preview = previewOf(loadServerModelUseCase(resource.id)) ?: return loadFilePreview(resource, PreviewKind.Text)
         setPreview(preview)
     }
 
@@ -382,4 +377,13 @@ internal class ResourceViewModel @Inject constructor(
         data class Toast(val text: String) : ResourceEvent
         data object Close : ResourceEvent
     }
+}
+
+/** the preview of a model the server rendered; null when it renders none, and the page shows the source instead */
+internal fun previewOf(model: ServerModel): ResourceViewModel.Preview? = when (model) {
+    is ServerModel.Loaded -> ResourceViewModel.Preview.Model(model.mesh)
+    is ServerModel.RenderFailed -> ResourceViewModel.Preview.RenderFailed(model.message)
+    ServerModel.Unavailable -> null
+    ServerModel.TooLarge -> ResourceViewModel.Preview.TooLarge
+    ServerModel.Failed -> ResourceViewModel.Preview.Failed
 }
