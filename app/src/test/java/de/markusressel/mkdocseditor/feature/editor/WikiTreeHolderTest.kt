@@ -2,6 +2,8 @@ package de.markusressel.mkdocseditor.feature.editor
 
 import de.markusressel.mkdocseditor.feature.editor.domain.WikiTreeHolder
 import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionData
+import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import java.io.IOException
 import kotlin.test.Test
@@ -51,5 +53,24 @@ class WikiTreeHolderTest {
         holder.load("page")
         assertNull(holder.refresh())
         assertNotNull(holder.tree.value)
+    }
+
+    @Test
+    fun `a file moved elsewhere is found at its new path once the tree follows the change`() = runTest {
+        val before = sectionData("root", documents = listOf(documentData("page")), resources = listOf(resourceData("photo", "photo.png")))
+        val after = sectionData(
+            "root",
+            documents = listOf(documentData("page")),
+            subsections = listOf(sectionData("img", resources = listOf(resourceData("photo", "photo.png")))),
+        )
+        val holder = holder(cached = before, fresh = after)
+        holder.load("page")
+        val refreshed = mutableListOf<WikiTree>()
+
+        holder.follow(flowOf(Unit)) { refreshed += it }
+
+        assertNotNull(holder.tree.value?.itemAt("img/photo.png"))
+        assertNull(holder.tree.value?.itemAt("photo.png"))
+        assertEquals(1, refreshed.size)
     }
 }

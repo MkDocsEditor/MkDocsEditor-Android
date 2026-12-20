@@ -11,6 +11,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import java.util.concurrent.atomic.AtomicInteger
 import android.webkit.WebViewClient
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -65,6 +66,12 @@ fun interface PreviewResourceLoader {
 
     /** changes whenever a 3D model of the wiki changes; the page then looks at the versions of its models again */
     val modelGeneration: Flow<Int> get() = flowOf(0)
+
+    /**
+     * Changes whenever a file of the wiki is added, moved or replaced. The page puts it into the addresses of its
+     * images, because the WebView keeps an image, or its failure, for the same address; its missing images load again.
+     */
+    val imageGeneration: Flow<Int> get() = flowOf(0)
 }
 
 /**
@@ -144,6 +151,9 @@ internal fun MarkdownPreview(
 
     val state = remember { PreviewRenderState() }
     val modelGeneration by resourceLoader.modelGeneration.collectAsState(initial = 0)
+    val imageGeneration by resourceLoader.imageGeneration.collectAsState(initial = 0)
+    // the page asks for it while it renders, off the main thread
+    val currentImageGeneration = remember { AtomicInteger() }
 
     val webView = remember {
         WebView(context).apply {
@@ -200,6 +210,10 @@ internal fun MarkdownPreview(
                     mainHandler.post { currentOnImageClicked(src) }
                 }
 
+                /** synchronous: the page asks while it renders, and when an image fails */
+                @JavascriptInterface
+                fun imageGeneration(): Int = currentImageGeneration.get()
+
                 /** synchronous: the page asks while it renders */
                 @JavascriptInterface
                 fun modelVersion(url: String): String {
@@ -255,6 +269,11 @@ internal fun MarkdownPreview(
     }
 
     LaunchedEffect(modelGeneration) { webView.refreshModels() }
+
+    LaunchedEffect(imageGeneration) {
+        currentImageGeneration.set(imageGeneration)
+        webView.retryMissingImages()
+    }
 
     DisposableEffect(webView) {
         onDispose {
@@ -381,6 +400,10 @@ private fun WebView.setBottomSpace(dp: Int) {
 
 private fun WebView.refreshModels() {
     evaluateJavascript("window.MkDocsPreview && MkDocsPreview.refreshModels()", null)
+}
+
+private fun WebView.retryMissingImages() {
+    evaluateJavascript("window.MkDocsPreview && MkDocsPreview.retryMissingImages()", null)
 }
 
 private fun WebView.renderMarkdown(text: String) {

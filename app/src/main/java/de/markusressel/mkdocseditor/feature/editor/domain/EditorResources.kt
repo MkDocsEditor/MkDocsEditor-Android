@@ -15,6 +15,7 @@ import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeTextDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -68,6 +69,8 @@ internal class EditorResources @Inject constructor(
     fun previewResourceLoader(tree: StateFlow<WikiTree?>) = object : PreviewResourceLoader {
         override val modelGeneration = tree.map { modelVersionsOf(it) }.distinctUntilChanged().withIndex().map { it.index }
 
+        override val imageGeneration = imageGenerationOf(tree)
+
         override fun modelVersion(encodedPath: String): String? {
             val current = tree.value ?: return null
             val resource = (current.resolve(current.root, encodedPath) as? WikiItem.Resource)?.resource ?: return null
@@ -102,4 +105,15 @@ internal fun modelVersionsOf(tree: WikiTree?): List<String> {
     }
     collect(tree.root)
     return versions
+}
+
+/** counts up whenever a file of the wiki is added, moved or replaced, see [PreviewResourceLoader.imageGeneration] */
+internal fun imageGenerationOf(tree: Flow<WikiTree?>): Flow<Int> =
+    tree.map { resourceVersionsOf(it) }.distinctUntilChanged().withIndex().map { it.index }
+
+/** the paths and versions of the files in [tree]; they change whenever a file is added, moved or replaced */
+internal fun resourceVersionsOf(tree: WikiTree?): Set<String> {
+    if (tree == null) return emptySet()
+    return tree.allItems().filterIsInstance<WikiItem.Resource>()
+        .mapTo(HashSet()) { "${tree.pathOf(it)} ${it.resource.modtime.time}" }
 }

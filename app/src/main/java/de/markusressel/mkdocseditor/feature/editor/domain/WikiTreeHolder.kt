@@ -5,8 +5,10 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.DataRepository
 import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.FileBrowserViewModel.Companion.ROOT_SECTION_ID
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.conflate
 import org.mobilenativefoundation.store.store5.impl.extensions.fresh
 import org.mobilenativefoundation.store.store5.impl.extensions.get
 import javax.inject.Inject
@@ -70,5 +72,15 @@ internal class WikiTreeHolder(
             return null
         }
         return WikiTree(root).also { _tree.value = it }
+    }
+
+    /**
+     * Loads the tree from the server again on each of [changes], until cancelled. Changes that come in while it loads
+     * make one more load.
+     *
+     * @param onRefreshed called with each tree that loaded
+     */
+    suspend fun follow(changes: Flow<Unit>, onRefreshed: (WikiTree) -> Unit = {}) {
+        changes.conflate().collect { refresh()?.let(onRefreshed) }
     }
 }
