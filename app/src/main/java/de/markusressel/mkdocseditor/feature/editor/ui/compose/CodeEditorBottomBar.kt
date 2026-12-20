@@ -1,12 +1,16 @@
 package de.markusressel.mkdocseditor.feature.editor.ui.compose
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -23,6 +27,7 @@ import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.FormatStrikethrough
 import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.TableChart
@@ -34,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,22 +84,20 @@ internal fun CodeEditorBottomBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (!uiState.editModeActive && !uiState.editModeOpening) return@Row
-            ToolbarButton(Icons.Default.FormatBold, R.string.format_bold) { format(FormatAction.Bold) }
-            ToolbarButton(Icons.Default.FormatItalic, R.string.format_italic) { format(FormatAction.Italic) }
-            ToolbarButton(Icons.Default.FormatStrikethrough, R.string.format_strikethrough) { format(FormatAction.Strikethrough) }
-            ToolbarButton(Icons.Default.Code, R.string.format_inline_code) { format(FormatAction.InlineCode) }
-            ToolbarButton(Icons.Default.DataObject, R.string.format_code_block) { format(FormatAction.CodeBlock) }
-            HeadingButton(onSelected = { format(FormatAction.Heading(it)) })
-            ToolbarButton(Icons.AutoMirrored.Default.FormatListBulleted, R.string.format_bullet_list) { format(FormatAction.BulletList) }
-            ToolbarButton(Icons.Default.FormatListNumbered, R.string.format_numbered_list) { format(FormatAction.NumberedList) }
-            ToolbarButton(Icons.Default.Checklist, R.string.format_task_list) { format(FormatAction.TaskList) }
-            ToolbarButton(Icons.Default.FormatQuote, R.string.format_quote) { format(FormatAction.Quote) }
-            ToolbarButton(Icons.Default.Link, R.string.format_link) { onUiEvent(CodeEditorViewModel.UiEvent.InsertLinkClicked) }
-            ToolbarButton(Icons.Default.Image, R.string.format_image) { onUiEvent(CodeEditorViewModel.UiEvent.InsertImageClicked) }
-            ToolbarButton(Icons.Default.AttachFile, R.string.format_resource) { onUiEvent(CodeEditorViewModel.UiEvent.InsertFileReferenceClicked) }
-            ToolbarButton(Icons.Default.TableChart, R.string.format_table) { format(FormatAction.Table) }
-            AdmonitionButton(onSelected = { format(FormatAction.Admonition(it)) })
-            ToolbarButton(Icons.Default.HorizontalRule, R.string.format_horizontal_rule) { format(FormatAction.HorizontalRule) }
+            ToolbarGroups.forEachIndexed { index, group ->
+                if (index > 0) GroupDivider()
+                group.forEach { item -> ToolbarItemButton(item, format, onUiEvent) }
+            }
+        }
+
+        if (uiState.editModeActive || uiState.editModeOpening) {
+            val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+                if (uris.isNotEmpty()) onUiEvent(CodeEditorViewModel.UiEvent.AppendImagesPicked(uris))
+            }
+            // outside of the scrolling row, so adding images never needs a scroll
+            ToolbarButton(Icons.Default.AddPhotoAlternate, R.string.append_images, enabled = !uiState.uploading) {
+                pickImages.launch("image/*")
+            }
         }
 
         Spacer(modifier = Modifier.width(8.dp))
@@ -108,13 +112,74 @@ internal fun CodeEditorBottomBar(
     }
 }
 
+/** the buttons of the toolbar */
+internal enum class ToolbarItem {
+    Image, Link, File,
+    Heading, BulletList, TaskList, NumberedList,
+    Bold, Italic, InlineCode, Strikethrough,
+    Quote, CodeBlock, Table, Admonition, HorizontalRule,
+}
+
+/**
+ * The order of the toolbar, in groups by task, the most used first, so they show without a scroll on a phone. The
+ * order is fixed on purpose: buttons that move break the muscle memory. Each group is set apart by a divider.
+ */
+internal val ToolbarGroups: List<List<ToolbarItem>> = listOf(
+    // pickers for what goes into the page; adding images is by far the most common task
+    listOf(ToolbarItem.Image, ToolbarItem.Link, ToolbarItem.File),
+    // the structure of a page
+    listOf(ToolbarItem.Heading, ToolbarItem.BulletList, ToolbarItem.TaskList, ToolbarItem.NumberedList),
+    // inline formats, which mostly need a selection first
+    listOf(ToolbarItem.Bold, ToolbarItem.Italic, ToolbarItem.InlineCode, ToolbarItem.Strikethrough),
+    // blocks that are rarely needed
+    listOf(ToolbarItem.Quote, ToolbarItem.CodeBlock, ToolbarItem.Table, ToolbarItem.Admonition, ToolbarItem.HorizontalRule),
+)
+
 @Composable
-private fun ToolbarButton(icon: ImageVector, description: Int, onClick: () -> Unit) {
-    IconButton(onClick = onClick) {
+private fun ToolbarItemButton(
+    item: ToolbarItem,
+    format: (FormatAction) -> Unit,
+    onUiEvent: (CodeEditorViewModel.UiEvent) -> Unit,
+) {
+    when (item) {
+        ToolbarItem.Image -> ToolbarButton(Icons.Default.Image, R.string.format_image) { onUiEvent(CodeEditorViewModel.UiEvent.InsertImageClicked) }
+        ToolbarItem.Link -> ToolbarButton(Icons.Default.Link, R.string.format_link) { onUiEvent(CodeEditorViewModel.UiEvent.InsertLinkClicked) }
+        ToolbarItem.File -> ToolbarButton(Icons.Default.AttachFile, R.string.format_resource) { onUiEvent(CodeEditorViewModel.UiEvent.InsertFileReferenceClicked) }
+        ToolbarItem.Heading -> HeadingButton(onSelected = { format(FormatAction.Heading(it)) })
+        ToolbarItem.BulletList -> ToolbarButton(Icons.AutoMirrored.Default.FormatListBulleted, R.string.format_bullet_list) { format(FormatAction.BulletList) }
+        ToolbarItem.TaskList -> ToolbarButton(Icons.Default.Checklist, R.string.format_task_list) { format(FormatAction.TaskList) }
+        ToolbarItem.NumberedList -> ToolbarButton(Icons.Default.FormatListNumbered, R.string.format_numbered_list) { format(FormatAction.NumberedList) }
+        ToolbarItem.Bold -> ToolbarButton(Icons.Default.FormatBold, R.string.format_bold) { format(FormatAction.Bold) }
+        ToolbarItem.Italic -> ToolbarButton(Icons.Default.FormatItalic, R.string.format_italic) { format(FormatAction.Italic) }
+        ToolbarItem.InlineCode -> ToolbarButton(Icons.Default.Code, R.string.format_inline_code) { format(FormatAction.InlineCode) }
+        ToolbarItem.Strikethrough -> ToolbarButton(Icons.Default.FormatStrikethrough, R.string.format_strikethrough) { format(FormatAction.Strikethrough) }
+        ToolbarItem.Quote -> ToolbarButton(Icons.Default.FormatQuote, R.string.format_quote) { format(FormatAction.Quote) }
+        ToolbarItem.CodeBlock -> ToolbarButton(Icons.Default.DataObject, R.string.format_code_block) { format(FormatAction.CodeBlock) }
+        ToolbarItem.Table -> ToolbarButton(Icons.Default.TableChart, R.string.format_table) { format(FormatAction.Table) }
+        ToolbarItem.Admonition -> AdmonitionButton(onSelected = { format(FormatAction.Admonition(it)) })
+        ToolbarItem.HorizontalRule -> ToolbarButton(Icons.Default.HorizontalRule, R.string.format_horizontal_rule) { format(FormatAction.HorizontalRule) }
+    }
+}
+
+/** sets the groups of the toolbar apart, so they can be told without labels */
+@Composable
+private fun GroupDivider() {
+    VerticalDivider(
+        modifier = Modifier
+            .padding(horizontal = 6.dp)
+            .height(28.dp),
+        thickness = 1.5.dp,
+        color = MaterialTheme.colorScheme.outline,
+    )
+}
+
+@Composable
+private fun ToolbarButton(icon: ImageVector, description: Int, enabled: Boolean = true, onClick: () -> Unit) {
+    IconButton(onClick = onClick, enabled = enabled) {
         Icon(
             imageVector = icon,
             contentDescription = stringResource(description),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
         )
     }
 }

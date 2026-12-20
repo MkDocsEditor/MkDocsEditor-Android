@@ -202,7 +202,7 @@ class EditorScreenStateTest {
     fun `the layout of the edit mode is there while it opens`() {
         show(CodeEditorViewModel.initialUiState(editModeOpening = true))
 
-        composeRule.onNodeWithContentDescription("Bold").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Image").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Rendered page hidden, tap to show it below the editor").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Edit").assertDoesNotExist()
     }

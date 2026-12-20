@@ -157,6 +157,8 @@
     <string name="resource_picker_take_photo">Take photo</string>
     <string name="resource_picker_choose_folder">Choose the folder</string>
     <string name="upload_failed">Upload failed: %1$s</string>
+    <string name="append_images">Add images at the end</string>
+    <string name="append_images_offline">Adding images needs the page on the server. Try again when connected.</string>
     <string name="transfer_uploading">Uploading %1$s</string>
     <string name="transfer_downloading">Downloading %1$s</string>
     <string name="transfer_size">%1$s of %2$s</string>

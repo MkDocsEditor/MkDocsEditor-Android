@@ -63,6 +63,8 @@ fun interface PhotoUriFactory {
  *
  * @param selection the selected text, which becomes the alt text
  * @param imagesOnly whether the wiki tab starts with only images listed
+ * @param startTab the tab shown first
+ * @param onTabChange the user chose another tab
  * @param uploading true while an upload runs
  * @param uploadProgress how far the upload of the current file is, null before it starts
  * @param onCancelUpload ends the upload, nothing is inserted then
@@ -83,7 +85,8 @@ internal fun ResourcePickerDialog(
     onInsert: (String) -> Unit,
     onUpload: (sectionId: String, uris: List<Uri>, altText: String) -> Unit,
     onDismiss: () -> Unit,
-    startOnUpload: Boolean = false,
+    startTab: ResourcePickerTab = ResourcePickerTab.WIKI,
+    onTabChange: (ResourcePickerTab) -> Unit = {},
     uploadProgress: TransferProgress? = null,
     onCancelUpload: (() -> Unit)? = null,
     imageMaxWidth: Int? = null,
@@ -94,7 +97,7 @@ internal fun ResourcePickerDialog(
     val fromPath = tree.pathOf(WikiItem.Document(document))
     val pageFolder = tree.parentOfDocument(documentId)?.id ?: tree.root.id
 
-    var tab by rememberSaveable { mutableStateOf(if (startOnUpload) TAB_UPLOAD else TAB_WIKI) }
+    var tab by rememberSaveable { mutableStateOf(startTab) }
     var altText by rememberSaveable { mutableStateOf(selection) }
     var onlyImages by rememberSaveable { mutableStateOf(imagesOnly) }
     var browseSection by rememberSaveable { mutableStateOf(pageFolder) }
@@ -128,12 +131,15 @@ internal fun ResourcePickerDialog(
     PickerScaffold(
         title = stringResource(R.string.resource_picker_title),
         tabs = listOf(
-            TAB_WIKI to stringResource(R.string.picker_tab_wiki),
-            TAB_UPLOAD to stringResource(R.string.picker_tab_upload),
-            TAB_WEB to stringResource(R.string.picker_tab_web),
+            ResourcePickerTab.WIKI.key to stringResource(R.string.picker_tab_wiki),
+            ResourcePickerTab.UPLOAD.key to stringResource(R.string.picker_tab_upload),
+            ResourcePickerTab.WEB.key to stringResource(R.string.picker_tab_web),
         ),
-        selectedTab = tab,
-        onTabSelected = { tab = it },
+        selectedTab = tab.key,
+        onTabSelected = { key ->
+            tab = ResourcePickerTab.entries.first { it.key == key }
+            onTabChange(tab)
+        },
         onDismiss = onDismiss,
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -155,7 +161,7 @@ internal fun ResourcePickerDialog(
                 },
             )
             when (tab) {
-                TAB_WIKI -> {
+                ResourcePickerTab.WIKI -> {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -183,7 +189,7 @@ internal fun ResourcePickerDialog(
                     )
                 }
 
-                TAB_UPLOAD -> {
+                ResourcePickerTab.UPLOAD -> {
                     val path = tree.section(uploadSection)?.let { tree.pathOf(it) } ?: ""
                     Text(
                         text = stringResource(
@@ -338,6 +344,10 @@ private val ImageSizePreset.label: Int
         ImageSizePreset.Original -> R.string.image_size_original
     }
 
-private const val TAB_WIKI = "wiki"
-private const val TAB_UPLOAD = "upload"
-private const val TAB_WEB = "web"
+/** the tabs of [ResourcePickerDialog] */
+internal enum class ResourcePickerTab {
+    WIKI, UPLOAD, WEB;
+
+    /** in the test tag of the tab */
+    val key: String get() = name.lowercase()
+}

@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import de.markusressel.mkdocseditor.feature.common.ui.compose.TransferProgressBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Text
@@ -234,6 +235,12 @@ internal fun CodeEditorScreenContent(
             val lastVisibleState = remember { mutableStateOf(uiState) }
             if (uiState.isBottomAppBarVisible) lastVisibleState.value = uiState
             Column {
+                // adding images at the end has no dialog to show the upload in
+                if (uiState.uploading && uiState.currentDialogState !is CodeEditorViewModel.DialogState.ResourcePicker) {
+                    uiState.uploadProgress?.let {
+                        TransferProgressBar(progress = it, onCancel = { onUiEvent(CodeEditorViewModel.UiEvent.CancelUploadClicked) })
+                    } ?: LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
                 AnimatedVisibility(
                     visible = uiState.isBottomAppBarVisible,
                     enter = expandVertically(tween(EDITOR_MODE_ANIMATION_MS), expandFrom = Alignment.Top),

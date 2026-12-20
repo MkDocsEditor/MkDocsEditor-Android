@@ -357,6 +357,12 @@ internal class EditorTextController(
         apply(MarkdownFormatting.insertSnippets(text, selection.max, snippets))
     }
 
+    /** appends snippets at the end of the text, each as a paragraph of its own; the cursor stays where it is */
+    fun appendParagraphs(snippets: List<String>) {
+        val selection = selection
+        apply(MarkdownFormatting.appendParagraphs(text, selection.start, selection.end, snippets))
+    }
+
     /** replaces a range of [text] */
     fun replace(start: Int, end: Int, replacement: String) {
         apply(MarkdownFormatting.replaceSelection(text, start, end, replacement))

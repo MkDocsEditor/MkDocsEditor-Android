@@ -1,6 +1,9 @@
 package de.markusressel.mkdocseditor.feature.editor
 
 import android.app.Application
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -11,6 +14,8 @@ import de.markusressel.mkdocseditor.feature.editor.domain.FormatAction
 import de.markusressel.mkdocseditor.feature.editor.ui.CodeEditorViewModel
 import de.markusressel.mkdocseditor.feature.editor.ui.CodeEditorViewModel.UiEvent
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.CodeEditorBottomBar
+import de.markusressel.mkdocseditor.feature.editor.ui.compose.ToolbarGroups
+import de.markusressel.mkdocseditor.feature.editor.ui.compose.ToolbarItem
 import de.markusressel.mkdocseditor.feature.theme.MkDocsEditorTheme
 import de.markusressel.mkdocseditor.ui.fragment.base.FabConfig
 import org.junit.Rule
@@ -28,9 +33,12 @@ class CodeEditorBottomBarTest {
 
     private val events = mutableListOf<UiEvent>()
 
-    private fun setContent() = composeRule.setContent {
+    private fun setContent(uploading: Boolean = false) = composeRule.setContent {
         MkDocsEditorTheme {
-            CodeEditorBottomBar(uiState = CodeEditorViewModel.UiState(editModeActive = true), onUiEvent = { events += it })
+            CodeEditorBottomBar(
+                uiState = CodeEditorViewModel.UiState(editModeActive = true, uploading = uploading),
+                onUiEvent = { events += it },
+            )
         }
     }
 
@@ -52,6 +60,7 @@ class CodeEditorBottomBarTest {
             "Quote" to UiEvent.FormatClicked(FormatAction.Quote),
             "Link" to UiEvent.InsertLinkClicked,
             "Image" to UiEvent.InsertImageClicked,
+            "Insert file" to UiEvent.InsertFileReferenceClicked,
             "Table" to UiEvent.FormatClicked(FormatAction.Table),
             "Horizontal rule" to UiEvent.FormatClicked(FormatAction.HorizontalRule),
         )
@@ -76,5 +85,23 @@ class CodeEditorBottomBarTest {
             ),
             events,
         )
+    }
+
+    @Test
+    fun `the toolbar starts with the pickers, and each button is in one group`() {
+        assertEquals(listOf(ToolbarItem.Image, ToolbarItem.Link, ToolbarItem.File), ToolbarGroups.first())
+        assertEquals(ToolbarItem.entries.sorted(), ToolbarGroups.flatten().sorted())
+    }
+
+    @Test
+    fun `adding images at the end needs no scroll`() {
+        setContent()
+        composeRule.onNodeWithContentDescription("Add images at the end").assertIsDisplayed().assertIsEnabled()
+    }
+
+    @Test
+    fun `adding images at the end is off while an upload runs`() {
+        setContent(uploading = true)
+        composeRule.onNodeWithContentDescription("Add images at the end").assertIsNotEnabled()
     }
 }
