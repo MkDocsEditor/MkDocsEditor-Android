@@ -3,6 +3,8 @@ package de.markusressel.mkdocseditor.feature.editor
 import de.markusressel.mkdocseditor.feature.editor.domain.imageGenerationOf
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -10,6 +12,7 @@ import kotlinx.coroutines.test.runTest
 import java.util.Date
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 
 class ImageGenerationTest {
 
@@ -28,7 +31,7 @@ class ImageGenerationTest {
     @Test
     fun `missing images load again when a file is moved or replaced, not when only pages change`() = runTest {
         val trees = MutableStateFlow<WikiTree?>(tree())
-        val generations = mutableListOf<Int>()
+        val generations = mutableListOf<String>()
         val collecting = launch(UnconfinedTestDispatcher(testScheduler)) { imageGenerationOf(trees).toList(generations) }
 
         trees.value = tree(pages = 2)
@@ -36,6 +39,17 @@ class ImageGenerationTest {
         trees.value = tree(photoFolder = "img", photoTime = 1000)
         collecting.cancel()
 
-        assertEquals(listOf(0, 1, 2), generations)
+        assertEquals(3, generations.size)
+        assertEquals(3, generations.toSet().size)
+    }
+
+    @Test
+    fun `the same files give the same addresses in every preview, other files never`() = runTest {
+        val first = imageGenerationOf(flowOf(tree(photoFolder = "img"))).first()
+        val again = imageGenerationOf(flowOf(tree(photoFolder = "img"))).first()
+        val moved = imageGenerationOf(flowOf(tree())).first()
+
+        assertEquals(first, again)
+        assertNotEquals(first, moved)
     }
 }

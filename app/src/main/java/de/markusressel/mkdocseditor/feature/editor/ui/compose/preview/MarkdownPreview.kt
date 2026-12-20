@@ -11,7 +11,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import android.webkit.WebViewClient
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -68,10 +68,11 @@ fun interface PreviewResourceLoader {
     val modelGeneration: Flow<Int> get() = flowOf(0)
 
     /**
-     * Changes whenever a file of the wiki is added, moved or replaced. The page puts it into the addresses of its
-     * images, because the WebView keeps an image, or its failure, for the same address; its missing images load again.
+     * Changes whenever a file of the wiki is added, moved or replaced, and is the same for the same files. The page puts
+     * it into the addresses of its images, because the WebView keeps an image, or its failure, for the same address;
+     * its missing images load again.
      */
-    val imageGeneration: Flow<Int> get() = flowOf(0)
+    val imageGeneration: Flow<String> get() = flowOf("")
 }
 
 /**
@@ -151,9 +152,9 @@ internal fun MarkdownPreview(
 
     val state = remember { PreviewRenderState() }
     val modelGeneration by resourceLoader.modelGeneration.collectAsState(initial = 0)
-    val imageGeneration by resourceLoader.imageGeneration.collectAsState(initial = 0)
+    val imageGeneration by resourceLoader.imageGeneration.collectAsState(initial = "")
     // the page asks for it while it renders, off the main thread
-    val currentImageGeneration = remember { AtomicInteger() }
+    val currentImageGeneration = remember { AtomicReference("") }
 
     val webView = remember {
         WebView(context).apply {
@@ -212,7 +213,7 @@ internal fun MarkdownPreview(
 
                 /** synchronous: the page asks while it renders, and when an image fails */
                 @JavascriptInterface
-                fun imageGeneration(): Int = currentImageGeneration.get()
+                fun imageGeneration(): String = currentImageGeneration.get()
 
                 /** synchronous: the page asks while it renders */
                 @JavascriptInterface

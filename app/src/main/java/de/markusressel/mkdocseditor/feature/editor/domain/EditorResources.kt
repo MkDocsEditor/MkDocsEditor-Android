@@ -24,6 +24,7 @@ import kotlinx.coroutines.runBlocking
 import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionData
 import de.markusressel.mkdocseditor.feature.resource.domain.version
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 import javax.inject.Inject
 
 private const val THUMBNAIL_SIZE_PX = 128
@@ -107,9 +108,18 @@ internal fun modelVersionsOf(tree: WikiTree?): List<String> {
     return versions
 }
 
-/** counts up whenever a file of the wiki is added, moved or replaced, see [PreviewResourceLoader.imageGeneration] */
-internal fun imageGenerationOf(tree: Flow<WikiTree?>): Flow<Int> =
-    tree.map { resourceVersionsOf(it) }.distinctUntilChanged().withIndex().map { it.index }
+/**
+ * A hash of the files of the wiki, see [PreviewResourceLoader.imageGeneration]. It comes from the files, not from a
+ * count: a count starts again for each preview, and an address seen before could then stand for other files.
+ */
+internal fun imageGenerationOf(tree: Flow<WikiTree?>): Flow<String> =
+    tree.map { imageGenerationOf(resourceVersionsOf(it)) }.distinctUntilChanged()
+
+private fun imageGenerationOf(versions: Set<String>): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    versions.sorted().forEach { digest.update(it.toByteArray()); digest.update(0) }
+    return digest.digest().take(8).joinToString("") { "%02x".format(it) }
+}
 
 /** the paths and versions of the files in [tree]; they change whenever a file is added, moved or replaced */
 internal fun resourceVersionsOf(tree: WikiTree?): Set<String> {
