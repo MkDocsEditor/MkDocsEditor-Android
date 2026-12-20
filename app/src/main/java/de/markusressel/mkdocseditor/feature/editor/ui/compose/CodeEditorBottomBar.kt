@@ -115,9 +115,9 @@ internal fun CodeEditorBottomBar(
 /** the buttons of the toolbar */
 internal enum class ToolbarItem {
     Image, Link, File,
-    Heading, BulletList, TaskList, NumberedList,
-    Bold, Italic, InlineCode, Strikethrough,
-    Quote, CodeBlock, Table, Admonition, HorizontalRule,
+    Heading, BulletList, NumberedList, TaskList,
+    Bold, InlineCode, Italic, Strikethrough,
+    Table, CodeBlock, Admonition, Quote, HorizontalRule,
 }
 
 /**
@@ -127,12 +127,12 @@ internal enum class ToolbarItem {
 internal val ToolbarGroups: List<List<ToolbarItem>> = listOf(
     // pickers for what goes into the page; adding images is by far the most common task
     listOf(ToolbarItem.Image, ToolbarItem.Link, ToolbarItem.File),
-    // the structure of a page
-    listOf(ToolbarItem.Heading, ToolbarItem.BulletList, ToolbarItem.TaskList, ToolbarItem.NumberedList),
+    // the structure of a page; within the groups, the order follows how many pages of the family wiki use each one
+    listOf(ToolbarItem.Heading, ToolbarItem.BulletList, ToolbarItem.NumberedList, ToolbarItem.TaskList),
     // inline formats, which mostly need a selection first
-    listOf(ToolbarItem.Bold, ToolbarItem.Italic, ToolbarItem.InlineCode, ToolbarItem.Strikethrough),
-    // blocks that are rarely needed
-    listOf(ToolbarItem.Quote, ToolbarItem.CodeBlock, ToolbarItem.Table, ToolbarItem.Admonition, ToolbarItem.HorizontalRule),
+    listOf(ToolbarItem.Bold, ToolbarItem.InlineCode, ToolbarItem.Italic, ToolbarItem.Strikethrough),
+    // blocks that are needed less often
+    listOf(ToolbarItem.Table, ToolbarItem.CodeBlock, ToolbarItem.Admonition, ToolbarItem.Quote, ToolbarItem.HorizontalRule),
 )
 
 @Composable
@@ -147,8 +147,8 @@ private fun ToolbarItemButton(
         ToolbarItem.File -> ToolbarButton(Icons.Default.AttachFile, R.string.format_resource) { onUiEvent(CodeEditorViewModel.UiEvent.InsertFileReferenceClicked) }
         ToolbarItem.Heading -> HeadingButton(onSelected = { format(FormatAction.Heading(it)) })
         ToolbarItem.BulletList -> ToolbarButton(Icons.AutoMirrored.Default.FormatListBulleted, R.string.format_bullet_list) { format(FormatAction.BulletList) }
-        ToolbarItem.TaskList -> ToolbarButton(Icons.Default.Checklist, R.string.format_task_list) { format(FormatAction.TaskList) }
         ToolbarItem.NumberedList -> ToolbarButton(Icons.Default.FormatListNumbered, R.string.format_numbered_list) { format(FormatAction.NumberedList) }
+        ToolbarItem.TaskList -> ToolbarButton(Icons.Default.Checklist, R.string.format_task_list) { format(FormatAction.TaskList) }
         ToolbarItem.Bold -> ToolbarButton(Icons.Default.FormatBold, R.string.format_bold) { format(FormatAction.Bold) }
         ToolbarItem.Italic -> ToolbarButton(Icons.Default.FormatItalic, R.string.format_italic) { format(FormatAction.Italic) }
         ToolbarItem.InlineCode -> ToolbarButton(Icons.Default.Code, R.string.format_inline_code) { format(FormatAction.InlineCode) }
