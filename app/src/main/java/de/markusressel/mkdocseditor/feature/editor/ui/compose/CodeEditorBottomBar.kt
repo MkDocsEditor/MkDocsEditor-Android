@@ -94,8 +94,9 @@ internal fun CodeEditorBottomBar(
             val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
                 if (uris.isNotEmpty()) onUiEvent(CodeEditorViewModel.UiEvent.AppendImagesPicked(uris))
             }
-            // outside of the scrolling row, so adding images never needs a scroll
-            ToolbarButton(Icons.Default.AddPhotoAlternate, R.string.append_images, enabled = !uiState.uploading) {
+            // outside of the scrolling row, so adding images never needs a scroll; while the edit mode opens there is
+            // no document to add them to yet
+            ToolbarButton(Icons.Default.AddPhotoAlternate, R.string.append_images, enabled = uiState.editModeActive && !uiState.uploading) {
                 pickImages.launch("image/*")
             }
         }

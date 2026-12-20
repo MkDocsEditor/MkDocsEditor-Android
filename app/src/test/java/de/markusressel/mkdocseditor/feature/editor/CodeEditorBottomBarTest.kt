@@ -33,10 +33,10 @@ class CodeEditorBottomBarTest {
 
     private val events = mutableListOf<UiEvent>()
 
-    private fun setContent(uploading: Boolean = false) = composeRule.setContent {
+    private fun setContent(uploading: Boolean = false, opening: Boolean = false) = composeRule.setContent {
         MkDocsEditorTheme {
             CodeEditorBottomBar(
-                uiState = CodeEditorViewModel.UiState(editModeActive = true, uploading = uploading),
+                uiState = CodeEditorViewModel.UiState(editModeActive = !opening, editModeOpening = opening, uploading = uploading),
                 onUiEvent = { events += it },
             )
         }
@@ -102,6 +102,12 @@ class CodeEditorBottomBarTest {
     @Test
     fun `adding images at the end is off while an upload runs`() {
         setContent(uploading = true)
+        composeRule.onNodeWithContentDescription("Add images at the end").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `adding images at the end waits until the edit mode is open`() {
+        setContent(opening = true)
         composeRule.onNodeWithContentDescription("Add images at the end").assertIsNotEnabled()
     }
 }
