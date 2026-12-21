@@ -184,19 +184,17 @@ internal class PendingRegistrations(
             failure = { Result.error(it) },
         )
 
+    /** the results are in the order of the items: one about a malformed item may not even carry its reservation id */
     private suspend fun apply(batch: List<StagedUpload>, results: List<ReservationResultModel>) {
-        val sent = batch.associateBy { it.reservationId }
         if (results.size != batch.size) Timber.w { "${batch.size} files registered, ${results.size} results" }
-        results.forEach { result ->
-            val upload = sent[result.reservationId] ?: run {
-                Timber.w { "A result for a file that was not registered: ${result.reservationId}" }
-                return@forEach
+        batch.zip(results).forEach { (upload, result) ->
+            if (result.reservationId != upload.reservationId) {
+                Timber.w { "The result for ${upload.reservationId} names ${result.reservationId}" }
             }
             applyResult(upload, result)
         }
         // a file without a result would be registered again at every connect: it waits like after an error
-        val answered = results.mapTo(HashSet()) { it.reservationId }
-        batch.filter { it.reservationId !in answered }.forEach { missing ->
+        batch.drop(results.size).forEach { missing ->
             Timber.e { "The server gave no result for ${missing.reservationId}" }
             store.update(missing.reservationId) { current ->
                 if (current.revision != missing.revision) current else current.failed(clock())
@@ -232,8 +230,8 @@ internal class PendingRegistrations(
                     // a bug of this app: the same item would get the same answer again
                     result.reason == ReservationReason.INVALID -> {
                         Timber.e { "The server found ${sent.reservationId} malformed, field ${result.field}: ${result.message}" }
-                        // the field is what the user can report, see rejectionText
-                        current.copy(state = StagedState.Rejected, reason = result.reason, message = result.field ?: result.message)
+                        // the field is what the user can report, see rejectionText; the server's text is in the log
+                        current.copy(state = StagedState.Rejected, reason = result.reason, message = result.field)
                     }
                     else -> current.copy(state = StagedState.Rejected, reason = result.reason, message = result.message)
                 }
