@@ -8,6 +8,7 @@ import java.nio.file.StandardCopyOption
 import java.util.Date
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /** The forms in which a file of the server is kept on the device */
 sealed class ResourceVariant {
@@ -68,13 +69,13 @@ class ResourceFiles(
     fun has(id: String, modtime: Date, variant: ResourceVariant): Boolean = file(id, modtime, variant).isFile
 
     /**
-     * A new file to download into, outside the lock; [moveIn] takes it, or the caller deletes it. Its name holds the
-     * time it was made, which [moveIn] takes for the start of the download.
+     * A new file to download into, outside the lock; [moveIn] takes it, or the caller deletes it. When it was made
+     * counts as the start of the download, see [drop].
      */
     fun incoming(): File {
         val directory = File(root, INCOMING)
         directory.mkdirs()
-        return File(directory, "${now()}-${UUID.randomUUID()}")
+        return File(directory, UUID.randomUUID().toString()).also { starts[it.absolutePath] = sequence.incrementAndGet() }
     }
 
     /** whether the directory was removed with [remove]: it takes no files any more */
@@ -89,7 +90,8 @@ class ResourceFiles(
      * @param linkedAt for a prefetched file: the newest change of the pages that link to it, which decides among the
      *   files never shown which go first
      * @param keep versions that must stay while making room, see [evict]
-     * @param startedAt when the download began; by default when [source] was made with [incoming]
+     * @param startedAt when the download began, a value of the same sequence as [incoming] and [drop]; by default when
+     *   [source] was made with [incoming], null for a file not made there
      * @return the kept file; null when the directory was removed meanwhile ([isRemoved]), or when the file was deleted
      *   on the server after the download began ([drop])
      */
@@ -101,7 +103,7 @@ class ResourceFiles(
         shown: Long?,
         keep: Set<String> = emptySet(),
         linkedAt: Long? = null,
-        startedAt: Long = startOf(source),
+        startedAt: Long? = starts.remove(source.absolutePath),
     ): File? {
         val key = keyOf(id, modtime)
         val target = file(id, modtime, variant)
@@ -109,8 +111,9 @@ class ResourceFiles(
             synchronized(lock) {
                 if (root.absolutePath in removed) return null
                 // deleted on the server while it downloaded; a later download is of the file brought back (an undo)
+                // a download whose start is unknown counts as begun before
                 val droppedAt = dropped[root.absolutePath]?.get(id)
-                if (droppedAt != null && startedAt <= droppedAt) return null
+                if (droppedAt != null && (startedAt == null || startedAt <= droppedAt)) return null
                 val directory = target.parentFile!!
                 directory.mkdirs()
                 val sizeBefore = if (target.isFile) target.length() else 0L
@@ -195,7 +198,7 @@ class ResourceFiles(
 
     /** drops every version of a file kept, after it was deleted on the server; a download that ends later is not kept */
     fun drop(id: String) = synchronized(lock) {
-        dropped.getOrPut(root.absolutePath) { ConcurrentHashMap() }[id] = now()
+        dropped.getOrPut(root.absolutePath) { ConcurrentHashMap() }[id] = sequence.incrementAndGet()
         root.listFiles { file -> file.isDirectory && file.name.startsWith("$id@") }.orEmpty().forEach { version ->
             val size = sizeOf(version)
             if (version.deleteRecursively()) {
@@ -215,12 +218,6 @@ class ResourceFiles(
     }
 
     private data class Candidate(val directory: File, val size: Long, val shown: Long, val linked: Long)
-
-    /** the start of a download into a file of [incoming]; now for any other file */
-    private fun startOf(source: File): Long =
-        source.name.substringBefore('-').toLongOrNull() ?: now().also {
-            Timber.w { "No start time in the download ${source.name}, taken as now" }
-        }
 
     private fun currentTotal(): Long = total ?: versions().sumOf { sizeOf(it) }.also { total = it }
 
@@ -278,6 +275,15 @@ class ResourceFiles(
          * docs/stable-ids.md), so only downloads that began before the delete are refused.
          */
         private val dropped = ConcurrentHashMap<String, MutableMap<String, Long>>()
+
+        /**
+         * orders the starts of downloads ([incoming]) and the deletes ([drop]) in this process, unlike the wall clock,
+         * which can go back; both are kept in memory only, like the downloads they compare
+         */
+        private val sequence = AtomicLong()
+
+        /** when each file of [incoming] was made, by path, until [moveIn] takes it */
+        private val starts = ConcurrentHashMap<String, Long>()
 
         /** the directory of a version; ids are at most 64 characters of `[0-9a-z-]` (docs/stable-ids.md) */
         fun keyOf(id: String, modtime: Date): String = "$id@${modtime.time}"

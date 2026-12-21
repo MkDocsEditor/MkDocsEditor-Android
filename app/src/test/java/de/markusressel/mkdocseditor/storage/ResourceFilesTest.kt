@@ -173,6 +173,14 @@ class ResourceFilesTest {
     }
 
     @Test
+    fun `after a delete, a download whose start is unknown is refused`() {
+        files.drop("gone")
+        val elsewhere = Files.createTempFile(root.toPath(), "elsewhere", null).toFile().apply { writeBytes(ByteArray(3)) }
+
+        assertNull(files.moveIn("gone", Date(1), original("g.jpg"), elsewhere, shown = now))
+    }
+
+    @Test
     fun `a file brought back after its delete is kept again`() {
         files.write("back", Date(1), original("b.jpg"), ByteArray(10), shown = now)
         files.drop("back")

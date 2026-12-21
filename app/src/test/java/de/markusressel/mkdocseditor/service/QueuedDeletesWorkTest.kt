@@ -74,3 +74,20 @@ class QueuedDeletesWorkTest {
         assertNull(policyForRequest(listOf(WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED)))
     }
 }
+
+class QueuedDeletesFollowUpTest {
+
+    private val calls = mutableListOf<String>()
+    private val work = object : DeleteWork {
+        override suspend fun request() { calls += "now" }
+        override fun requestAt(time: Long) { calls += "at $time" }
+    }
+
+    @Test
+    fun `a delete due already gets a run right after, one that waits gets a run when it is due`() = kotlinx.coroutines.test.runTest {
+        followUp(work, nextDueAt = 1_000, now = 1_000)
+        followUp(work, nextDueAt = 5_000, now = 1_000)
+
+        assertEquals(listOf("now", "at 5000"), calls)
+    }
+}

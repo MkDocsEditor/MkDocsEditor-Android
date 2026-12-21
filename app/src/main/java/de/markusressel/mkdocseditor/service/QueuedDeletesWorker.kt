@@ -41,12 +41,12 @@ internal class QueuedDeletesWorker @AssistedInject constructor(
     private val work: DeleteWork,
 ) : CoroutineWorker(appContext, workerParams) {
 
+    private val now: () -> Long = System::currentTimeMillis
+
     override suspend fun doWork(): Result = try {
         when (val outcome = send.run()) {
             is QueuedDeletesOutcome.Done -> {
-                // a delete that waits after an error: a run when it is due. Never appended to this work itself, where
-                // the waiting runs would pile up while the delete keeps failing.
-                outcome.nextDueAt?.let { work.requestAt(it) }
+                outcome.nextDueAt?.let { followUp(work, it, now()) }
                 Result.success()
             }
             QueuedDeletesOutcome.Unreachable -> Result.retry()
@@ -57,6 +57,15 @@ internal class QueuedDeletesWorker @AssistedInject constructor(
         Timber.e(e) { "Sending the queued deletes failed" }
         Result.retry()
     }
+}
+
+/**
+ * After a run: a delete due already gets one more run after this one; one that waits after an error gets a run when it
+ * is due. Never appended to the main work itself with a delay, where the waiting runs would pile up while the delete
+ * keeps failing.
+ */
+internal suspend fun followUp(work: DeleteWork, nextDueAt: Long, now: Long) {
+    if (nextDueAt <= now) work.request() else work.requestAt(nextDueAt)
 }
 
 /** Waits until a delete that failed is due again, then starts the [QueuedDeletesWorker] */

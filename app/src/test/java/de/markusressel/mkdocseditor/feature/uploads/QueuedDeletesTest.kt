@@ -352,6 +352,19 @@ class QueuedDeletesTest {
     }
 
     @Test
+    fun `a delete that became due while the run went on is due now, not forgotten`() = runTest {
+        queue()
+        // failed before, due a moment after the run started
+        val late = store.add(store.get(store.all.single().id)!!.copy(id = 0, resourceId = "r2", retryAt = now + 10, failures = 1))
+        api.duringBacklinks = { now += 20 }
+
+        val outcome = assertIs<QueuedDeletesOutcome.Done>(send.run())
+
+        assertEquals(QueuedDeleteState.Queued, store.get(late)!!.state)
+        assertEquals(now, outcome.nextDueAt, "a run that waited for a later time would leave it behind")
+    }
+
+    @Test
     fun `a run with nothing left to wait for needs no other`() = runTest {
         queue()
 

@@ -89,7 +89,8 @@ internal sealed interface QueuedDeletesOutcome {
     /**
      * every due delete got an answer
      *
-     * @param nextDueAt when the earliest delete that waits after an error is due, null without one
+     * @param nextDueAt when the earliest delete still queued is due, at the earliest the end of the run (then it is due
+ * now); null without one
      */
     data class Done(val nextDueAt: Long? = null) : QueuedDeletesOutcome
 
@@ -142,10 +143,12 @@ internal class SendQueuedDeletes(
             }
             if (outcome == Step.Unreachable) return QueuedDeletesOutcome.Unreachable
         }
-        // those that wait after an error; one queued during this run started a run of its own already
+        // every one still queued: those that wait after an error, and those that became due or were queued while this
+        // run went on, which are due now
+        val time = now()
         val nextDueAt = withContext(Dispatchers.IO) { store.ofOwner(current) }
-            .filter { it.state == QueuedDeleteState.Queued && it.retryAt > now() }
-            .minOfOrNull { it.retryAt }
+            .filter { it.state == QueuedDeleteState.Queued }
+            .minOfOrNull { maxOf(it.retryAt, time) }
         return QueuedDeletesOutcome.Done(nextDueAt)
     }
 
