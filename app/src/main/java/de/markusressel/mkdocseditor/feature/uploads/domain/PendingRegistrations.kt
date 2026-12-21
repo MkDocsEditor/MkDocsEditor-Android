@@ -209,7 +209,8 @@ internal class PendingRegistrations(
 
         /**
          * a malformed request (400) or a body above the limit (413) refuses the whole call, nothing was changed. Every
-         * other problem of a single file (`foreign-reservation`, `changed`, `quota`, ...) is a `rejected` result.
+         * problem of a single file (`foreign-reservation`, `changed`, `quota`, ...) is a `rejected` result, and `403`
+         * is about the account (a reader, a read-only token): a failure to try again later, no file is rejected.
          */
         private val REFUSED_CALL = setOf(400, 413)
     }

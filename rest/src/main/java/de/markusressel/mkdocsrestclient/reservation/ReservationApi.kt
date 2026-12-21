@@ -118,15 +118,13 @@ internal fun contentAnswerOf(response: Response): Result<ReservationContentAnswe
         }
 
         status == 200 || status == 201 -> try {
-            val resource = moshi.adapter(ResourceModel::class.java).fromJson(String(response.data, Charsets.UTF_8))
-                ?: throw IOException("No resource in the answer")
-            Result.success(ReservationContentAnswer.Done(resource))
+            Result.success(doneAnswerOf(String(response.data, Charsets.UTF_8)))
         } catch (e: Exception) {
             Result.error(FuelError.wrap(e, response))
         }
 
         // every conflict says what the server has, only `offset` means: go on from there
-        status == 409 && error?.details?.received != null && error?.details?.reason in setOf(null, CONFLICT_OFFSET) ->
+        status == 409 && error?.details?.received != null && error?.details?.reason == CONFLICT_OFFSET ->
             Result.success(ReservationContentAnswer.WrongOffset(error!!.details!!.received!!))
 
         status == 422 -> {
@@ -142,6 +140,23 @@ internal fun contentAnswerOf(response: Response): Result<ReservationContentAnswe
         else -> Result.success(
             ReservationContentAnswer.Refused(status, error?.code, error?.details?.reason, error?.message)
         )
+    }
+}
+
+/**
+ * The body of a finished file: the resource, or the reservation's result (state `done`) when the file has left the
+ * tree meanwhile. Only the result has a `reservationId`.
+ */
+internal fun doneAnswerOf(body: String): ReservationContentAnswer.Done {
+    val fields = moshi.adapter(Map::class.java).fromJson(body) ?: throw IOException("No body in the answer")
+    return if (fields.containsKey("reservationId")) {
+        val result = moshi.adapter(ReservationResultModel::class.java).fromJson(body)
+            ?: throw IOException("No result in the answer")
+        ReservationContentAnswer.Done(resource = result.resource, result = result)
+    } else {
+        val resource = moshi.adapter(ResourceModel::class.java).fromJson(body)
+            ?: throw IOException("No resource in the answer")
+        ReservationContentAnswer.Done(resource)
     }
 }
 

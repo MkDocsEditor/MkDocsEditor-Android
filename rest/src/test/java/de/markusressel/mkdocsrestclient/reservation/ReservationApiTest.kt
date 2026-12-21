@@ -111,7 +111,27 @@ class ReservationApiTest {
 
         val result = api.sendReservationContent("5b0c", file, 0, content.size.toLong(), content.size.toLong()).get()
 
-        assertEquals("4471", assertIs<ReservationContentAnswer.Done>(result).resource.id)
+        assertEquals("4471", assertIs<ReservationContentAnswer.Done>(result).resource?.id)
+    }
+
+    @Test
+    fun `a file that left the tree meanwhile is answered with the result of its reservation`() = runTest {
+        answer(200, """{"reservationId": "5b0c", "state": "done", "path": "garten/bild-3fa2.jpg", "id": "4471", "renamed": false}""")
+
+        val result = assertIs<ReservationContentAnswer.Done>(api.sendReservationContent("5b0c", file, 0, 100, 10_000).get())
+
+        assertNull(result.resource)
+        assertEquals("garten/bild-3fa2.jpg", result.result?.path)
+        assertEquals("4471", result.result?.id)
+    }
+
+    @Test
+    fun `a conflict without a reason is no offset`() = runTest {
+        answer(409, """{"code": "conflict", "message": "?", "details": {"received": 4096}}""")
+
+        val result = assertIs<ReservationContentAnswer.Refused>(api.sendReservationContent("5b0c", file, 0, 100, 10_000).get())
+
+        assertNull(result.reason)
     }
 
     @Test

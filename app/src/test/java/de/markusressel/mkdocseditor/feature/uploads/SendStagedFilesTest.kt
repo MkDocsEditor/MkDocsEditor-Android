@@ -172,6 +172,19 @@ class SendStagedFilesTest {
     }
 
     @Test
+    fun `a file that left the tree right after it was done is dropped all the same`() = runTest {
+        stage("a")
+        api.onChunk = { id, _, _ ->
+            ReservationContentAnswer.Done(resource = null, result = ReservationResultModel(id, ReservationState.DONE, path = "a", id = "id-a"))
+        }
+
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+
+        assertEquals(listOf<Pair<String, ResourceModel?>>("a" to null), completed)
+        assertNull(store.get("a"))
+    }
+
+    @Test
     fun `a folder that became a file rejects the upload`() = runTest {
         stage("a")
         api.onChunk = { _, _, _ -> ReservationContentAnswer.Refused(409, "conflict", "parent-is-file", "a folder is a file now") }

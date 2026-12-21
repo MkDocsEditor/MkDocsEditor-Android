@@ -140,13 +140,17 @@ object ReservationReason {
     const val FOREIGN_ACTOR = "foreign-actor"
     const val HASH_MISMATCH = "hash-mismatch"
 
-    /** `409` to a chunk: the registration was rejected, expired or cancelled; register again */
+    /** `409` to a chunk: the registration was rejected, expired or cancelled; register again with the same id */
     const val STATE = "state"
 
-    /** a rejected registration result: other bytes than the server received already; or a `409` to a chunk */
+    /**
+     * a rejected registration result: the reservation has bytes of another file or is done with another file (its
+     * `received` are those bytes); the stored reservation stays as it was. As a `409` to a chunk: the registration
+     * changed during the upload, register again
+     */
     const val CHANGED = "changed"
 
-    /** `409` to a chunk: another total than registered */
+    /** `409` to a chunk: another total than registered, or more bytes; register again */
     const val SIZE = "size"
 
     /** a rejected registration result: the reservation id belongs to another account */
@@ -158,8 +162,11 @@ sealed interface ReservationContentAnswer {
     /** the chunk arrived (`204`), the server has [received] bytes now */
     data class Received(val received: Long) : ReservationContentAnswer
 
-    /** the file is complete on the server (`201`, or `200` for a file that was done before) */
-    data class Done(val resource: ResourceModel) : ReservationContentAnswer
+    /**
+     * the file is complete on the server (`201`, or `200` for a file that was done before). [resource] is null when the
+     * file left the tree meanwhile (deleted or moved); the server answers with the reservation's result then
+     */
+    data class Done(val resource: ResourceModel?, val result: ReservationResultModel? = null) : ReservationContentAnswer
 
     /** the chunk did not start where the server is (`409`, reason `offset`): go on from [received] */
     data class WrongOffset(val received: Long) : ReservationContentAnswer
@@ -169,7 +176,8 @@ sealed interface ReservationContentAnswer {
 
     /**
      * Any other answer of the server that is not a temporary problem: the reservation is unknown (`404`), the account
-     * may not write (`403`), a conflict with [reason] `state`, `changed`, `size` or `parent-is-file` (`409`), ...
+     * may not write (`403`), a conflict with [reason] `state`, `changed`, `size`, `parent-is-file`, `blocked` or
+     * `invalid-name` (`409`), ...
      */
     data class Refused(val statusCode: Int, val code: String?, val reason: String?, val message: String?) :
         ReservationContentAnswer

@@ -134,10 +134,10 @@ internal class SendStagedFiles(
                 is ReservationContentAnswer.Refused -> {
                     Timber.w { "The server refused ${upload.reservationId}: ${result.statusCode} ${result.code} ${result.reason}" }
                     when {
-                        // the server does not know the reservation, or it expired or changed: register it again with the
-                        // same id, the answer says where it stands
-                        result.statusCode == 404 || result.statusCode == 410 ||
-                            (result.statusCode == 409 && result.reason in REGISTER_AGAIN) ->
+                        // the server does not know the reservation (never registered, or long gone), or it was
+                        // rejected, expired or changed: register it again with the same id, the server decides the path
+                        // anew and its answer says where it stands
+                        result.statusCode == 404 || (result.statusCode == 409 && result.reason in REGISTER_AGAIN) ->
                             store.update(upload.reservationId) { it.restaged() }
                         else -> reject(upload, result.reason ?: reasonOf(result.statusCode), result.message)
                     }
@@ -172,7 +172,8 @@ internal class SendStagedFiles(
 
         private const val MAX_WRONG_OFFSETS = 3
 
-        private val REGISTER_AGAIN = setOf(ReservationReason.STATE, ReservationReason.CHANGED, ReservationReason.SIZE, null)
+        /** `409` reasons that register again; the others (`parent-is-file`, `blocked`, `invalid-name`) need the user */
+        private val REGISTER_AGAIN = setOf(ReservationReason.STATE, ReservationReason.CHANGED, ReservationReason.SIZE)
         private const val MAX_REGISTRATIONS_PER_RUN = 3
     }
 }
