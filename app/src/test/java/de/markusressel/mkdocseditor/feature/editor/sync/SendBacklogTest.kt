@@ -142,4 +142,21 @@ class SendBacklogTest {
 
         assertFalse(CloseCode.TOO_LARGE in closeCodes, "the stale close was dropped")
     }
+
+    @Test
+    fun `a close of the old socket that runs after a new connect does not end the new connection`() {
+        val manager = manager()
+        manager.connect()
+        idleMain()
+
+        // the old socket closes, and the user connects again before the posted close ran
+        socket.socketListener!!.onClosed(CloseCode.GOING_AWAY, null, null)
+        manager.connect()
+        idleMain()
+
+        assertTrue(closeCodes.isEmpty(), "the stale close was dropped: $closeCodes")
+        assertEquals(2, socket.connects)
+        assertTrue(manager.isConnected)
+        assertEquals(2, hellos())
+    }
 }

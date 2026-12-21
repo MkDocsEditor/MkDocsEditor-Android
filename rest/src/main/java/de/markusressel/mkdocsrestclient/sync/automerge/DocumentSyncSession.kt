@@ -856,7 +856,10 @@ class DocumentSyncSession(
         val bytes = Base64.getDecoder().decode(message.syncMessage)
         val splices = current.document.receiveSyncMessage(state, bytes)
         val wasBehind = behindServer
-        behindServer = parseSyncMessageHeads(bytes)?.let { !current.document.hasHeads(it) } ?: false
+        behindServer = parseSyncMessageHeads(bytes)?.let { heads ->
+            // in sync, the usual case: no lookup of the heads in the document
+            heads.toSet() != current.document.headsHex.toSet() && !current.document.hasHeads(heads)
+        } ?: false
         if (splices.isNotEmpty()) {
             markDirty()
             listener.onRemoteChange(
@@ -895,7 +898,8 @@ class DocumentSyncSession(
         val clientId = message.clientId ?: return
         val previous = peers[clientId]
         // the cursors may point into changes still on their way: resolved in the text without them, they would show in the
-        // wrong place until the changes arrive, so the last place stays until then (see behindServer)
+        // wrong place until the changes arrive, so the last place stays until then (see behindServer). A new peer has no
+        // last place: its cursor stays hidden until the changes arrive.
         val resolved = if (behindServer) previous?.resolved.orEmpty() else resolve(message, previous = previous?.resolved)
         peers[clientId] = Peer(message, resolved).also {
             resolveFocus(it, previous = previous?.focus)
@@ -911,7 +915,9 @@ class DocumentSyncSession(
         peers.clear()
         message.peers.forEach { presence ->
             val clientId = presence.clientId ?: return@forEach
-            peers[clientId] = Peer(presence, resolve(presence, previous = null)).also { resolveFocus(it, previous = null) }
+            // hidden while changes are on their way, see onPresence
+            val resolved = if (behindServer) emptyList() else resolve(presence, previous = null)
+            peers[clientId] = Peer(presence, resolved).also { resolveFocus(it, previous = null) }
         }
         notifyPeers()
         ghosts.clear()
@@ -1117,7 +1123,8 @@ class DocumentSyncSession(
     private fun resolvePeers() {
         notifyLastPositions()
         if (ghosts.isNotEmpty()) notifyGhosts()
-        if (peers.isEmpty()) {
+        // the cursors may point into changes still on their way, see onPresence: they resolve once those arrived
+        if (peers.isEmpty() || behindServer) {
             return
         }
         peers.values.forEach {

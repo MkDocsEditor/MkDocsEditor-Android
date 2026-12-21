@@ -111,6 +111,7 @@ class AutomergeDocumentSyncManager(
      * grows with every connect and disconnect: something posted for one connection must not end the next one, a retry
      * of the user in between for example
      */
+    @Volatile
     private var connectionGeneration = 0L
 
     /** a message and its size in UTF-8, measured once */
@@ -178,8 +179,13 @@ class AutomergeDocumentSyncManager(
                 }
             }
 
-            override fun onClosed(code: Int?, httpStatus: Int?, throwable: Throwable?) = post {
-                onConnectionClosed(code, httpStatus, throwable)
+            override fun onClosed(code: Int?, httpStatus: Int?, throwable: Throwable?) {
+                // on the thread of the socket: the connection it belongs to, before a connect of the user can follow
+                val generation = connectionGeneration
+                post {
+                    // a connect in between started another connection, which this close must not end
+                    if (generation == connectionGeneration) onConnectionClosed(code, httpStatus, throwable)
+                }
             }
         })
     }
