@@ -7,20 +7,30 @@ import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.picker.PhotoUriFactory
 import java.io.File
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
 
 /**
- * Where [UploadFilesUseCase] gets its files from
+ * Where [de.markusressel.mkdocseditor.feature.uploads.domain.StageFilesUseCase] gets its files from
  */
 internal interface UploadSource {
-    /** the name and content of a file chosen for an upload */
-    fun read(uri: Uri): Pair<String, ByteArray>
+    /** the name of a file chosen for an upload */
+    fun name(uri: Uri): String
 
-    /** the file reached the server */
-    fun onUploaded(uri: Uri)
+    /** the content of a file chosen for an upload */
+    fun open(uri: Uri): InputStream
+
+    /** the type the app that has the file says it is, null if it says none */
+    fun mimeType(uri: Uri): String?
+
+    /** the size the app that has the file says it has, null if it says none */
+    fun size(uri: Uri): Long? = null
+
+    /** the file is in the staging directory now, the chosen file is not needed for the upload anymore */
+    fun onStaged(uri: Uri)
 }
 
 /**
@@ -38,16 +48,27 @@ internal class EditorFiles @Inject constructor(
         FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(directory, name))
     }
 
-    override fun read(uri: Uri): Pair<String, ByteArray> {
-        val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+    override fun name(uri: Uri): String =
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
         } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
-        val bytes = requireNotNull(contentResolver.openInputStream(uri)) { "Could not read $uri" }.use { it.readBytes() }
-        return name to bytes
+
+    override fun open(uri: Uri): InputStream = requireNotNull(contentResolver.openInputStream(uri)) { "Could not read $uri" }
+
+    override fun mimeType(uri: Uri): String? = contentResolver.getType(uri)
+
+    override fun size(uri: Uri): Long? = try {
+        contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+        }
+    } catch (e: Exception) {
+        // only a check ahead: the copy finds the real size
+        timber.log.Timber.w(e, "Could not read the size of %s", uri)
+        null
     }
 
-    /** photos taken for an upload are not needed after it */
-    override fun onUploaded(uri: Uri) {
+    /** photos taken for an upload are not needed once they are staged */
+    override fun onStaged(uri: Uri) {
         if (uri.authority != "${context.packageName}.fileprovider") return
         val name = uri.lastPathSegment?.substringAfterLast('/') ?: return
         File(File(context.cacheDir, "camera"), name).takeIf { it.isFile }?.delete()

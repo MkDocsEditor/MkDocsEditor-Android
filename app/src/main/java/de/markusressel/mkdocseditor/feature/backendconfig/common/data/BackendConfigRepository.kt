@@ -105,6 +105,8 @@ internal class BackendConfigRepository @Inject constructor(
 
     fun unsyncedPages(config: BackendConfig): Int = wikiScope.unsyncedPages(config.id, config.origin())
 
+    fun stagedFiles(config: BackendConfig): Int = wikiScope.stagedFiles(config.id, config.origin())
+
     private fun BackendConfig.origin() = serverConfig?.let { AutomergeDocumentSyncManager.originOf(it.domain, it.port) }
 
     fun delete(config: BackendConfig): Boolean {

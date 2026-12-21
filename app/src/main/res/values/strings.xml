@@ -158,7 +158,30 @@
     <string name="resource_picker_choose_folder">Choose the folder</string>
     <string name="upload_failed">Upload failed: %1$s</string>
     <string name="append_images">Add images at the end</string>
-    <string name="append_images_offline">Adding images needs the page on the server. Try again when connected.</string>
+    <string name="append_images_offline">This page is not in the stored list of pages yet. Try again when connected.</string>
+    <string name="upload_no_server">No server is selected.</string>
+    <string name="upload_empty_file">The file is empty.</string>
+    <string name="upload_too_large">The file is too large for the server.</string>
+    <string name="upload_rejected_title">%1$s couldn\'t be uploaded</string>
+    <plurals name="upload_rejected_more">
+        <item quantity="one">%1$d more file couldn\'t be uploaded either.</item>
+        <item quantity="other">%1$d more files couldn\'t be uploaded either.</item>
+    </plurals>
+    <string name="upload_retry">Try again</string>
+    <string name="upload_discard">Discard</string>
+    <string name="upload_discard_title">Discard %1$s?</string>
+    <string name="upload_discard_message">The file is deleted from this device. Links to it stay in the pages.</string>
+    <string name="upload_failed_badge">Upload failed</string>
+    <string name="upload_reason_too_large">It is too large for the server.</string>
+    <string name="upload_reason_invalid_name">The server does not allow this name or folder.</string>
+    <string name="upload_reason_page_deleted">The page that links to it was deleted.</string>
+    <string name="upload_reason_parent_is_file">A folder of its path is a file now.</string>
+    <string name="upload_reason_forbidden">This account may not upload files.</string>
+    <string name="upload_reason_hash_mismatch">It arrived damaged several times.</string>
+    <string name="upload_reason_missing">Its copy on this device is gone.</string>
+    <string name="upload_reason_conflict">The server has another file under this upload.</string>
+    <string name="upload_reason_other">The server refused it.</string>
+    <string name="file_staged">Added. The file goes to the server in the background, also when it can only be reached later.</string>
     <string name="transfer_uploading">Uploading %1$s</string>
     <string name="transfer_downloading">Downloading %1$s</string>
     <string name="transfer_size">%1$s of %2$s</string>
@@ -333,7 +356,22 @@
         <item quantity="one">%1$d page has changes that were not uploaded. They will be lost.</item>
         <item quantity="other">%1$d pages have changes that were not uploaded. They will be lost.</item>
     </plurals>
+    <plurals name="server_delete_staged">
+        <item quantity="one">%1$d file was not uploaded yet. It will be lost.</item>
+        <item quantity="other">%1$d files were not uploaded yet. They will be lost.</item>
+    </plurals>
     <string name="server_delete_failed">The server could not be removed.</string>
+    <string name="sign_out_waiting_title">Sign out?</string>
+    <plurals name="sign_out_waiting_pages">
+        <item quantity="one">%1$d page</item>
+        <item quantity="other">%1$d pages</item>
+    </plurals>
+    <plurals name="sign_out_waiting_files">
+        <item quantity="one">%1$d file</item>
+        <item quantity="other">%1$d files</item>
+    </plurals>
+    <string name="sign_out_waiting_one">%1$s will sync at your next sign-in.</string>
+    <string name="sign_out_waiting_both">%1$s and %2$s will sync at your next sign-in.</string>
     <string name="server_signed_out">Signed out</string>
 
     <string name="section_entry_subsections_count">Subsections: %1$s</string>

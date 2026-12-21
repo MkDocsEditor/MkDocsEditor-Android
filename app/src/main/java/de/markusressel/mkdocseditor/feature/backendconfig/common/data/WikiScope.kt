@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
 import de.markusressel.mkdocseditor.auth.domain.AuthRepository
+import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedBlobStore
 import de.markusressel.mkdocseditor.data.persistence.entity.BackendConfigEntity
 import de.markusressel.mkdocseditor.data.persistence.entity.BackendConfigEntity_
 import de.markusressel.mkdocseditor.data.persistence.entity.DocumentContentEntity
@@ -46,6 +48,9 @@ class WikiScope @Inject constructor(
     val database = WikiDatabase(storeOf(directory))
     val documents = ScopedDocumentStore(documentStoreOf(directory), scope)
 
+    /** the bytes of files on their way to the server, see [StagedBlobStore] */
+    internal val stagedBlobs = StagedBlobStore(stagingDirectoryOf(directory))
+
     init {
         scope.launch { authRepository.sessionChanges.collect { refresh() } }
         val used = directories.all() + directory
@@ -58,7 +63,11 @@ class WikiScope @Inject constructor(
         val selected = selectedDirectory() ?: return
         if (selected == directory) return
         directory = selected
-        database.switchTo(storeOf(selected))
+        // one step for the staged files: their records and their bytes never belong to two scopes
+        synchronized(stagedBlobs.lock) {
+            database.switchTo(storeOf(selected))
+            stagedBlobs.switchTo(stagingDirectoryOf(selected))
+        }
         val documentStore = documentStoreOf(selected)
         documents.switchTo(documentStore)
         // edits made earlier on this server show as unsynced again, which uploads them
@@ -73,6 +82,31 @@ class WikiScope @Inject constructor(
         // the existing storage is older than this class and can hold copies of several servers
         val existing = origin?.let { documentStoreOf(ScopeDirectories.EXISTING).unsyncedOf(it).size } ?: 0
         return own + existing
+    }
+
+    /** @return the account whose data a server shows while nobody is signed in, empty for none */
+    fun lastAccount(backendId: Long): String? = directories.lastAccountOf(backendId)
+
+    /**
+     * What an account on a server has not brought to the server yet, for the dialog before signing out. Reads the
+     * account's scope without selecting it.
+     *
+     * @param origin the server, as the local copies name it
+     */
+    @Synchronized
+    fun waitingForSync(backendId: Long, origin: String, account: String): WaitingForSync {
+        val directory = directories.existingDirectoryOf(backendId, account) ?: return WaitingForSync(0, 0)
+        // the existing storage can hold copies of several servers
+        val pages = documentStoreOf(directory).unsyncedOf(if (directory == ScopeDirectories.EXISTING) origin else null).size
+        val files = ScopeStagedFiles.waiting(storeOf(directory), origin, account)
+        return WaitingForSync(pages, files)
+    }
+
+    /** @return how many files on their way to the server removing this server would lose */
+    @Synchronized
+    fun stagedFiles(backendId: Long, origin: String?): Int {
+        val own = directories.directoriesOf(backendId).filter { it != ScopeDirectories.EXISTING }.map { storeOf(it) }
+        return ScopeStagedFiles.lostOnRemoval(own, storeOf(ScopeDirectories.EXISTING), origin)
     }
 
     /**
@@ -90,16 +124,24 @@ class WikiScope @Inject constructor(
                 store.boxFor<DocumentEntity>().removeAll()
                 store.boxFor<SectionEntity>().removeAll()
             }
-            if (removed != ScopeDirectories.EXISTING) documentStoreOf(removed).deleteAll()
+            if (removed != ScopeDirectories.EXISTING) {
+                documentStoreOf(removed).deleteAll()
+                ScopeStagedFiles.forgetAll(store, stagingDirectoryOf(removed))
+            }
         }
         origin?.let { documentStoreOf(ScopeDirectories.EXISTING).deleteCopiesOf(it) }
+        origin?.let { ScopeStagedFiles.forgetServer(storeOf(ScopeDirectories.EXISTING), stagingDirectoryOf(ScopeDirectories.EXISTING), it) }
         forgetDashboards(context, backendId)
     }
+
 
     /** Removes what [forget] could not, or what a late save of an open page wrote afterwards */
     private fun deleteUnused(used: Set<String>) {
         context.filesDir.listFiles { file -> file.name.startsWith(COPIES_PREFIX) }
             ?.filter { it.name.removePrefix(COPIES_PREFIX) !in used }
+            ?.forEach { it.deleteRecursively() }
+        context.filesDir.listFiles { file -> file.name.startsWith(STAGING_PREFIX) }
+            ?.filter { it.name.removePrefix(STAGING_PREFIX) !in used }
             ?.forEach { it.deleteRecursively() }
         File(context.filesDir, "objectbox").listFiles { file -> file.name.startsWith(DATABASE_PREFIX) }
             ?.filter { it.name.removePrefix(DATABASE_PREFIX) !in used }
@@ -117,6 +159,10 @@ class WikiScope @Inject constructor(
         else MyObjectBox.builder().androidContext(context).name("$DATABASE_PREFIX$directory").build()
     }
 
+    /** next to the local copies of the scope; the existing storage uses `pending` */
+    private fun stagingDirectoryOf(directory: String): File =
+        File(context.filesDir, if (directory == ScopeDirectories.EXISTING) "pending" else "$STAGING_PREFIX$directory")
+
     private fun documentStoreOf(directory: String): FileDocumentStore = documentStores.getOrPut(directory) {
         val name = if (directory == ScopeDirectories.EXISTING) "automerge" else "$COPIES_PREFIX$directory"
         FileDocumentStore(File(context.filesDir, name))
@@ -125,10 +171,52 @@ class WikiScope @Inject constructor(
 
 private const val DATABASE_PREFIX = "wiki-"
 private const val COPIES_PREFIX = "automerge-"
+private const val STAGING_PREFIX = "pending-"
+
+/**
+ * What an account has not brought to the server yet
+ *
+ * @param pages pages with edits the server does not have
+ * @param files files on their way to the server
+ */
+data class WaitingForSync(val pages: Int, val files: Int) {
+    val isEmpty: Boolean get() = pages == 0 && files == 0
+}
 
 private class PreferencesScopeTable(private val preferences: SharedPreferences) : ScopeTable {
     override fun get(key: String): String? = preferences.getString(key, null)
     override fun set(key: String, value: String) = preferences.edit().putString(key, value).apply()
     override fun remove(key: String) = preferences.edit().remove(key).apply()
     override fun keys(): Set<String> = preferences.all.keys
+}
+
+/**
+ * The staged files of scopes that may not be the selected one. A scope of its own belongs to one account on one
+ * server; the existing storage can hold files of several servers, so there everything is limited to one of them.
+ */
+internal object ScopeStagedFiles {
+
+    /** what still goes to the server of [account] at its next sign-in; a file rejected for good does not */
+    fun waiting(store: BoxStore, origin: String, account: String): Int =
+        StagedUploadPersistenceManager.countIn(store, origin, account, waitingOnly = true).toInt()
+
+    /** what removing a server loses: everything in its own scopes, and its files in the existing storage */
+    fun lostOnRemoval(ownStores: List<BoxStore>, existing: BoxStore, origin: String?): Int {
+        val own = ownStores.sumOf { StagedUploadPersistenceManager.countIn(it, origin = null, account = null) }
+        val shared = origin?.let { StagedUploadPersistenceManager.countIn(existing, it, account = null) } ?: 0
+        return (own + shared).toInt()
+    }
+
+    /** a scope of its own: all of its files and bytes */
+    fun forgetAll(store: BoxStore, stagingDirectory: File) {
+        StagedUploadPersistenceManager.deleteIn(store, origin = null)
+        stagingDirectory.deleteRecursively()
+    }
+
+    /** the existing storage: only the files of [origin], and only bytes no other server's file has */
+    fun forgetServer(store: BoxStore, stagingDirectory: File, origin: String) {
+        StagedUploadPersistenceManager.deleteIn(store, origin)
+            .filterNot { StagedUploadPersistenceManager.referencesBlob(store, it) }
+            .forEach { File(stagingDirectory, it).delete() }
+    }
 }

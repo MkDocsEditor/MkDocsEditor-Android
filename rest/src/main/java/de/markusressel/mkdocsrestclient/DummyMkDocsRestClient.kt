@@ -27,6 +27,10 @@ import de.markusressel.mkdocsrestclient.reference.LinkResultModel
 import de.markusressel.mkdocsrestclient.reference.MoveRequestModel
 import de.markusressel.mkdocsrestclient.reference.MoveResultModel
 import de.markusressel.mkdocsrestclient.reference.MovedListModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationContentAnswer
+import de.markusressel.mkdocsrestclient.reservation.ReservationModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationRequestModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationResponseModel
 import de.markusressel.mkdocsrestclient.resource.ResourceModel
 import de.markusressel.mkdocsrestclient.searchhistory.SearchHistoryModel
 import de.markusressel.mkdocsrestclient.searchhistory.SearchHistorySyncModel
@@ -102,6 +106,23 @@ object DemoData {
 }
 
 class DummyMkDocsRestClient : IMkDocsRestClient {
+
+    // the demo has no server that could take files
+    override suspend fun registerReservations(request: ReservationRequestModel): Result<ReservationResponseModel, FuelError> =
+        Result.error(FuelError.wrap(Exception("The demo can not upload files")))
+
+    override suspend fun listReservations(): Result<List<ReservationModel>, FuelError> = Result.success(emptyList())
+
+    override suspend fun sendReservationContent(
+        reservationId: String,
+        file: java.io.File,
+        offset: Long,
+        length: Long,
+        totalSize: Long,
+        onProgress: (doneBytes: Long, totalBytes: Long) -> Unit,
+    ): Result<ReservationContentAnswer, FuelError> = Result.error(FuelError.wrap(Exception("The demo can not upload files")))
+
+    override suspend fun cancelReservation(reservationId: String): Result<Unit, FuelError> = Result.success(Unit)
 
     override suspend fun isHostAlive(): Result<String, FuelError> {
         return Result.success("")
@@ -212,15 +233,6 @@ class DummyMkDocsRestClient : IMkDocsRestClient {
                 it.id == id
             } ?: return Result.error(FuelError.wrap(Exception("Resource not found")))
         )
-    }
-
-    override suspend fun uploadResource(
-        parentId: String,
-        name: String,
-        content: ByteArray,
-        onProgress: (doneBytes: Long, totalBytes: Long) -> Unit,
-    ): Result<String, FuelError> {
-        return Result.success("")
     }
 
     override suspend fun getResourceThumbnail(id: String, size: Int, cached: CachedDownload?, maxBytes: Long): Result<CachedDownload, FuelError> =

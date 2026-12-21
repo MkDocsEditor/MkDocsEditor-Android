@@ -27,7 +27,9 @@ import de.markusressel.mkdocseditor.feature.auth.common.data.toAuthMessage
 import de.markusressel.mkdocseditor.feature.auth.passkeyprompt.data.CredentialProviders
 import de.markusressel.mkdocseditor.feature.auth.passkeyprompt.data.PasskeyPromptPolicy
 import de.markusressel.mkdocseditor.feature.auth.passkeyprompt.data.PasskeyPromptStore
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WaitingForSync
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.toBackendRef
+import de.markusressel.mkdocseditor.feature.uploads.domain.WaitingForSyncCounter
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -51,6 +53,7 @@ internal class AccountViewModel @Inject constructor(
     private val credentialProviders: CredentialProviders,
     private val avatarImageEncoder: AvatarImageEncoder,
     private val ownAccounts: OwnAccounts,
+    private val waitingForSync: WaitingForSyncCounter,
 ) : ViewModel() {
 
     /** for tests */
@@ -157,7 +160,11 @@ internal class AccountViewModel @Inject constructor(
                     reload()
                 }
 
-                is UiEvent.SignOutClicked -> signOut()
+                is UiEvent.SignOutClicked -> confirmSignOut()
+                is UiEvent.SignOutConfirmed -> {
+                    dismissDialog()
+                    signOut()
+                }
 
                 is UiEvent.PasskeyReminderDismissed -> {
                     backend?.let { passkeyPromptStore.reminderDismissed(it.id, clock.instant()) }
@@ -337,13 +344,20 @@ internal class AccountViewModel @Inject constructor(
     private suspend fun revokeSession(session: SessionInfo) {
         if (session.current) {
             // revoking the own session is a sign-out
-            signOut()
+            confirmSignOut()
             return
         }
         runLoading {
             call { revokeSession(it, session.id) }
             reload()
         }
+    }
+
+    /** signing out deletes nothing; with unsynced data a dialog says that it syncs at the next sign-in */
+    private suspend fun confirmSignOut() {
+        val ref = backend ?: return
+        val waiting = waitingForSync.count(ref.id)
+        if (waiting.isEmpty) signOut() else showDialog(Dialog.ConfirmSignOut(waiting))
     }
 
     private suspend fun signOut() {
@@ -510,6 +524,9 @@ internal class AccountViewModel @Inject constructor(
 
         data object ConfirmDisableTotp : Dialog
 
+        /** before signing out with data that did not reach the server yet */
+        data class ConfirmSignOut(val waiting: WaitingForSync) : Dialog
+
         /**
          * Shown once, right after they were created
          */
@@ -585,6 +602,7 @@ internal class AccountViewModel @Inject constructor(
         data class RevokeSessionClicked(val session: SessionInfo) : UiEvent
         data object RevokeOtherSessionsClicked : UiEvent
         data object SignOutClicked : UiEvent
+        data object SignOutConfirmed : UiEvent
         data object PasskeyReminderDismissed : UiEvent
         data class StepUpInput(val password: String, val code: String) : UiEvent {
             override fun toString() = "StepUpInput"

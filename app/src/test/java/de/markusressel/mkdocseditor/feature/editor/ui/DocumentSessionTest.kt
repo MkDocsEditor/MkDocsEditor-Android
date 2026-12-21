@@ -53,6 +53,7 @@ class DocumentSessionTest {
 
         override fun onLocalViewportChanged(top: Int?, bottom: Int?) = Unit
         override val instanceIdInUse: String? = null
+        override val lineage: de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage? = null
         var localColor: String? = null
         var presenceIndexes = false
         override fun onPresenceIndexesChanged(enabled: Boolean) {

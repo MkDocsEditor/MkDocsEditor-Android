@@ -3,15 +3,26 @@ package de.markusressel.mkdocseditor.feature.editor.domain
 import de.markusressel.mkdocseditor.auth.domain.AuthRepository
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendServerConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.websocketBaseUrl
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
+import de.markusressel.mkdocseditor.feature.uploads.domain.PendingRegistrations
+import de.markusressel.mkdocseditor.feature.uploads.domain.StagingListener
+import de.markusressel.mkdocseditor.feature.uploads.domain.stagingGate
+import de.markusressel.mkdocseditor.feature.uploads.domain.UploadOwners
 import de.markusressel.mkdocsrestclient.AuthorizationProvider
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import de.markusressel.mkdocsrestclient.sync.automerge.SyncedDocument
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import javax.inject.Inject
 
 internal class SyncedDocumentFactory @Inject constructor(
     private val authRepository: AuthRepository,
     private val localDocumentStore: LocalDocumentStore,
+    private val registrations: PendingRegistrations,
+    private val owners: UploadOwners,
+    private val stagedUploads: StagedUploadStore,
 ) {
     /** Reads and parses the local copy, so this is not called on the main thread */
     fun create(
@@ -28,7 +39,20 @@ internal class SyncedDocumentFactory @Inject constructor(
         authorizationProvider = AuthorizationProvider.bearer { authRepository.token(backendId) },
         documentId = documentId,
         store = localDocumentStore.pinned(),
-        listener = listener,
+        listener = StagingListener(
+            listener = listener,
+            documentId = documentId,
+            owner = { owners.of(backendId, serverConfig).owner },
+            store = stagedUploads,
+            onRestaged = { registrations.reset() },
+            scope = stagingScope,
+        ),
         instanceId = instanceId,
+        // the files this device staged are registered before the link text of a page reaches the server
+        gate = stagingGate({ owners.of(backendId, serverConfig) }, registrations),
     )
+
+    private companion object {
+        val stagingScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    }
 }

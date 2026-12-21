@@ -5,6 +5,7 @@ import com.github.ajalt.timberkt.Timber
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendServerConfig
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
+import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
 import de.markusressel.mkdocsrestclient.sync.automerge.RemotePeer
 import de.markusressel.mkdocsrestclient.sync.automerge.RemoteGhost
 import de.markusressel.mkdocsrestclient.sync.automerge.RemotePosition
@@ -558,6 +559,10 @@ internal class DocumentSession(
     fun onLocalViewportChanged(top: Int?, bottom: Int?) {
         syncedDocument?.onLocalViewportChanged(top, bottom)
     }
+
+    /** the actor and lineage of the local copy, for the links to files staged from this page */
+    val lineage: CopyLineage?
+        get() = syncedDocument?.lineage
 
     /** the id of this editor on the server */
     val instanceIdInUse: String

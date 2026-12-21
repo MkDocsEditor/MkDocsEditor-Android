@@ -13,6 +13,9 @@ interface SyncedDocument : EditableTextDocument {
     /** the id of this client instance on the server, it can differ from the one this client asked for */
     val instanceIdInUse: String?
 
+    /** the actor and lineage of the local copy, null while there is none */
+    val lineage: CopyLineage?
+
     /** Connects (and keeps reconnecting) until [disconnect] is called */
     fun connect()
 
@@ -35,3 +38,11 @@ interface SyncedDocument : EditableTextDocument {
     /** Ends the connection and writes the local copy. The object can not be used after this. */
     fun shutdown()
 }
+
+/**
+ * Who makes the local changes of a copy, and which lineage of the server document they belong to
+ *
+ * @param actorId the actor of this copy's local changes (32 hex characters)
+ * @param epoch the lineage of the server document
+ */
+data class CopyLineage(val actorId: String, val epoch: String)

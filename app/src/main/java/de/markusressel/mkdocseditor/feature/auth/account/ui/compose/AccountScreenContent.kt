@@ -53,6 +53,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import de.markusressel.mkdocseditor.R
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.SignOutDialog
 import de.markusressel.mkdocseditor.auth.api.AccountInfo
 import de.markusressel.mkdocseditor.auth.api.PasskeyInfo
 import de.markusressel.mkdocseditor.auth.api.SessionInfo
@@ -456,6 +457,12 @@ private fun AccountDialogs(
         ) {
             Text(stringResource(R.string.account_totp_disable_confirm))
         }
+
+        is Dialog.ConfirmSignOut -> SignOutDialog(
+            waiting = dialog.waiting,
+            onConfirm = { onUiEvent(UiEvent.SignOutConfirmed) },
+            onDismiss = dismiss,
+        )
 
         is Dialog.RenamePasskey -> ConfirmDialog(
             title = stringResource(R.string.account_passkey_rename),

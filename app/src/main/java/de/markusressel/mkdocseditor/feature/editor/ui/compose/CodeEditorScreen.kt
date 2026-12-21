@@ -24,6 +24,8 @@ import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.core.screen.ScreenKey
 import cafe.adriel.voyager.core.screen.uniqueScreenKey
 import cafe.adriel.voyager.hilt.getViewModel
+import de.markusressel.mkdocseditor.feature.uploads.ui.RejectedUploadsViewModel
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.RejectedUploadNotice
 import cafe.adriel.voyager.navigator.LocalNavigator
 import de.markusressel.mkdocseditor.feature.auth.login.ui.compose.LoginScreen
 import cafe.adriel.voyager.navigator.currentOrThrow
@@ -166,7 +168,10 @@ internal data class CodeEditorScreen(
             lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.followTreeChanges() }
         }
 
+        val rejectedUploads = getViewModel<RejectedUploadsViewModel>()
+        val rejected by rejectedUploads.rejected.collectAsState()
         CodeEditorScreenContent(
+            notices = { RejectedUploadNotice(rejected, rejectedUploads::retry, rejectedUploads::discard) },
             modifier = Modifier,
             uiState = uiState,
             editorState = viewModel.editorState,

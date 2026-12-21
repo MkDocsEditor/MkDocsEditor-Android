@@ -13,6 +13,8 @@ import de.markusressel.mkdocseditor.feature.auth.common.data.ParsedBackendUrl
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendServerConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.MkDocsWebConfig
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WaitingForSync
+import de.markusressel.mkdocseditor.feature.uploads.domain.WaitingForSyncCounter
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.displayAddress
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.toBackendRef
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetBackendConfigUseCase
@@ -36,6 +38,7 @@ internal class BackendConfigEditViewModel @Inject constructor(
     private val saveBackendConfigUseCase: SaveBackendConfigItemsUseCase,
     private val deleteBackendConfigUseCase: DeleteBackendConfigUseCase,
     private val authRepository: AuthRepository,
+    private val waitingForSync: WaitingForSyncCounter,
 ) : ViewModel() {
 
     /** null until the user changed something, so a form without changes follows the database */
@@ -80,15 +83,31 @@ internal class BackendConfigEditViewModel @Inject constructor(
 
                 is UiEvent.SaveClicked -> save()
                 is UiEvent.DeleteClicked -> {
-                    val unsyncedPages = uiState.value.config?.let { deleteBackendConfigUseCase.unsyncedPages(it) } ?: 0
-                    _uiState.update { it.copy(confirmingDelete = true, unsyncedPagesOnDelete = unsyncedPages) }
+                    val config = uiState.value.config
+                    val unsyncedPages = config?.let { deleteBackendConfigUseCase.unsyncedPages(it) } ?: 0
+                    val stagedFiles = config?.let { deleteBackendConfigUseCase.stagedFiles(it) } ?: 0
+                    _uiState.update {
+                        it.copy(confirmingDelete = true, unsyncedPagesOnDelete = unsyncedPages, stagedFilesOnDelete = stagedFiles)
+                    }
                 }
 
                 is UiEvent.DeleteDismissed -> _uiState.update { it.copy(confirmingDelete = false) }
                 is UiEvent.DeleteConfirmed -> delete()
 
                 is UiEvent.SignInClicked -> signIn()
-                is UiEvent.SignOutClicked -> signOut()
+                is UiEvent.SignOutClicked -> {
+                    val id = uiState.value.config?.id ?: return@launch
+                    // signing out deletes nothing; the dialog only says what syncs at the next sign-in
+                    val waiting = waitingForSync.count(id)
+                    if (waiting.isEmpty) signOut() else _uiState.update { it.copy(signOutWaiting = waiting) }
+                }
+
+                is UiEvent.SignOutConfirmed -> {
+                    _uiState.update { it.copy(signOutWaiting = null) }
+                    signOut()
+                }
+
+                is UiEvent.SignOutDismissed -> _uiState.update { it.copy(signOutWaiting = null) }
             }
         }
     }
@@ -186,6 +205,8 @@ internal class BackendConfigEditViewModel @Inject constructor(
         data object DeleteConfirmed : UiEvent()
         data object SignInClicked : UiEvent()
         data object SignOutClicked : UiEvent()
+        data object SignOutConfirmed : UiEvent()
+        data object SignOutDismissed : UiEvent()
         data object AdvancedToggled : UiEvent()
         data object MessageShown : UiEvent()
 
@@ -210,6 +231,9 @@ internal class BackendConfigEditViewModel @Inject constructor(
         val advancedExpanded: Boolean = false,
         val confirmingDelete: Boolean = false,
         val unsyncedPagesOnDelete: Int = 0,
+        val stagedFilesOnDelete: Int = 0,
+        /** what syncs at the next sign-in, while the dialog before signing out shows */
+        val signOutWaiting: WaitingForSync? = null,
         @param:StringRes val message: Int? = null,
     ) {
         val addressIsValid: Boolean get() = ParsedBackendUrl.parse(address) != null

@@ -71,6 +71,12 @@ class DocumentSyncSessionTest {
             deleted = true
         }
 
+        val lineages = mutableListOf<CopyLineage>()
+
+        override fun onLineageChanged(lineage: CopyLineage) {
+            lineages += lineage
+        }
+
         override fun onDocumentRenamed(oldDocumentId: String, newDocumentId: String) {
             renamedTo = newDocumentId
         }
@@ -292,6 +298,9 @@ class DocumentSyncSessionTest {
         val stored = store.documents.getValue(server.documentId)
         assertEquals("epoch-2", stored.epoch)
         assertNotEquals(oldActor, stored.actorId)
+        // staged files linked from the page register again with the new actor
+        assertEquals(listOf(CopyLineage(stored.actorId, "epoch-2")), listener.lineages)
+        assertEquals(CopyLineage(stored.actorId, "epoch-2"), session.lineage)
     }
 
     @Test

@@ -23,5 +23,9 @@ internal class DeleteBackendConfigUseCase @Inject constructor(
     /** @return how many pages hold edits that removing this server would lose */
     suspend fun unsyncedPages(config: BackendConfig): Int =
         withContext(Dispatchers.IO) { backendConfigRepository.unsyncedPages(config) }
+
+    /** @return how many files on their way to the server removing this server would lose */
+    suspend fun stagedFiles(config: BackendConfig): Int =
+        withContext(Dispatchers.IO) { backendConfigRepository.stagedFiles(config) }
 }
 

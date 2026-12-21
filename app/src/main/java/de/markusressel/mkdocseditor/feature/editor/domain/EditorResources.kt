@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.editor.domain
 
+import de.markusressel.mkdocseditor.feature.uploads.ui.markedAsFailed
 import de.markusressel.mkdocseditor.feature.model.domain.ModelStills
 import de.markusressel.mkdocseditor.feature.model.domain.isModel
 import android.util.LruCache
@@ -8,6 +9,7 @@ import android.webkit.WebResourceResponse
 import androidx.compose.ui.graphics.ImageBitmap
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.picker.DocumentTextLoader
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.preview.PreviewResourceLoader
+import de.markusressel.mkdocseditor.feature.filebrowser.data.LinkPaths
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.tree.ThumbnailLoader
@@ -16,6 +18,9 @@ import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeTextDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -65,12 +70,24 @@ internal class EditorResources @Inject constructor(
     /**
      * Loads the images of the preview: wiki paths are resolved in the tree, the files come
      * from the server with the session, or from the offline cache. They show no progress: the page renders around
-     * them, as in a browser.
+     * them, as in a browser. Files this device staged show from their staged copy until the tree has them.
+     *
+     * @param staged the files of this device on their way to the server, with where their bytes are
      */
-    fun previewResourceLoader(tree: StateFlow<WikiTree?>) = object : PreviewResourceLoader {
+    fun previewResourceLoader(
+        tree: StateFlow<WikiTree?>,
+        staged: StateFlow<List<StagedFile>> = MutableStateFlow(emptyList()),
+    ) = object : PreviewResourceLoader {
         override val modelGeneration = tree.map { modelVersionsOf(it) }.distinctUntilChanged().withIndex().map { it.index }
 
-        override val imageGeneration = imageGenerationOf(tree)
+        // a file that reached the server leaves the staged ones before the tree has it: the page keeps the image it
+        // shows until the tree changes, instead of showing it as missing for a moment
+        override val imageGeneration = combine(
+            imageGenerationOf(tree),
+            staged.map { files -> files.mapTo(HashSet()) { it.key } }.scan(emptySet<String>()) { seen, keys -> seen + keys },
+        ) { files, stagedKeys ->
+            if (stagedKeys.isEmpty()) files else files + "-" + imageGenerationOf(stagedKeys)
+        }.distinctUntilChanged()
 
         override fun modelVersion(encodedPath: String): String? {
             val current = tree.value ?: return null
@@ -79,8 +96,9 @@ internal class EditorResources @Inject constructor(
         }
 
         override fun load(encodedPath: String): WebResourceResponse? {
-            val current = tree.value ?: return null
-            val resource = (current.resolve(current.root, encodedPath) as? WikiItem.Resource)?.resource ?: return null
+            val current = tree.value
+            val resource = current?.let { (it.resolve(it.root, encodedPath) as? WikiItem.Resource)?.resource }
+                ?: return loadStaged(encodedPath)
             if (isModel(resource.name)) {
                 // a PNG rendered by the server; without one the preview shows a tile, and a tap opens the model on its page
                 val still = runBlocking { modelStills.get(resource) } ?: return null
@@ -91,9 +109,41 @@ internal class EditorResources @Inject constructor(
             val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
             return WebResourceResponse(mimeType, null, bytes.inputStream())
         }
+
+        private fun loadStaged(encodedPath: String): WebResourceResponse? {
+            val path = LinkPaths.resolvePath("/", encodedPath) ?: return null
+            val staged = staged.value.firstOrNull { path == it.path || path == it.finalPath } ?: return null
+            val file = staged.file
+            if (!file.isFile) return null
+            // the uploader sees what everyone else sees: this file did not reach the server
+            staged.failedLabel?.let { label ->
+                markedAsFailed(file, label)?.let { return WebResourceResponse("image/png", null, it.inputStream()) }
+            }
+            val extension = path.substringAfterLast('.', "").lowercase()
+            val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
+            return WebResourceResponse(mimeType, null, file.inputStream())
+        }
     }
 
     override fun close() = modelStills.close()
+}
+
+/**
+ * A file this device staged, as the preview shows it
+ *
+ * @param path the path it was staged at, below the docs folder
+ * @param finalPath where the server put it, once it said so
+ * @param file its bytes
+ * @param failedLabel the mark of a file the server rejected for good, null while it is on its way
+ */
+internal data class StagedFile(
+    val path: String,
+    val finalPath: String?,
+    val file: java.io.File,
+    val failedLabel: String? = null,
+) {
+    /** changes when the file shows somewhere else, or differently */
+    val key: String get() = "$path $finalPath ${file.name} ${failedLabel != null}"
 }
 
 /** the versions of the 3D models in [tree]; they change whenever a model changes */

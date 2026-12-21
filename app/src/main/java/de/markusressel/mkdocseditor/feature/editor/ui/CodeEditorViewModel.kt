@@ -88,7 +88,14 @@ import de.markusressel.mkdocseditor.feature.editor.domain.FormatAction
 import de.markusressel.mkdocseditor.feature.editor.domain.PreviewLinkTarget
 import de.markusressel.mkdocseditor.feature.editor.domain.PreviewLinks
 import de.markusressel.mkdocseditor.feature.editor.domain.PageReferencesLoader
-import de.markusressel.mkdocseditor.feature.editor.domain.UploadFilesUseCase
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
+import de.markusressel.mkdocseditor.feature.editor.domain.StagedFile
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
+import de.markusressel.mkdocseditor.feature.uploads.domain.LinkSource
+import de.markusressel.mkdocseditor.feature.uploads.domain.OwnStagedFiles
+import de.markusressel.mkdocseditor.feature.uploads.domain.StageFilesUseCase
+import de.markusressel.mkdocseditor.feature.uploads.domain.StageTarget
 import de.markusressel.mkdocseditor.feature.editor.data.ImageSizeStore
 import de.markusressel.mkdocseditor.feature.editor.domain.withFixedReference
 import de.markusressel.mkdocseditor.feature.editor.domain.CreateJoinLinkUseCase
@@ -142,7 +149,9 @@ internal class CodeEditorViewModel @Inject constructor(
     private val sessionEnvironment: AndroidDocumentSessionEnvironment,
     private val preferencesHolder: KutePreferencesHolder,
     private val openDocumentInBrowserUseCase: OpenDocumentInBrowserUseCase,
-    private val uploadFilesUseCase: UploadFilesUseCase,
+    private val stageFilesUseCase: StageFilesUseCase,
+    private val stagedUploads: StagedUploadStore,
+    private val ownStagedFiles: OwnStagedFiles,
     private val pageReferencesLoader: PageReferencesLoader,
     private val editorFiles: EditorFiles,
     private val externalLinkOpener: ExternalLinkOpener,
@@ -215,7 +224,7 @@ internal class CodeEditorViewModel @Inject constructor(
 
     private var followEnd: Job? = null
 
-    /** the upload of the image picker; cancelling it ends the upload, and nothing is inserted */
+    /** staging the files of the image picker; cancelling it ends it, and nothing is inserted */
     private var uploadJob: Job? = null
 
     private val _navigationEvents = Channel<NavigationRequest>(Channel.BUFFERED)
@@ -260,7 +269,16 @@ internal class CodeEditorViewModel @Inject constructor(
     internal val photoUriFactory = editorFiles.photoUriFactory
 
     /** loads the images of the preview */
-    val previewResourceLoader = editorResources.previewResourceLoader(wikiTreeHolder.tree)
+    val previewResourceLoader = editorResources.previewResourceLoader(
+        wikiTreeHolder.tree,
+        // only the files of this server and account: page paths are the same on every server
+        ownStagedFiles.files
+            .map { list ->
+                val failed = context.getString(R.string.upload_failed_badge)
+                list.map { StagedFile(it.path, it.finalPath, stagedUploads.bytesOf(it), failedLabel = failed.takeIf { _ -> it.needsUser }) }
+            }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList()),
+    )
 
     init {
         addCloseable(editorResources)
@@ -778,10 +796,11 @@ internal class CodeEditorViewModel @Inject constructor(
         }
     }
 
-    /** uploads files into the folder of the page, then adds them at its end, without a dialog */
+    /** adds files to the folder of the page, then adds them at its end, without a dialog; offline too */
     private suspend fun appendImages(uris: List<Uri>) {
         val documentId = session.documentId.value
-        val folder = documentId?.let { wikiTreeHolder.tree.value?.parentOfDocument(it) }
+        val tree = wikiTreeHolder.tree.value ?: documentId?.let { wikiTreeHolder.loadStored() }
+        val folder = documentId?.let { tree?.parentOfDocument(it) }
         if (folder == null) {
             showMessage(context.getString(R.string.append_images_offline))
             return
@@ -790,20 +809,28 @@ internal class CodeEditorViewModel @Inject constructor(
     }
 
     /**
-     * Uploads files into a section, then inserts the Markdown for them
+     * Stages files in a section, then inserts the Markdown for them. They go to the server in the background, also
+     * when it can't be reached right now.
      *
      * @param append adds them at the end of the page instead of at the cursor, and leaves an open dialog alone
      */
     private suspend fun uploadFiles(sectionId: String, uris: List<Uri>, altText: String, append: Boolean = false) {
         val tree = wikiTreeHolder.tree.value ?: return
-        val document = tree.documentById(session.documentId.value ?: return) ?: return
+        val documentId = session.documentId.value ?: return
+        val document = tree.documentById(documentId) ?: return
         val section = tree.section(sectionId) ?: return
         // one upload at a time: both ways share the progress
         if (uiState.value.uploading) return
         _uiState.update { old -> old.copy(uploading = true) }
+        val target = StageTarget(
+            folderPath = tree.pathOf(section),
+            namesInFolder = section.resources.map { it.name } + section.documents.map { it.name + ".md" } +
+                section.subsections.map { it.name },
+            page = LinkSource(documentId, tree.pathOf(WikiItem.Document(document)), session.lineage),
+        )
         // lazy: the job is known before it reports progress
         val job = viewModelScope.async(start = CoroutineStart.LAZY) {
-            uploadFilesUseCase(tree, document, section, uris, altText, imageMaxWidth.value) { progress ->
+            stageFilesUseCase(target, uris, altText, imageMaxWidth.value) { progress ->
                 _uiState.update { old -> old.copy(uploadProgress = progress) }
             }
         }
@@ -830,8 +857,7 @@ internal class CodeEditorViewModel @Inject constructor(
             dismissCurrentDialog()
             editorText.insertSnippets(result.snippets)
         }
-        // show the new files in the tree (pickers, preview)
-        session.documentId.value?.let { refreshWikiTree(it) }
+        // the preview shows them from the staged copies, and from the server once the tree has them
     }
 
     private suspend fun onTopAppBarActionClicked(action: TopAppBarAction.CodeEditor) {

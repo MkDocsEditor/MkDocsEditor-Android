@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.auth.account
 
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WaitingForSync
 import kotlinx.coroutines.flow.first
 import de.markusressel.mkdocseditor.feature.auth.common.data.OwnAccounts
 import de.markusressel.mkdocseditor.R
@@ -59,6 +60,8 @@ class AccountViewModelTest {
     private val encoded = ByteArray(3)
     private val encodedUris = mutableListOf<String>()
 
+    private var waiting = WaitingForSync(pages = 0, files = 0)
+
     private var account = AccountInfo(
         id = "u1",
         username = "markus",
@@ -89,6 +92,7 @@ class AccountViewModelTest {
             providers,
             { uri -> encoded.also { encodedUris += uri } },
             ownAccounts,
+            { waiting },
         )
         viewModel.clock = Clock.fixed(now, ZoneOffset.UTC)
     }
@@ -143,6 +147,20 @@ class AccountViewModelTest {
         start()
         assertEquals("markus", ownAccounts.of(1).first()?.username)
         viewModel.onUiEvent(UiEvent.SignOutClicked)
+        assertNull(ownAccounts.of(1).first())
+    }
+
+    @Test
+    fun `with data that did not reach the server, signing out first says it syncs later, and deletes nothing`() = runTest {
+        start()
+        waiting = WaitingForSync(pages = 3, files = 2)
+
+        viewModel.onUiEvent(UiEvent.SignOutClicked)
+        assertEquals(Dialog.ConfirmSignOut(waiting), viewModel.uiState.value.dialog)
+        assertEquals("markus", ownAccounts.of(1).first()?.username)
+
+        viewModel.onUiEvent(UiEvent.SignOutConfirmed)
+        assertNull(viewModel.uiState.value.dialog)
         assertNull(ownAccounts.of(1).first())
     }
 
