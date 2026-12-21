@@ -4,6 +4,7 @@ import com.github.ajalt.timberkt.Timber
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.service.StagedFilesScheduler
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocsrestclient.reservation.ReservationApi
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
@@ -22,14 +23,14 @@ import javax.inject.Inject
 internal class OwnStagedFiles(
     private val store: StagedUploadStore,
     private val owner: suspend () -> UploadOwner?,
-    /** a file registers again: the gate waits for it */
+    /** a file registers again: the gate waits for it, and a run sends it now */
     private val onRestaged: suspend () -> Unit,
     private val api: ReservationApi,
     private val newReservationId: () -> String = { UUID.randomUUID().toString() },
 ) {
     @Inject
-    constructor(store: StagedUploadStore, owners: UploadOwners, registrations: PendingRegistrations, restClient: IMkDocsRestClient) :
-        this(store, { owners.current()?.owner }, { registrations.reset() }, restClient)
+    constructor(store: StagedUploadStore, owners: UploadOwners, scheduler: StagedFilesScheduler, restClient: IMkDocsRestClient) :
+        this(store, { owners.current()?.owner }, { scheduler.sendNow() }, restClient)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val files: Flow<List<StagedUpload>> = store.changes.mapLatest { list ->

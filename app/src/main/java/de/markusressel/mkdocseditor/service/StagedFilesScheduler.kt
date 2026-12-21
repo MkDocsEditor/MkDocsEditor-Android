@@ -31,16 +31,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
-/** The runs of the [StagedFilesWorker]. None of these ever cancels a run that sends right now. */
+/**
+ * The runs of the [StagedFilesWorker]. A run that is known to send right now is never cancelled. One that WorkManager
+ * starts between the read of its state and the request may be replaced by a new one, which goes on where it stopped.
+ */
 internal interface UploadWork {
     /** a run now; while one runs, exactly one more after it, because it may be past the files this is about */
     suspend fun request()
-
-    /** a run now, unless one runs: it sees the change on its own, or caused it itself */
-    suspend fun requestUnlessRunning()
 
     /** makes sure that a run is planned, one that waits for its next try keeps waiting */
     fun ensure()
@@ -48,8 +49,18 @@ internal interface UploadWork {
     /** a run after the current one ended, replacing an earlier such time */
     fun requestAfter(delayMs: Long)
 
-    /** whether [request] planned another run after the one that runs */
-    suspend fun hasFollowUp(): Boolean
+    /**
+     * The run [id] is about to end, and decides with this how. A [request] until its end is recorded starts a run of
+     * its own after it: one planned behind this run would wait for this run's next try.
+     *
+     * @return whether [request] planned another run after it
+     */
+    suspend fun endRun(id: UUID): Boolean
+
+    companion object {
+        /** a run that is about to end has ended by then */
+        const val NEXT_RUN_DELAY_MS = 1_000L
+    }
 }
 
 internal class WorkManagerUploadWork(private val workManager: () -> WorkManager) : UploadWork {
@@ -59,17 +70,32 @@ internal class WorkManagerUploadWork(private val workManager: () -> WorkManager)
     /** the read of the states and the enqueue go together */
     private val requests = Mutex()
 
+    /**
+     * The try of a run that decided how it ends. It names the try, so it means nothing any more for a later try, also
+     * when this one was stopped before its end was recorded.
+     */
+    private data class Ending(val id: UUID, val attempt: Int)
+
+    private var ending: Ending? = null
+
     override suspend fun request() = requests.withLock {
-        val states = states()
-        // unknown: a run may send right now, and is worth more than an early start
-        val policy = if (states == null) ExistingWorkPolicy.KEEP else policyForRequest(states)
-        if (policy != null) enqueue(policy)
+        val runs = runs()
+        when {
+            // unknown: a run may send right now, and is worth more than an early start
+            runs == null -> enqueue(ExistingWorkPolicy.KEEP)
+            runs.any { it.state == WorkInfo.State.RUNNING && it.asEnding() == ending } -> requestAfter(UploadWork.NEXT_RUN_DELAY_MS)
+            else -> policyForRequest(runs.map { it.state })?.let(::enqueue) ?: Unit
+        }
     }
 
-    override suspend fun requestUnlessRunning() = requests.withLock {
-        val states = states()
-        enqueue(if (states == null || WorkInfo.State.RUNNING in states) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.REPLACE)
+    override suspend fun endRun(id: UUID): Boolean = requests.withLock {
+        val runs = runs().orEmpty()
+        val followUp = runs.any { it.state == WorkInfo.State.BLOCKED }
+        if (!followUp) ending = runs.firstOrNull { it.id == id }?.asEnding()
+        followUp
     }
+
+    private fun WorkInfo.asEnding() = Ending(id, runAttemptCount)
 
     override fun ensure() = enqueue(ExistingWorkPolicy.KEEP)
 
@@ -80,11 +106,9 @@ internal class WorkManagerUploadWork(private val workManager: () -> WorkManager)
         workManager().enqueueUniqueWork(RETRY_WORK_NAME, ExistingWorkPolicy.REPLACE, request)
     }
 
-    override suspend fun hasFollowUp(): Boolean = states().orEmpty().any { it == WorkInfo.State.BLOCKED }
-
     /** null if they can not be read */
-    private suspend fun states(): List<WorkInfo.State>? = try {
-        withContext(Dispatchers.IO) { workManager().getWorkInfosForUniqueWork(WORK_NAME).get() }.map { it.state }
+    private suspend fun runs(): List<WorkInfo>? = try {
+        withContext(Dispatchers.IO) { workManager().getWorkInfosForUniqueWork(WORK_NAME).get() }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -141,7 +165,8 @@ internal class StagedFilesScheduler(
         // new files: send them now, also when an earlier run waits for its next try
         scope.launch {
             // a run stages files again itself (the server had no room, or lost a reservation). Those must not ask for
-            // another run after it, or a server that keeps refusing them would get one run right after the other
+            // another run after it, or a server that keeps refusing them would get one run right after the other.
+            // Whoever else stages a known file again asks for the run with [sendNow]
             val known = mutableSetOf<String>()
             store.changes.map { list -> list.map { it.reservationId to (it.state == StagedState.Staged) } }
                 .distinctUntilChanged()
@@ -149,7 +174,7 @@ internal class StagedFilesScheduler(
                     val staged = files.filter { (_, isStaged) -> isStaged }.map { (id, _) -> id }
                     when {
                         staged.any { it !in known } -> work.request()
-                        staged.isNotEmpty() -> work.requestUnlessRunning()
+                        staged.isNotEmpty() -> work.ensure()
                     }
                     known += files.map { (id, _) -> id }
                 }
@@ -179,16 +204,13 @@ internal class StagedFilesScheduler(
     }
 
     /**
-     * The user asked for it on the uploads screen: a run starts now, also when one waits for its next try. A run that
+     * The user asked for it, or a known file has to register again: a run starts now, also when one waits for its next try. A run that
      * sends right now is left alone, so the chunk in flight is not cancelled; another one follows it.
      */
     suspend fun sendNow() {
         resetGate()
         if (hasWaitingFiles()) work.request()
     }
-
-    /** a run ran out of time while files went to the server: the next one starts once it ended */
-    fun continueLater() = work.requestAfter(CONTINUE_DELAY_MS)
 
     private suspend fun hasWaitingFiles(): Boolean = withContext(io) {
         val owner = owner() ?: return@withContext false
@@ -220,10 +242,5 @@ internal class StagedFilesScheduler(
             }
         }
         if (expired) work.request()
-    }
-
-    private companion object {
-        /** the run that asks for the next one has ended by then */
-        const val CONTINUE_DELAY_MS = 1_000L
     }
 }

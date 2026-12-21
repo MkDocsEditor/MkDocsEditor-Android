@@ -1,14 +1,20 @@
 package de.markusressel.mkdocseditor.service
 
-import androidx.work.ListenableWorker
 import com.github.kittinunf.fuel.core.FuelError
 import com.github.kittinunf.result.Result
+import de.markusressel.mkdocseditor.feature.uploads.FakeReservationApi
 import de.markusressel.mkdocseditor.feature.uploads.FakeStagedUploadStore
+import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.feature.uploads.domain.OwnStagedFiles
+import de.markusressel.mkdocseditor.feature.uploads.domain.StagingListener
 import de.markusressel.mkdocsrestclient.reservation.ReservationModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
+import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
+import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.TestScope
@@ -17,6 +23,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterEach
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -35,17 +42,14 @@ class StagedFilesSchedulerTest {
 
     private class FakeUploadWork : UploadWork {
         val calls = mutableListOf<String>()
-        var followUp = false
         override suspend fun request() { calls += NOW }
-        override suspend fun requestUnlessRunning() { calls += UNLESS_RUNNING }
         override fun ensure() { calls += ENSURE }
         override fun requestAfter(delayMs: Long) { calls += "after $delayMs" }
-        override suspend fun hasFollowUp() = followUp
+        override suspend fun endRun(id: UUID) = error("only a run ends itself")
     }
 
     private companion object {
         const val NOW = "now"
-        const val UNLESS_RUNNING = "unless running"
         const val ENSURE = "ensure"
     }
 
@@ -65,7 +69,7 @@ class StagedFilesSchedulerTest {
             reservationsChanged = reservationsChanged,
             listReservations = { reservations },
             io = dispatcher,
-        ).also { it.start(kotlinx.coroutines.CoroutineScope(backgroundScope.coroutineContext + dispatcher)) }
+        ).also { it.start(CoroutineScope(backgroundScope.coroutineContext + dispatcher)) }
     }
 
     private fun stage(id: String, state: StagedState = StagedState.Staged, reason: String? = null): StagedUpload =
@@ -91,7 +95,38 @@ class StagedFilesSchedulerTest {
         store.update("full") { it.restaged() }
         store.update("lost") { it.restaged() }
 
-        assertEquals(setOf(UNLESS_RUNNING), work.calls.toSet())
+        assertEquals(setOf(ENSURE), work.calls.toSet())
+    }
+
+    @Test
+    fun `a rejected file the user tries again asks for a run, also one after a run that is past it`() = runTest {
+        stage("a", StagedState.Rejected, reason = "invalid-name")
+        val scheduler = scheduler()
+        val files = OwnStagedFiles(store, { owner }, { scheduler.sendNow() }, FakeReservationApi())
+        work.calls.clear()
+
+        files.retry("a")
+
+        assertTrue(NOW in work.calls)
+        assertEquals(1, resets)
+    }
+
+    @Test
+    fun `files of a page with a new lineage ask for a run, also one after a run that is past them`() = runTest {
+        val linked = stage("a", StagedState.Registered)
+        store.update(linked.reservationId) { it.copy(documents = listOf(LinkingPage("page", "e1", "actor-1", "index.md", "a"))) }
+        val scheduler = scheduler()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val listener = StagingListener(
+            listener = object : AutomergeDocumentSyncManager.Listener {}, documentId = "page", owner = { owner }, store = store,
+            onRestaged = { scheduler.sendNow() }, scope = CoroutineScope(backgroundScope.coroutineContext + dispatcher), io = dispatcher,
+        )
+        work.calls.clear()
+
+        listener.onLineageChanged(CopyLineage("actor-2", "e2"))
+
+        assertTrue(NOW in work.calls)
+        assertEquals(1, resets)
     }
 
     @Test
@@ -165,21 +200,6 @@ class StagedFilesSchedulerTest {
 
         assertEquals(null, store.get("a")!!.finalPath)
         assertEquals(StagedState.Registered, store.get("a")!!.state)
-    }
-
-    @Test
-    fun `a run out of time is followed by a fresh one, after it ended`() = runTest {
-        scheduler().continueLater()
-
-        assertEquals(listOf("after 1000"), work.calls)
-    }
-
-    @Test
-    fun `a failed run waits for its next try, unless a trigger during it asked for another one`() = runTest {
-        assertEquals(ListenableWorker.Result.retry(), retryOrFollowUp(work))
-
-        work.followUp = true
-        assertEquals(ListenableWorker.Result.success(), retryOrFollowUp(work))
     }
 
     @Test

@@ -8,6 +8,7 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.PendingRegistrations
 import de.markusressel.mkdocseditor.feature.uploads.domain.StagingListener
 import de.markusressel.mkdocseditor.feature.uploads.domain.stagingGate
 import de.markusressel.mkdocseditor.feature.uploads.domain.UploadOwners
+import de.markusressel.mkdocseditor.service.StagedFilesScheduler
 import de.markusressel.mkdocsrestclient.AuthorizationProvider
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
@@ -21,6 +22,7 @@ internal class SyncedDocumentFactory @Inject constructor(
     private val authRepository: AuthRepository,
     private val localDocumentStore: LocalDocumentStore,
     private val registrations: PendingRegistrations,
+    private val scheduler: StagedFilesScheduler,
     private val owners: UploadOwners,
     private val stagedUploads: StagedUploadStore,
 ) {
@@ -44,7 +46,7 @@ internal class SyncedDocumentFactory @Inject constructor(
             documentId = documentId,
             owner = { owners.of(backendId, serverConfig).owner },
             store = stagedUploads,
-            onRestaged = { registrations.reset() },
+            onRestaged = { scheduler.sendNow() },
             scope = stagingScope,
         ),
         instanceId = instanceId,
