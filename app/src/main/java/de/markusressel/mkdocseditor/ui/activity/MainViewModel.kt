@@ -98,8 +98,13 @@ internal class MainViewModel @Inject constructor(
             }
         }
         launch {
-            // a document from a notification or a link, and a file from a link, open on top of the file browser
-            merge(mainNavigationRequests.documentToOpen.filterNotNull(), mainNavigationRequests.resourceToOpen.filterNotNull()).collect {
+            // a document from a notification or a link, a file or folder from a link: states, so a request made before
+            // this view model existed (a link that started the app) still switches to the file browser
+            merge(
+                mainNavigationRequests.documentToOpen.filterNotNull(),
+                mainNavigationRequests.resourceToOpen.filterNotNull(),
+                mainNavigationRequests.sectionToShow.filterNotNull(),
+            ).collect {
                 getCurrentBackendConfigFlowUseCase().first()?.let { config -> updateNavItems(config) }
                 _fileBrowserRequests.send(Unit)
             }

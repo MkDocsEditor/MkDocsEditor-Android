@@ -60,4 +60,13 @@ class BackendConfigPlannerTest {
     fun `unusable URLs`() {
         assertNull(BackendConfigPlanner.plan(emptyList(), ServerSetup(backendUrl = "ftp://example.com")))
     }
+
+    @Test
+    fun `a web client that is no http address is not taken`() {
+        val config = BackendConfigPlanner.plan(
+            emptyList(),
+            ServerSetup(backendUrl = "https://backend.wiki.example.com/", webClientUrl = "file:///sdcard/x"),
+        )!!
+        assertNull(config.webClientUrl)
+    }
 }

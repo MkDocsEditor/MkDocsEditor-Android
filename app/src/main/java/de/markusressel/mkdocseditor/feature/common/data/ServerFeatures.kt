@@ -34,9 +34,9 @@ internal class ServerFeatures @Inject constructor(
         known[backend.baseUrl]?.let { return it }
         return try {
             val info = authRepository.serverInfo(backend)
-            // a server that does not know its web client keeps the one found at onboarding
-            info.webClientUrl?.takeIf { it.isNotBlank() }?.let { backends.setWebClientUrl(backend.id, it) }
-            Known(info.features.toSet(), info.maxUploadBytes?.takeIf { it > 0 }).also { known[backend.baseUrl] = it }
+            val result = Known(info.features.toSet(), info.maxUploadBytes?.takeIf { it > 0 }).also { known[backend.baseUrl] = it }
+            backends.storeWebClientUrl(backend.id, info.webClientUrl)
+            result
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {

@@ -42,6 +42,9 @@ internal object WebClientLinks {
         return Target(kind, id, origin(uri) + segments.dropLast(2).joinToString("") { "/$it" })
     }
 
+    /** @return [text] if it is an http(s) address with a host, as a web client address has to be; else null */
+    fun webClientUrlOrNull(text: String?): String? = text?.trim()?.takeIf { webUri(it) != null }
+
     /** @return whether [webClientUrl] is the web client [target] points into */
     fun isWebClientOf(webClientUrl: String, target: Target): Boolean {
         val uri = webUri(webClientUrl) ?: return false

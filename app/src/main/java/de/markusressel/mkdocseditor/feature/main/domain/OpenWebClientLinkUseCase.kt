@@ -14,7 +14,8 @@ internal class OpenWebClientLinkUseCase @Inject constructor(
     private val backends: AuthBackends,
     private val navigation: MainNavigationRequests,
 ) {
-    suspend operator fun invoke(target: WebClientLinks.Target) {
+    /** @return false when there is no server to open it on */
+    suspend operator fun invoke(target: WebClientLinks.Target): Boolean {
         val selected = backends.selected()
         val owner = backends.all().firstOrNull { config ->
             config.webClientUrl?.let { WebClientLinks.isWebClientOf(it, target) } == true
@@ -23,12 +24,14 @@ internal class OpenWebClientLinkUseCase @Inject constructor(
             backends.select(owner)
         } else if (owner == null && selected == null) {
             Timber.w("No server to open ${target.kind} ${target.id} of ${target.webClient} on")
-            return
+            return false
         }
         when (target.kind) {
             WebClientLinks.Kind.DOCUMENT -> navigation.openDocument(target.id)
             WebClientLinks.Kind.SECTION -> navigation.showSection(target.id)
             WebClientLinks.Kind.RESOURCE -> navigation.openResource(target.id)
         }
+        // an id the server does not have opens like any other, and shows the screen's "not found"
+        return true
     }
 }

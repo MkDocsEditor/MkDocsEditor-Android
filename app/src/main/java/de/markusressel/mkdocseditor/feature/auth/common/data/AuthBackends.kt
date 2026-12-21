@@ -10,6 +10,7 @@ import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendSer
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.baseUrl
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.LoginHintStore
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.toBackendConfig
+import de.markusressel.mkdocseditor.feature.common.data.WebClientLinks
 import java.net.URI
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -115,7 +116,7 @@ internal object BackendConfigPlanner {
     fun plan(existing: List<BackendConfig>, setup: ServerSetup): BackendConfig? {
         val url = ParsedBackendUrl.parse(setup.backendUrl) ?: return null
         val server = BackendServerConfig(domain = url.host, port = url.port, useSsl = url.useSsl)
-        val webClientUrl = setup.webClientUrl?.takeIf { it.isNotBlank() }
+        val webClientUrl = WebClientLinks.webClientUrlOrNull(setup.webClientUrl)
 
         val match = existing.firstOrNull { it.serverConfig?.baseUrl == server.baseUrl }
         if (match != null) {

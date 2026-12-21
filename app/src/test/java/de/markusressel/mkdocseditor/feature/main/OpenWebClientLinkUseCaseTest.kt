@@ -8,7 +8,9 @@ import de.markusressel.mkdocseditor.feature.main.domain.OpenWebClientLinkUseCase
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class OpenWebClientLinkUseCaseTest {
 
@@ -45,7 +47,16 @@ class OpenWebClientLinkUseCaseTest {
         assertEquals("s1", navigation.sectionToShow.value)
 
         val none = MainNavigationRequests()
-        OpenWebClientLinkUseCase(FakeAuthBackends(), none)(link("https://wiki.example.com/document/d1"))
+        assertFalse(OpenWebClientLinkUseCase(FakeAuthBackends(), none)(link("https://wiki.example.com/document/d1")))
         assertNull(none.documentToOpen.value)
+    }
+
+    @Test
+    fun `an id the server does not have opens like any other, and the editor says it is not there`() = runTest {
+        val backends = FakeAuthBackends(home).apply { selectedId = home.id }
+
+        assertTrue(OpenWebClientLinkUseCase(backends, navigation)(link("https://wiki.example.com/document/no-such-page")))
+
+        assertEquals("no-such-page", navigation.documentToOpen.value?.documentId)
     }
 }

@@ -430,6 +430,7 @@
     <string name="account_manage_servers">Manage servers</string>
     <string name="server_edit_title">Edit server</string>
     <string name="server_address">Server address</string>
+    <string name="web_client_link_no_server">Add the server of this link first: %1$s</string>
     <string name="server_address_invalid">This doesn\'t look like an address, for example https://wiki.example.com</string>
     <string name="server_save_failed">The server could not be saved.</string>
     <string name="server_delete">Remove server</string>

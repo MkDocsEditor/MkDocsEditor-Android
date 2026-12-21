@@ -51,8 +51,8 @@ fun interface ServerDiscoverer {
 }
 
 /**
- * Finds the backend behind an address: the web client's `config.json` (it names the backend
- * ), else the backend's `server-info/` at the address itself
+ * Finds the backend behind an address: the web client's `config.json` (it names the backend),
+ * else the backend's `server-info/` at the address itself
  */
 class ServerDiscovery(
     private val client: OkHttpClient,

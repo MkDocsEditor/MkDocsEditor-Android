@@ -55,7 +55,10 @@ class FakeAuthBackends(vararg initial: BackendConfig) : AuthBackends {
         return config
     }
 
+    var failWebClientWrites = false
+
     override suspend fun setWebClientUrl(id: Long, webClientUrl: String) {
+        if (failWebClientWrites) error("disk full")
         configs.replaceAll { if (it.id == id) it.copy(webClientUrl = webClientUrl) else it }
     }
 
