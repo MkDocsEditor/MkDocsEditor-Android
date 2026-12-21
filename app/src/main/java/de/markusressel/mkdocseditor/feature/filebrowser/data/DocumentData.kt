@@ -17,7 +17,6 @@ data class DocumentData(
     val name: String,
     val filesize: Long,
     val modtime: Date,
-    val url: String,
     val content: DocumentContentData?,
     val isOfflineAvailable: Boolean,
     val title: String? = null,

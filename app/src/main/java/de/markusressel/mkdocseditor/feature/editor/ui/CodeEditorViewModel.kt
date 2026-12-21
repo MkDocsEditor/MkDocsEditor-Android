@@ -105,7 +105,6 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.StageTarget
 import de.markusressel.mkdocseditor.feature.editor.data.ImageSizeStore
 import de.markusressel.mkdocseditor.feature.editor.domain.withFixedReference
 import de.markusressel.mkdocseditor.feature.editor.domain.CreateJoinLinkUseCase
-import de.markusressel.mkdocseditor.feature.editor.domain.OpenDocumentInBrowserUseCase
 import de.markusressel.mkdocseditor.feature.editor.data.ClientInstanceId
 import de.markusressel.mkdocseditor.feature.editor.data.LocalCursorColor
 import de.markusressel.mkdocseditor.feature.editor.domain.isPresent
@@ -156,7 +155,6 @@ internal class CodeEditorViewModel @Inject constructor(
     private val dataRepository: DataRepository,
     private val sessionEnvironment: AndroidDocumentSessionEnvironment,
     private val preferencesHolder: KutePreferencesHolder,
-    private val openDocumentInBrowserUseCase: OpenDocumentInBrowserUseCase,
     private val stageFilesUseCase: StageFilesUseCase,
     private val ownStagedFiles: OwnStagedFiles,
     private val pageReferencesLoader: PageReferencesLoader,
@@ -894,7 +892,6 @@ internal class CodeEditorViewModel @Inject constructor(
                 null -> enableEditMode()
                 else -> _uiState.update { it.copy(splitMode = mode.next()) }
             }
-            is TopAppBarAction.CodeEditor.ShowInBrowserAction -> onOpenInBrowserClicked()
             is TopAppBarAction.CodeEditor.ShareLinkAction -> onShareLinkClicked()
             is TopAppBarAction.CodeEditor.PrintAction -> onPrintClicked()
             is TopAppBarAction.CodeEditor.MoreAction,
@@ -1474,11 +1471,6 @@ internal class CodeEditorViewModel @Inject constructor(
             Timber.w(e) { "Creating the join link failed" }
             showMessage(context.getString(R.string.share_document_link_failed))
         }
-    }
-
-    private suspend fun onOpenInBrowserClicked(): Boolean {
-        val documentId = session.documentId.value ?: return false
-        return openDocumentInBrowserUseCase(documentId)
     }
 
     /**

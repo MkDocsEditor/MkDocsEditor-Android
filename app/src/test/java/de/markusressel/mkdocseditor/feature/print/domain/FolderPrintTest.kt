@@ -20,7 +20,7 @@ import kotlin.test.assertNull
 class FolderPrintTest {
 
     private fun doc(id: String, name: String = id, title: String? = null) =
-        DocumentData(0, id, name, 0, Date(0), "$name/", null, false, title = title)
+        DocumentData(0, id, name, 0, Date(0), null, false, title = title)
 
     private fun section(id: String, name: String, documents: List<DocumentData> = emptyList(), subsections: List<SectionData> = emptyList()) =
         SectionData(0, id, name, subsections, documents, emptyList())

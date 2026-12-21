@@ -228,7 +228,6 @@ private fun FileBrowserListPreview() {
                     name = "Sample Document",
                     filesize = 1234,
                     modtime = Date(),
-                    url = "https://www.google.com",
                     content = null,
                     isOfflineAvailable = true
                 )),

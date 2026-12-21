@@ -140,7 +140,7 @@ internal class ConnectLinkViewModel @Inject constructor(
         ServerSetup(
             backendUrl = parsed.backendUrl,
             suggestedName = serverInfo?.name,
-            wikiUrl = serverInfo?.wikiUrl,
+            webClientUrl = serverInfo?.webClientUrl,
         )
     )
 

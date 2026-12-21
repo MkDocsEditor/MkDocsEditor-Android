@@ -8,7 +8,7 @@ import kotlin.test.assertEquals
 
 class FolderTextsTest {
 
-    private fun doc(id: String) = DocumentData(0, id, id, 0, Date(MODTIME), "$id/", null, false)
+    private fun doc(id: String) = DocumentData(0, id, id, 0, Date(MODTIME), null, false)
 
     private val local = mutableMapOf<String, LocalText>()
     private val stored = mutableMapOf<String, StoredText>()

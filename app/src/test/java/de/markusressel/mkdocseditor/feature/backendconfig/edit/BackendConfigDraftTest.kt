@@ -31,14 +31,12 @@ class BackendConfigDraftTest {
         description = "",
         isSelected = true,
         serverConfig = null,
-        mkDocsWebConfig = null,
     )
 
     private val edited = UiState().withConfig(stored).copy(
         name = "wiki",
         description = "family",
         address = "https://wiki.example.org:8123",
-        webAddress = "https://web.example.org",
     )
 
     @Test

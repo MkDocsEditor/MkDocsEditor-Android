@@ -3,11 +3,9 @@ package de.markusressel.mkdocseditor.feature.backendconfig.common.data
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import de.markusressel.mkdocseditor.data.persistence.BackendConfigPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.BackendServerConfigPersistenceManager
-import de.markusressel.mkdocseditor.data.persistence.MkdDocsWebConfigPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.entity.BackendConfigEntity
 import de.markusressel.mkdocseditor.data.persistence.entity.BackendConfigEntity_
 import de.markusressel.mkdocseditor.data.persistence.entity.BackendServerConfigEntity
-import de.markusressel.mkdocseditor.data.persistence.entity.MkDocsWebConfigEntity
 import io.objectbox.kotlin.flow
 import io.objectbox.kotlin.query
 import io.objectbox.kotlin.toFlow
@@ -20,7 +18,6 @@ import javax.inject.Singleton
 internal class BackendConfigRepository @Inject constructor(
     private val backendConfigPersistenceManager: BackendConfigPersistenceManager,
     private val backendServerConfigPersistenceManager: BackendServerConfigPersistenceManager,
-    private val mkdDocsWebConfigPersistenceManager: MkdDocsWebConfigPersistenceManager,
     private val wikiScope: WikiScope,
 ) {
 
@@ -43,9 +40,13 @@ internal class BackendConfigRepository @Inject constructor(
             .put(serverConfig.toBackendServerConfigEntity())
     }
 
-    fun addOrUpdate(mkDocsWebConfig: MkDocsWebConfig): Long {
-        return mkdDocsWebConfigPersistenceManager.standardOperation()
-            .put(mkDocsWebConfig.toMkDocsWebConfigEntity())
+    /** stores the web client the server named, when it is not the stored one */
+    fun updateWebClientUrl(id: Long, webClientUrl: String) {
+        val box = backendConfigPersistenceManager.standardOperation()
+        val entity = box.get(id) ?: return
+        if (entity.webClientUrl == webClientUrl) return
+        entity.webClientUrl = webClientUrl
+        box.put(entity)
     }
 
     private fun BackendConfig.toBackendConfigEntity() = BackendConfigEntity(
@@ -53,20 +54,12 @@ internal class BackendConfigRepository @Inject constructor(
         name = name,
         description = description,
         isSelected = isSelected,
+        webClientUrl = webClientUrl,
     ).apply {
         serverConfig.target = this@toBackendConfigEntity.serverConfig?.toBackendServerConfigEntity()
-        mkDocsWebConfig.target =
-            this@toBackendConfigEntity.mkDocsWebConfig?.toMkDocsWebConfigEntity()
     }
 
     private fun BackendServerConfig.toBackendServerConfigEntity() = BackendServerConfigEntity(
-        entityId = id,
-        domain = domain,
-        port = port,
-        useSsl = useSsl,
-    )
-
-    private fun MkDocsWebConfig.toMkDocsWebConfigEntity() = MkDocsWebConfigEntity(
         entityId = id,
         domain = domain,
         port = port,

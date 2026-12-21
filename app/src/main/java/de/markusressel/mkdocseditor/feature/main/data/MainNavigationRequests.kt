@@ -115,6 +115,22 @@ class MainNavigationRequests @Inject constructor() {
     /** not a data class: the same document asked for twice is two requests */
     class DocumentRequest(val documentId: String, val change: ChangeLocation? = null)
 
+    private val _resourceToOpen = MutableStateFlow<ResourceRequest?>(null)
+
+    /** a file to show on top of the file browser, from a link. A state for the same reason as [documentToOpen]. */
+    val resourceToOpen: StateFlow<ResourceRequest?> = _resourceToOpen.asStateFlow()
+
+    fun openResource(resourceId: String) {
+        _resourceToOpen.value = ResourceRequest(resourceId)
+    }
+
+    fun resourceOpened(request: ResourceRequest) {
+        _resourceToOpen.compareAndSet(request, null)
+    }
+
+    /** not a data class: the same file asked for twice is two requests */
+    class ResourceRequest(val resourceId: String)
+
     private val _editorChange = MutableStateFlow<EditorChange?>(null)
 
     /**
@@ -180,6 +196,20 @@ internal fun OpenRequestedDocument(navigator: Navigator) {
             } else {
                 navigator.push(CodeEditorScreen(documentId = it.documentId, change = it.change))
             }
+        }
+    }
+}
+
+/** opens the file of a link on top of this file browser */
+@Composable
+internal fun OpenRequestedResource(navigator: Navigator) {
+    val requests = rememberMainNavigationRequests()
+    val request by requests.resourceToOpen.collectAsState()
+    LaunchedEffect(request) {
+        request?.let {
+            requests.resourceOpened(it)
+            val open = navigator.items.filterIsInstance<ResourceScreen>().lastOrNull { screen -> screen.resourceId == it.resourceId }
+            if (open != null) navigator.popUntil { screen -> screen === open } else navigator.push(ResourceScreen(it.resourceId))
         }
     }
 }

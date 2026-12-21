@@ -189,7 +189,7 @@ class ItemActionsTest {
     }
 
     private val page = WikiItem.Document(
-        DocumentData(0, "d1", "shopping", 0, Date(0), "", content = null, isOfflineAvailable = false)
+        DocumentData(0, "d1", "shopping", 0, Date(0), content = null, isOfflineAvailable = false)
     )
     private val pinDialog get() = assertIs<DialogState.Pin>(state.value.currentDialogState)
 
@@ -610,7 +610,7 @@ class ItemActionsTest {
         }
     }
 
-    private val plan = DocumentData(0, "d-plan", "plan", 0, Date(0), "", content = null, isOfflineAvailable = false)
+    private val plan = DocumentData(0, "d-plan", "plan", 0, Date(0), content = null, isOfflineAvailable = false)
     private val sub = section("s-team", "Team").copy(documents = listOf(plan))
     private val orga = section("s-orga", "Orga", subsections = listOf(sub))
     private val audienceTree = WikiTree(section("root", "root", subsections = listOf(orga)))
@@ -736,7 +736,7 @@ class ItemActionsTest {
     @Test
     fun `the late answer for a folder does not land in the sheet of a page with the same id`() = runTest {
         // ids of sections and pages come from different places and may be equal
-        val twin = DocumentData(0, "s-orga", "twin", 0, Date(0), "", content = null, isOfflineAvailable = false)
+        val twin = DocumentData(0, "s-orga", "twin", 0, Date(0), content = null, isOfflineAvailable = false)
         val tree = WikiTree(section("root", "root", subsections = listOf(orga)).copy(documents = listOf(twin)))
         val server = AudienceServer(editor = true)
         val actions = audienceActions(server, tree)

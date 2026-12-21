@@ -26,7 +26,6 @@ data class DocumentEntity(
     val name: String = "",
     var filesize: Long = -1L,
     var modtime: Date = Date(),
-    val url: String = "",
     val title: String? = null,
     val metaTitle: String? = null,
     val description: String? = null,

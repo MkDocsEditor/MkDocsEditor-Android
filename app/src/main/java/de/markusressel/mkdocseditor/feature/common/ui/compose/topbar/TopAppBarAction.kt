@@ -11,7 +11,6 @@ import de.markusressel.mkdocsrestclient.sync.automerge.RemotePeer
 
 internal sealed interface TopAppBarAction {
     sealed interface CodeEditor : TopAppBarAction {
-        data object ShowInBrowserAction : CodeEditor
         data object ShareLinkAction : CodeEditor
         /** "Print / save as PDF…" */
         data object PrintAction : CodeEditor

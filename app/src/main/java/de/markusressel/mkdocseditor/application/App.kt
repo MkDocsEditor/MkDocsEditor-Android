@@ -17,6 +17,7 @@ import de.markusressel.mkdocseditor.event.EventBusManager
 import de.markusressel.mkdocseditor.event.subscribe
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigUseCase
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.MigrateBackendBasicAuthUseCase
+import de.markusressel.mkdocseditor.feature.common.data.FillMissingWebClientUrlsUseCase
 import de.markusressel.mkdocseditor.feature.preferences.data.KutePreferencesHolder
 import de.markusressel.mkdocseditor.feature.theme.domain.ApplyThemeUseCase
 import de.markusressel.mkdocseditor.network.domain.ScheduleOfflineCacheUpdateUseCase
@@ -80,6 +81,9 @@ class App : Application(), Configuration.Provider, SingletonImageLoader.Factory 
     internal lateinit var migrateBackendBasicAuthUseCase: MigrateBackendBasicAuthUseCase
 
     @Inject
+    internal lateinit var fillMissingWebClientUrls: FillMissingWebClientUrlsUseCase
+
+    @Inject
     internal lateinit var imageLoader: Provider<ImageLoader>
 
     @Inject
@@ -103,6 +107,7 @@ class App : Application(), Configuration.Provider, SingletonImageLoader.Factory 
         setupErrorHandlers()
 
         migrateBackendBasicAuthUseCase()
+        MainScope().launch { fillMissingWebClientUrls() }
 
         listenToEvents()
 

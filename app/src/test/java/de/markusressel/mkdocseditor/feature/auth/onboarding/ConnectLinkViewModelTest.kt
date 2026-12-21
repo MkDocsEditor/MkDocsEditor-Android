@@ -49,7 +49,7 @@ class ConnectLinkViewModelTest {
     @BeforeEach
     fun setUp() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
-        api.onServerInfo = { ServerInfo(name = "Markus' Wiki", wikiUrl = "https://wiki.example.com") }
+        api.onServerInfo = { ServerInfo(name = "Markus' Wiki", webClientUrl = "https://wiki.example.com/") }
         viewModel = ConnectLinkViewModel(AuthRepository(store, { api }, deviceName = "Pixel 8"), backends).apply {
             clock = Clock.fixed(Instant.parse("2026-11-01T12:01:00Z"), ZoneOffset.UTC)
         }
@@ -79,7 +79,7 @@ class ConnectLinkViewModelTest {
         assertTrue(api.calls.contains("redeemDeviceLink:markus:Pixel 8"))
         val config = backends.configs.single()
         assertEquals("Markus' Wiki", config.name)
-        assertEquals("wiki.example.com", config.mkDocsWebConfig?.domain)
+        assertEquals("https://wiki.example.com/", config.webClientUrl)
         assertEquals("mds_paired", store.sessions[config.id]?.token)
         assertEquals("markus", backends.hints[config.id])
         assertEquals(config.id, backends.selectedId)

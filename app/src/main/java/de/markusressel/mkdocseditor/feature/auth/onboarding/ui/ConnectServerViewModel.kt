@@ -85,7 +85,7 @@ internal class ConnectServerViewModel @Inject constructor(
                             suggestedName = server.displayName,
                             name = state.name.takeIf { it.isNotBlank() },
                             description = state.description.takeIf { it.isNotBlank() },
-                            wikiUrl = server.wikiUrl,
+                            webClientUrl = server.webClientUrl,
                         )
                     )
                     when {

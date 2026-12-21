@@ -25,7 +25,6 @@ data class ServerInfo(
     val version: String? = null,
     val protocolVersion: Int? = null,
     val backendUrl: String? = null,
-    val wikiUrl: String? = null,
     val webClientUrl: String? = null,
     val setupRequired: Boolean = false,
     val authDisabled: Boolean = false,

@@ -66,7 +66,7 @@ class JoinLinkViewModelTest {
 
     private fun viewModel() = JoinLinkViewModel(
         discovery = {
-            DiscoveryResult.Found(DiscoveredServer(backendUrl, info, wikiUrl = null, webClientUrl = "https://edit.example.com/"))
+            DiscoveryResult.Found(DiscoveredServer(backendUrl, info, webClientUrl = "https://edit.example.com/"))
         },
         backends = backends,
         authRepository = AuthRepository(tokens, { api }, deviceName = "Pixel 8"),

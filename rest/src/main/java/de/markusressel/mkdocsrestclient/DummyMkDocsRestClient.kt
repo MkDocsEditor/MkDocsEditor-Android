@@ -46,7 +46,6 @@ object DemoData {
         type = "Document",
         filesize = 1024,
         modtime = Date(),
-        url = "",
     )
     val Document12 = DocumentModel(
         id = "document12",
@@ -54,7 +53,6 @@ object DemoData {
         type = "Document",
         filesize = 1024,
         modtime = Date(),
-        url = "",
     )
     val Resource11 = ResourceModel(
         id = "resource11",
@@ -83,7 +81,6 @@ object DemoData {
         type = "Document",
         filesize = 1024,
         modtime = Date(),
-        url = "",
     )
     val Resource1 = ResourceModel(
         id = "resource1",
@@ -202,7 +199,6 @@ class DummyMkDocsRestClient : IMkDocsRestClient {
                 type = "Document",
                 filesize = 1024,
                 modtime = Date(),
-                url = "",
             )
         )
     }
@@ -218,7 +214,6 @@ class DummyMkDocsRestClient : IMkDocsRestClient {
                 type = "Document",
                 filesize = 1024,
                 modtime = Date(),
-                url = "",
             )
         )
     }
@@ -378,9 +373,7 @@ class DummyMkDocsRestClient : IMkDocsRestClient {
 
                 siteAuthor = "John Doe",
                 siteDescription = "Project documentation with Markdown",
-                siteDir = "/some/path/to/docs/",
                 siteName = "MkDocs",
-                siteUrl = "https://www.mkdocs.org/",
 
                 theme = MkDocsConfigThemeModel(
                     name = "mkdocs",

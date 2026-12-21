@@ -53,7 +53,7 @@ class FolderFeedAudienceTest {
         assertNull(inFolder().ownFeedAudience(section("Garten")))
     }
 
-    private fun page(name: String) = DocumentData(0, "d-${name.lowercase()}", name, 0, java.util.Date(0), "", null, false)
+    private fun page(name: String) = DocumentData(0, "d-${name.lowercase()}", name, 0, java.util.Date(0), null, false)
 
     @Test
     fun `only the pages with a setting of their own are marked, also one for everyone`() {

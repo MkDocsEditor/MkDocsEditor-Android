@@ -22,6 +22,7 @@ class ServerDiscoveryTest {
     private val discovery = ServerDiscovery(client) { OkHttpAuthApi(it, client) }
     private val requests = mutableListOf<String>()
 
+    // wikiUrl: the backends before the published site was dropped still send it
     private val serverInfoJson =
         """{"name": "Markus' Wiki", "wikiUrl": "https://wiki.example.com", "webClientUrl": null, "passkeys": {"enabled": true, "rpId": "example.com"}, "loginMethods": ["password", "passkey", "device-link"]}"""
 
@@ -51,12 +52,11 @@ class ServerDiscoveryTest {
     @Test
     fun `a web client address finds the backend through config json`() = runTest {
         val backendUrl = backend.url("/api/").toString()
-        serve(web, mapOf("/config.json" to (200 to """{"backendUrl": "${backendUrl.trimEnd('/')}", "wikiUrl": "https://wiki.example.com"}""")))
+        serve(web, mapOf("/config.json" to (200 to """{"backendUrl": "${backendUrl.trimEnd('/')}"}""")))
         serve(backend, mapOf("/api/server-info/" to (200 to serverInfoJson)))
 
         val found = assertIs<DiscoveryResult.Found>(discovery.discover(web.url("/").toString())).server
         assertEquals(backendUrl, found.backendUrl)
-        assertEquals("https://wiki.example.com", found.wikiUrl)
         assertEquals(web.url("/").toString(), found.webClientUrl)
         assertEquals("Markus' Wiki", found.displayName)
     }
@@ -75,7 +75,7 @@ class ServerDiscoveryTest {
         serve(backend, mapOf("/server-info/" to (200 to serverInfoJson)))
         val found = assertIs<DiscoveryResult.Found>(discovery.discover(web.url("/documents/abc").toString())).server
         assertEquals(backend.url("/").toString(), found.backendUrl)
-        assertEquals("https://wiki.example.com", found.wikiUrl, "from server info when config.json has none")
+        assertEquals(web.url("/").toString(), found.webClientUrl)
     }
 
     @Test
@@ -83,7 +83,7 @@ class ServerDiscoveryTest {
         serve(
             web,
             mapOf(
-                "/config.json" to (200 to """{"backendUrl": "", "wikiUrl": "https://wiki.example.com/view/"}"""),
+                "/config.json" to (200 to """{"backendUrl": ""}"""),
                 // the single page app answers every other path with its page
                 "/server-info/" to (200 to "<html>spa fallback</html>"),
                 "/api/server-info/" to (200 to serverInfoJson),

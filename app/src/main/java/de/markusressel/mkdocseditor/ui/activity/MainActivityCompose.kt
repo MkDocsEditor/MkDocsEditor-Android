@@ -4,6 +4,7 @@ import de.markusressel.mkdocseditor.feature.editor.domain.ChangeLocation
 import android.Manifest
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -50,9 +51,12 @@ import com.karumi.dexter.listener.PermissionRequest
 import com.karumi.dexter.listener.single.PermissionListener
 import dagger.hilt.android.AndroidEntryPoint
 import de.markusressel.mkdocseditor.BuildConfig
+import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.feature.main.ui.DevicePosture
 import de.markusressel.mkdocseditor.feature.main.ui.compose.MainScreen
 import de.markusressel.mkdocseditor.feature.notifications.domain.OpenNotifiedDocumentUseCase
+import de.markusressel.mkdocseditor.feature.common.data.WebClientLinks
+import de.markusressel.mkdocseditor.feature.main.domain.OpenWebClientLinkUseCase
 import de.markusressel.mkdocseditor.feature.main.ui.isBookPosture
 import de.markusressel.mkdocseditor.feature.main.ui.isSeparating
 import de.markusressel.mkdocseditor.feature.theme.MkDocsEditorTheme
@@ -110,6 +114,9 @@ class MainActivityCompose : AppCompatActivity() {
 
     @Inject
     internal lateinit var openNotifiedDocument: OpenNotifiedDocumentUseCase
+
+    @Inject
+    internal lateinit var openWebClientLink: OpenWebClientLinkUseCase
 
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -184,7 +191,14 @@ class MainActivityCompose : AppCompatActivity() {
         }
         if (intent?.action != Intent.ACTION_VIEW) return
         val data = intent.dataString ?: return
-        if (AuthLinkParser.parse(data) != null || ConnectLinkParser.isConnectLink(data) || JoinLinkParser.parse(data) != null ||
+        val webClientTarget = WebClientLinks.parse(data)
+        if (webClientTarget != null) {
+            lifecycleScope.launch {
+                if (!openWebClientLink(webClientTarget)) {
+                    Toast.makeText(this@MainActivityCompose, getString(R.string.web_client_link_no_server, webClientTarget.webClient), Toast.LENGTH_LONG).show()
+                }
+            }
+        } else if (AuthLinkParser.parse(data) != null || ConnectLinkParser.isConnectLink(data) || JoinLinkParser.parse(data) != null ||
             QrLink.parse(data) != null
         ) {
             pendingAuthLink.open(data)

@@ -22,7 +22,7 @@ import kotlin.test.assertNull
 
 class DashboardTest {
 
-    private fun document(id: String, name: String) = DocumentData(0, id, name, 0, Date(0), "", content = null, isOfflineAvailable = false)
+    private fun document(id: String, name: String) = DocumentData(0, id, name, 0, Date(0), content = null, isOfflineAvailable = false)
 
     @Test
     fun `the home page is the index in the top folder only`() {

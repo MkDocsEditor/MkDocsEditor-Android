@@ -19,7 +19,6 @@ fun backendConfig(id: Long, name: String = "Wiki", domain: String = "backend.exa
     name = name,
     description = "",
     serverConfig = BackendServerConfig(domain = domain, port = 443, useSsl = true),
-    mkDocsWebConfig = null,
     isSelected = false,
 )
 
@@ -54,6 +53,13 @@ class FakeAuthBackends(vararg initial: BackendConfig) : AuthBackends {
         configs += config
         selectedId = config.id
         return config
+    }
+
+    var failWebClientWrites = false
+
+    override suspend fun setWebClientUrl(id: Long, webClientUrl: String) {
+        if (failWebClientWrites) error("disk full")
+        configs.replaceAll { if (it.id == id) it.copy(webClientUrl = webClientUrl) else it }
     }
 
     override fun usernameHint(id: Long) = hints[id]

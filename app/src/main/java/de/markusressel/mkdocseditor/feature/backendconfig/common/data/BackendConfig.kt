@@ -9,8 +9,9 @@ data class BackendConfig(
     val name: String,
     val description: String,
     val serverConfig: BackendServerConfig?,
-    val mkDocsWebConfig: MkDocsWebConfig?,
     val isSelected: Boolean,
+    /** the web client of the server, from `GET /server-info/`; null while it is not known */
+    val webClientUrl: String? = null,
 )
 
 internal fun BackendConfigEntity.toBackendConfig() = BackendConfig(
@@ -19,7 +20,7 @@ internal fun BackendConfigEntity.toBackendConfig() = BackendConfig(
     description = description,
     isSelected = isSelected,
     serverConfig = serverConfig.target.toServerConfig(),
-    mkDocsWebConfig = mkDocsWebConfig.target?.toMkDocsWebConfig(),
+    webClientUrl = webClientUrl,
 )
 
 /**

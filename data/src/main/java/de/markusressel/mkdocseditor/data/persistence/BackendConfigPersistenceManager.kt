@@ -13,7 +13,6 @@ class BackendConfigPersistenceManager @Inject constructor(
     boxStore: BoxStore,
     private val backendAuthConfigPersistenceManager: BackendAuthConfigPersistenceManager,
     private val backendServerConfigPersistenceManager: BackendServerConfigPersistenceManager,
-    private val mkdDocsWebConfigPersistenceManager: MkdDocsWebConfigPersistenceManager,
 ) : PersistenceManagerBase<BackendConfigEntity>(FixedDatabase(boxStore), BackendConfigEntity::class) {
 
     fun selectBackendConfig(id: Long) {
@@ -34,7 +33,6 @@ class BackendConfigPersistenceManager @Inject constructor(
         boxStore.runInTx {
             entity.authConfig.target?.let { backendAuthConfigPersistenceManager.standardOperation().put(it) }
             backendServerConfigPersistenceManager.standardOperation().put(entity.serverConfig.target)
-            entity.mkDocsWebConfig.target?.let { mkdDocsWebConfigPersistenceManager.standardOperation().put(it) }
             id = standardOperation().put(entity)
         }
         return id

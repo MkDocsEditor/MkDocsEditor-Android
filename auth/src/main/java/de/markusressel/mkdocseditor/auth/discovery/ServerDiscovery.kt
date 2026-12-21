@@ -23,7 +23,6 @@ import java.net.URI
 data class DiscoveredServer(
     val backendUrl: String,
     val info: ServerInfo,
-    val wikiUrl: String?,
     val webClientUrl: String?,
 ) {
     /** a name for the server list: the instance name, else the host */
@@ -52,8 +51,8 @@ fun interface ServerDiscoverer {
 }
 
 /**
- * Finds the backend behind an address: the web client's `config.json` (it names the backend
- * and the wiki), else the backend's `server-info/` at the address itself
+ * Finds the backend behind an address: the web client's `config.json` (it names the backend),
+ * else the backend's `server-info/` at the address itself
  */
 class ServerDiscovery(
     private val client: OkHttpClient,
@@ -94,7 +93,6 @@ class ServerDiscovery(
                     return DiscoveredServer(
                         backendUrl = backendUrl,
                         info = info,
-                        wikiUrl = config["wikiUrl"]?.takeIf { it.isNotBlank() } ?: info.wikiUrl,
                         webClientUrl = base,
                     )
                 }
@@ -104,7 +102,7 @@ class ServerDiscovery(
         }
         try {
             serverInfo(base)?.let { info ->
-                return DiscoveredServer(backendUrl = base, info = info, wikiUrl = info.wikiUrl, webClientUrl = info.webClientUrl)
+                return DiscoveredServer(backendUrl = base, info = info, webClientUrl = info.webClientUrl)
             }
         } catch (e: IOException) {
             networkError = networkError ?: e
@@ -116,7 +114,6 @@ class ServerDiscovery(
                 return DiscoveredServer(
                     backendUrl = sameHost,
                     info = info,
-                    wikiUrl = info.wikiUrl,
                     webClientUrl = if (isWebClient) base else info.webClientUrl,
                 )
             }
@@ -128,7 +125,7 @@ class ServerDiscovery(
     }
 
     /**
-     * @return backendUrl and wikiUrl of `<base>/config.json`, null when there is none
+     * @return the string values of `<base>/config.json`, like backendUrl; null when there is none
      */
     private suspend fun webClientConfig(base: String): Map<String, String>? = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(base + "config.json").header("Accept", "application/json").get().build()
