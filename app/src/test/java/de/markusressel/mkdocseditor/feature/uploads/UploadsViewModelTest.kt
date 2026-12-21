@@ -2,13 +2,20 @@ package de.markusressel.mkdocseditor.feature.uploads
 
 import android.net.Uri
 import de.markusressel.mkdocseditor.R
+import de.markusressel.mkdocseditor.feature.uploads.data.LinkingSource
+import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceNotice
+import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceNoticeKind
+import de.markusressel.mkdocseditor.feature.uploads.data.ServerVersion
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.feature.uploads.domain.NoticeDetails
 import de.markusressel.mkdocseditor.feature.uploads.domain.OtherAccountFiles
+import de.markusressel.mkdocseditor.feature.uploads.domain.VersionDetails
 import de.markusressel.mkdocseditor.feature.uploads.ui.FileExporter
 import de.markusressel.mkdocseditor.feature.uploads.ui.UploadsViewModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,6 +66,20 @@ class UploadsViewModelTest {
         override suspend fun discardOtherAccount(files: OtherAccountFiles) { calls += "discard all of ${files.account}" }
         override suspend fun deleteAnyway(delete: QueuedDelete) { calls += "delete anyway ${delete.id}" }
         override suspend fun keep(delete: QueuedDelete) { calls += "keep ${delete.id}" }
+        var useMineFails: Int? = null
+        override suspend fun useMine(notice: ReplaceNotice, confirmedPages: List<String>): Int? {
+            calls += "use ${notice.id} $confirmedPages"
+            return useMineFails
+        }
+        override suspend fun discardMine(notice: ReplaceNotice, confirmedPages: List<String>): Int? {
+            calls += "discard ${notice.id} $confirmedPages"
+            return R.string.replace_notice_newer
+        }
+        override suspend fun deleteAgain(notice: ReplaceNotice): Int? {
+            calls += "delete again ${notice.id}"
+            return null
+        }
+        override suspend fun dismissNotice(notice: ReplaceNotice) { calls += "dismiss ${notice.id}" }
     }
 
     private fun viewModel(
@@ -66,7 +87,9 @@ class UploadsViewModelTest {
         actions: UploadsViewModel.Actions = RecordingActions(),
         exporter: FileExporter = FileExporter { _, _ -> },
         deletes: List<QueuedDelete> = emptyList(),
-    ) = UploadsViewModel(MutableStateFlow(files), MutableStateFlow(emptyList()), MutableStateFlow(deletes), actions, { File(it.sha256) }, exporter)
+        notices: List<ReplaceNotice> = emptyList(),
+        details: suspend (ReplaceNotice) -> NoticeDetails = { NoticeDetails() },
+    ) = UploadsViewModel(MutableStateFlow(files), MutableStateFlow(emptyList()), MutableStateFlow(deletes), MutableStateFlow(notices), details, actions, { File(it.sha256) }, exporter)
 
     private fun queuedDelete(id: Long, createdAt: Long, state: QueuedDeleteState = QueuedDeleteState.Queued) = QueuedDelete(
         id = id, owner = owner, resourceId = "r$id", path = "garten/$id.jpg", name = "$id.jpg", sha256 = null,
@@ -138,5 +161,30 @@ class UploadsViewModelTest {
 
         assertEquals(listOf("a"), copied)
         assertEquals(listOf(R.string.uploads_saved, R.string.uploads_save_failed), messages)
+    }
+
+    @Test
+    fun `a notice shows at once, its pages follow and count as confirmed`() = runTest {
+        val mine = ServerVersion("m", "garten/beet-2.jpg", "a", 1, 1)
+        val notice = ReplaceNotice(7, owner, ReplaceNoticeKind.KeptBoth, "garten/beet.jpg", mine, other = mine.copy(id = "o", path = "garten/beet.jpg"))
+        val loaded = CompletableDeferred<NoticeDetails>()
+        val actions = RecordingActions()
+        val viewModel = viewModel(emptyList(), actions, notices = listOf(notice), details = { loaded.await() })
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.notices.collect {} }
+        val messages = mutableListOf<Int>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.messages.collect { messages += it } }
+
+        assertEquals(null, viewModel.notices.value.single().details)
+        viewModel.discardMine(viewModel.notices.value.single())
+
+        loaded.complete(NoticeDetails(mine = VersionDetails(listOf(LinkingSource("p1", "p1.md")))))
+        actions.useMineFails = R.string.replace_needs_connection
+        val shown = viewModel.notices.value.single()
+        viewModel.useMine(shown)
+        viewModel.deleteAgain(shown)
+        viewModel.dismissNotice(shown)
+
+        assertEquals(listOf("discard 7 []", "use 7 [p1]", "delete again 7", "dismiss 7"), actions.calls)
+        assertEquals(listOf(R.string.replace_notice_newer, R.string.replace_needs_connection), messages)
     }
 }

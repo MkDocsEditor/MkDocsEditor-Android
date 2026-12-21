@@ -10,7 +10,6 @@ import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteState
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteStore
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
-import de.markusressel.mkdocseditor.storage.ResourceVariant
 import de.markusressel.mkdocsrestclient.reference.BacklinkModel
 import de.markusressel.mkdocsrestclient.resource.ConditionalDeleteAnswer
 import de.markusressel.mkdocsrestclient.resource.ResourceModel
@@ -52,18 +51,23 @@ internal class QueueDelete(
     private val keptFile: (ResourceData) -> File?,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    constructor(wiki: BoundWiki) : this(
-        owner = wiki.owner,
-        store = wiki.deletes.store,
-        keptFile = { resource ->
-            wiki.files.file(resource.id, resource.modtime, ResourceVariant.Original(resource.name)).takeIf { it.isFile }
-        },
-    )
+    constructor(wiki: BoundWiki) : this(owner = wiki.owner, store = wiki.deletes.store, keptFile = { wiki.files.keptOriginal(it.id, it.modtime, it.name) })
 
-    /** @param seen the references the user was shown, null when they could not be loaded */
-    suspend operator fun invoke(resource: ResourceData, path: String, seen: List<BacklinkModel>?) {
+    /**
+     * @param seen the references the user was shown, null when they could not be loaded
+     * @param knownSha256 the hash of the version the user saw when it is known otherwise (the base of a staged replace)
+     * @param changed the server answered already that the file changed: it waits for the user, see
+     *   [QueuedDeleteState.Changed]
+     */
+    suspend operator fun invoke(
+        resource: ResourceData,
+        path: String,
+        seen: List<BacklinkModel>?,
+        knownSha256: String? = null,
+        changed: ChangedOnServer? = null,
+    ) {
         withContext(Dispatchers.IO) {
-            val sha256 = keptFile(resource)?.let { file ->
+            val sha256 = knownSha256 ?: keptFile(resource)?.let { file ->
                 try {
                     file.inputStream().use(::sha256Of)
                 } catch (e: Exception) {
@@ -82,6 +86,8 @@ internal class QueueDelete(
                     modtime = resource.modtime,
                     filesize = resource.filesize,
                     seenPages = seen?.linkingPages()?.map { it.id },
+                    state = if (changed != null) QueuedDeleteState.Changed else QueuedDeleteState.Queued,
+                    currentSha256 = changed?.currentSha256,
                     createdAt = now(),
                 )
             )
@@ -89,13 +95,16 @@ internal class QueueDelete(
     }
 }
 
+/** the server answered a delete with `412`: the hash of the version there now, null when it did not say */
+internal data class ChangedOnServer(val currentSha256: String?)
+
 /** How a run of [SendQueuedDeletes] ended */
 internal sealed interface QueuedDeletesOutcome {
     /**
      * every due delete got an answer
      *
      * @param nextDueAt when the earliest delete still queued is due, at the earliest the end of the run (then it is due
- * now); null without one
+     * now); null without one
      */
     data class Done(val nextDueAt: Long? = null) : QueuedDeletesOutcome
 
@@ -106,7 +115,7 @@ internal sealed interface QueuedDeletesOutcome {
 /** a file downloaded and hashed */
 internal data class HashedFile(val sha256: String, val length: Long)
 
-/** what [SendQueuedDeletes] needs from the server; a seam for the tests */
+/** what [SendQueuedDeletes] and the replaces need from the server; a seam for the tests */
 internal interface QueuedDeleteApi {
     suspend fun backlinks(resourceId: String): Result<List<BacklinkModel>, FuelError>
     suspend fun resource(resourceId: String): Result<ResourceModel, FuelError>
@@ -182,11 +191,23 @@ private class SendQueuedDeletesRun(target: DeleteTarget, private val now: () -> 
             success = { it.linkingPages() },
             failure = { error -> return handleError(delete, error) },
         )
-        val seen = delete.seenPages.orEmpty()
+        val seen = if (delete.confirmLinksAtSend) pages.map { it.id } else delete.seenPages.orEmpty()
         val unseen = pages.filter { it.id !in seen }
         if (unseen.isNotEmpty()) {
             update(delete) { it.copy(state = QueuedDeleteState.MoreLinks, newPages = unseen) }
             return Step.Next
+        }
+
+        delete.sameAs?.let { other ->
+            val there = api.resource(other.id).fold(
+                success = { it.modtime.time == other.modtime && it.filesize == other.size },
+                failure = { error -> if (error.response.statusCode == 404) false else return handleError(delete, error) },
+            )
+            if (!there) {
+                Timber.i { "${delete.path} stays, ${other.path} is not the same file any more" }
+                withContext(Dispatchers.IO) { store.remove(delete) }
+                return Step.Next
+            }
         }
 
         val sha256 = delete.sha256 ?: run {

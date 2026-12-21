@@ -35,6 +35,29 @@ internal interface StagedUploadStore {
     /** Stores the bytes under their sha256 and adds the file */
     fun add(upload: StagedUpload, bytes: PendingBlob)
 
+    /**
+     * Puts a new version of a file in the place of the ones staged before, all or nothing: no moment has both, or none
+     *
+     * @param bytes null when they are here already, kept for a [ReplaceNotice]
+     * @param earlier the versions staged before that [upload] was built on, see [replacesOf]
+     * @param alongside changes of the same database that belong to it
+     */
+    fun addReplace(upload: StagedUpload, bytes: PendingBlob?, earlier: List<StagedUpload>, alongside: () -> Unit = {}): AddedReplace
+
+    /**
+     * Runs [change] on the same database unless a new version of the file waits here, both in one transaction: such a
+     * version is what the user wants there now
+     *
+     * @return whether it ran
+     */
+    fun unlessReplaced(owner: UploadOwner, resourceId: String, change: () -> Unit): Boolean
+
+    /** the bytes with this hash, null when they are not here (any more) */
+    fun keptBytes(sha256: String): File?
+
+    /** Deletes bytes that nothing needs any more, after the notice that kept them is gone */
+    fun releaseBytes(sha256: String)
+
     /** @return the changed file, null if there is none with this id. A change may give the file a new id (a retry). */
     fun update(reservationId: String, change: (StagedUpload) -> StagedUpload): StagedUpload?
 
@@ -89,6 +112,21 @@ internal interface StagedUploadStore {
     fun sweep(): Int
 }
 
+/** How [StagedUploadStore.addReplace] ended; nothing changed unless [Added] */
+internal enum class AddedReplace {
+    Added,
+
+    /** the versions staged before are not the given ones any more: one reached the server, or the user gave it up */
+    EarlierChanged,
+
+    /** the kept bytes are gone */
+    BytesGone,
+}
+
+/** whether both are the same versions with the same bases */
+internal fun List<StagedUpload>.sameReplaces(other: List<StagedUpload>): Boolean =
+    map { it.reservationId to it.replace } == other.map { it.reservationId to it.replace }
+
 /** [StagedUploadStore] in the ObjectBox database and the staging directory of the selected scope */
 internal class ObjectBoxStagedUploadStore(
     private val persistence: StagedUploadPersistenceManager,
@@ -99,6 +137,8 @@ internal class ObjectBoxStagedUploadStore(
     private val pagesAdapter = moshi.adapter<List<LinkingPage>>(
         Types.newParameterizedType(List::class.java, LinkingPage::class.java)
     )
+    private val keptAdapter = moshi.adapter(KeptVersion::class.java)
+    private val supersededAdapter = moshi.adapter(Superseded::class.java)
 
     /** new bytes and the deletion of unreferenced ones never run at the same time, nor during a switch of the scope */
     private val blobLock get() = blobs.lock
@@ -117,6 +157,45 @@ internal class ObjectBoxStagedUploadStore(
             blobs.commit(bytes)
             persistence.put(upload.toEntity(StagedUploadEntity()))
         }
+    }
+
+    override fun addReplace(
+        upload: StagedUpload,
+        bytes: PendingBlob?,
+        earlier: List<StagedUpload>,
+        alongside: () -> Unit,
+    ): AddedReplace = synchronized(blobLock) {
+        val result = persistence.inTransaction {
+            if (!ofOwner(upload.owner).replacesOf(upload.replace?.id.orEmpty()).sameReplaces(earlier)) return@inTransaction AddedReplace.EarlierChanged
+            if (bytes != null) {
+                blobs.commit(bytes)
+            } else {
+                val kept = blobs.file(upload.sha256)
+                if (!kept.isFile || kept.length() != upload.size) return@inTransaction AddedReplace.BytesGone
+            }
+            persistence.put(upload.toEntity(StagedUploadEntity()))
+            earlier.forEach { persistence.remove(it.reservationId) }
+            alongside()
+            AddedReplace.Added
+        }
+        // only once they are gone for sure
+        if (result == AddedReplace.Added) earlier.forEach { releaseBytes(it.sha256) }
+        result
+    }
+
+    // the lock before the transaction, like in addReplace: the change may release bytes
+    override fun unlessReplaced(owner: UploadOwner, resourceId: String, change: () -> Unit): Boolean = synchronized(blobLock) {
+        persistence.inTransaction {
+            val replaced = ofOwner(owner).any { it.replace?.id == resourceId }
+            if (!replaced) change()
+            !replaced
+        }
+    }
+
+    override fun keptBytes(sha256: String): File? = blobs.file(sha256).takeIf { it.isFile }
+
+    override fun releaseBytes(sha256: String) = synchronized(blobLock) {
+        if (!persistence.isBlobReferenced(sha256)) blobs.delete(sha256)
     }
 
     override fun update(reservationId: String, change: (StagedUpload) -> StagedUpload): StagedUpload? {
@@ -161,7 +240,24 @@ internal class ObjectBoxStagedUploadStore(
         retryAt = retryAt,
         revision = revision,
         createdAt = createdAt,
+        replace = if (mode == MODE_REPLACE) {
+            val id = replaceId
+            val base = baseSha256
+            if (id == null || base == null) Timber.e { "A replace without its file or base: $reservationId" }
+            // still a replace: the server refuses it, as a new file it would be added next to the one it replaces
+            ReplaceTarget(id.orEmpty(), base.orEmpty())
+        } else null,
+        keptBoth = keptBothJson?.let { json -> readJson(json) { keptAdapter.fromJson(it) } },
+        recreated = recreated,
+        supersedes = supersedesJson?.let { json -> readJson(json) { supersededAdapter.fromJson(it) } },
     )
+
+    private fun <T> readJson(json: String, parse: (String) -> T?): T? = try {
+        parse(json)
+    } catch (e: Exception) {
+        Timber.e(e) { "Unreadable part of a staged file: $json" }
+        null
+    }
 
     private fun readPages(json: String): List<LinkingPage> = readPagesOrNull(json) ?: emptyList()
 
@@ -182,7 +278,12 @@ internal class ObjectBoxStagedUploadStore(
         sha256 = this@toEntity.sha256
         size = this@toEntity.size
         mimeType = this@toEntity.mimeType
-        mode = MODE_CREATE
+        mode = if (replace != null) MODE_REPLACE else MODE_CREATE
+        replaceId = replace?.id
+        baseSha256 = replace?.baseSha256
+        keptBothJson = keptBoth?.let { keptAdapter.toJson(it) }
+        recreated = this@toEntity.recreated
+        supersedesJson = supersedes?.let { supersededAdapter.toJson(it) }
         documentsJson = pagesAdapter.toJson(documents)
         state = this@toEntity.state.value
         reason = this@toEntity.reason
@@ -200,6 +301,7 @@ internal class ObjectBoxStagedUploadStore(
 
     private companion object {
         const val MODE_CREATE = "create"
+        const val MODE_REPLACE = "replace"
 
         /** a temporary file this old is not written any more: staging a file takes seconds to minutes */
         const val STALE_TMP_MS = 60 * 60_000L

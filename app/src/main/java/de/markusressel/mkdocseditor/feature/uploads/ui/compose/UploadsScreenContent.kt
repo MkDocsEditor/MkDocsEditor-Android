@@ -43,6 +43,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.feature.uploads.ui.ShownNotice
 import de.markusressel.mkdocseditor.feature.uploads.ui.rejectionText
 import de.markusressel.mkdocseditor.util.compose.CombinedPreview
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
@@ -56,6 +57,7 @@ import java.util.Date
  * @param otherAccounts files other accounts staged here: this account sees only how many, and may discard them only
  * behind a warning (section 16 of docs/offline-resources.md in the backend)
  * @param deletes the files deleted without a connection, see [QueuedDeleteCard]
+ * @param notices what replaces did instead of replacing the file, see [ReplaceNoticeCard]
  */
 @Composable
 internal fun UploadsScreenContent(
@@ -72,6 +74,8 @@ internal fun UploadsScreenContent(
     deletes: List<QueuedDelete> = emptyList(),
     onDeleteAnyway: (QueuedDelete) -> Unit = {},
     onKeep: (QueuedDelete) -> Unit = {},
+    notices: List<ShownNotice> = emptyList(),
+    onNoticeChoice: (ShownNotice, NoticeChoice) -> Unit = { _, _ -> },
 ) {
     var confirmDiscard by rememberSaveable { mutableStateOf<String?>(null) }
     // the files shown when the user asked: those are the ones the warning is about
@@ -86,7 +90,7 @@ internal fun UploadsScreenContent(
         ) {
             when {
                 uploads == null -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                uploads.isEmpty() && otherAccounts.isEmpty() && deletes.isEmpty() -> Text(
+                uploads.isEmpty() && otherAccounts.isEmpty() && deletes.isEmpty() && notices.isEmpty() -> Text(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .padding(24.dp),
@@ -98,6 +102,12 @@ internal fun UploadsScreenContent(
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(otherAccounts, key = { "account-${it.account}" }) { other ->
                             OtherAccountCard(other) { discardingAccount = other }
+                        }
+                        if (notices.isNotEmpty()) {
+                            item(key = "notices-headline") { Headline(R.string.uploads_notices_headline) }
+                            items(notices, key = { "notice-${it.notice.id}" }) { notice ->
+                                ReplaceNoticeCard(notice, onChoice = { onNoticeChoice(notice, it) }, onOpenPage = onOpenPage)
+                            }
                         }
                         if (deletes.isNotEmpty()) {
                             item(key = "deletes-headline") { Headline(R.string.uploads_deletes_headline) }
@@ -153,7 +163,9 @@ internal fun UploadsScreenContent(
                     else stringResource(R.string.uploads_cancel_title, discarding.name)
                 )
             },
-            text = { Text(stringResource(R.string.upload_discard_message)) },
+            text = {
+                Text(stringResource(if (discarding.replace == null) R.string.upload_discard_message else R.string.replace_discard_message))
+            },
             confirmButton = {
                 TextButton(
                     modifier = Modifier.testTag("uploads-discard-confirm"),
@@ -236,7 +248,11 @@ private fun UploadCard(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(text = upload.name, style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = if (upload.replace == null) upload.name
+                else stringResource(R.string.replace_upload_title, upload.path.substringAfterLast('/')),
+                style = MaterialTheme.typography.titleMedium,
+            )
             val folder = shownPath.substringBeforeLast('/', "")
             Text(
                 text = listOf(folder.ifEmpty { "/" }, Formatter.formatShortFileSize(context, upload.size)).joinToString(" · "),
@@ -249,10 +265,10 @@ private fun UploadCard(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            if (upload.finalPath != null && upload.finalPath != upload.path) {
-                Text(text = stringResource(R.string.uploads_renamed, upload.finalPath), style = MaterialTheme.typography.bodySmall)
-            }
-            if (upload.documents.isEmpty()) {
+            landingText(upload)?.let { Text(text = it, style = MaterialTheme.typography.bodySmall) }
+            if (upload.replace != null) {
+                // the pages that link to the file are the server's to know
+            } else if (upload.documents.isEmpty()) {
                 Text(text = stringResource(R.string.uploads_used_nowhere), style = MaterialTheme.typography.bodySmall)
             } else {
                 Text(text = stringResource(R.string.uploads_used_on), style = MaterialTheme.typography.labelMedium)
@@ -284,6 +300,19 @@ private fun UploadCard(
                 }
             }
         }
+    }
+}
+
+/** where the server puts the file, when that is not simply where the user put it */
+@Composable
+private fun landingText(upload: StagedUpload): String? {
+    val moved = upload.finalPath?.takeIf { it != upload.path }
+    return when {
+        upload.keptBoth != null -> stringResource(R.string.replace_keeps_both, upload.name)
+        upload.recreated -> stringResource(R.string.replace_recreates)
+        moved == null -> null
+        upload.replace != null -> stringResource(R.string.replace_moved, moved)
+        else -> stringResource(R.string.uploads_renamed, moved)
     }
 }
 

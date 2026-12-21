@@ -7,6 +7,13 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import de.markusressel.mkdocseditor.auth.domain.AuthRepository
 import de.markusressel.mkdocseditor.data.persistence.QueuedDeletePersistenceManager
+import de.markusressel.mkdocseditor.data.persistence.ReplaceNoticePersistenceManager
+import de.markusressel.mkdocseditor.feature.common.data.ServerFeatures
+import de.markusressel.mkdocseditor.feature.editor.domain.EditorFiles
+import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxReplaceNoticeStore
+import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceNoticeStore
+import de.markusressel.mkdocseditor.feature.uploads.domain.ReplaceFile
+import de.markusressel.mkdocseditor.feature.uploads.domain.ReplaceNoticeActions
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxQueuedDeleteStore
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteStore
@@ -104,6 +111,34 @@ internal object UploadsModule {
     @Singleton
     fun provideQueuedDeleteStore(persistence: QueuedDeletePersistenceManager): QueuedDeleteStore =
         ObjectBoxQueuedDeleteStore(persistence, Moshi.Builder().build())
+
+    @Provides
+    @Singleton
+    fun provideReplaceNoticeStore(persistence: ReplaceNoticePersistenceManager): ReplaceNoticeStore = ObjectBoxReplaceNoticeStore(persistence)
+
+    @Provides
+    fun provideReplaceFile(
+        files: EditorFiles,
+        serverFeatures: ServerFeatures,
+        registrations: PendingRegistrations,
+    ): ReplaceFile = ReplaceFile(
+        source = files,
+        maxUploadBytes = { backend -> serverFeatures.maxUploadBytes(backend) },
+        onStaged = { registrations.reset() },
+    )
+
+    @Provides
+    fun provideReplaceNoticeActions(
+        notices: ReplaceNoticeStore,
+        owners: UploadOwners,
+        wikis: BoundWikis,
+        registrations: PendingRegistrations,
+    ): ReplaceNoticeActions = ReplaceNoticeActions(
+        notices = notices,
+        owner = { owners.current()?.owner },
+        wikiOf = { owner -> wikis.of(owner)?.replaces },
+        onStaged = { registrations.reset() },
+    )
 
     @Provides
     fun provideSendQueuedDeletes(wikis: BoundWikis): SendQueuedDeletes =

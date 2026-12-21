@@ -72,7 +72,7 @@ import kotlin.test.assertTrue
 
 class ItemActionsTest {
 
-    private object NoStore : LocalDocumentStore {
+    internal object NoStore : LocalDocumentStore {
         override fun load(documentId: String): StoredDocument? = null
         override fun save(documentId: String, document: StoredDocument) = Unit
         override fun ids(): List<String> = emptyList()

@@ -66,6 +66,7 @@ import de.markusressel.mkdocseditor.feature.preferences.data.KutePreferencesHold
 import de.markusressel.mkdocseditor.feature.print.domain.PrintPageUseCase
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteState
+import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceTarget
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.di.UploadsModule
@@ -92,6 +93,7 @@ import de.markusressel.mkdocsrestclient.dashboard.FeedAuthorModel
 import de.markusressel.mkdocsrestclient.dashboard.PinModel
 import de.markusressel.mkdocsrestclient.dashboard.PinsModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
+import de.markusressel.mkdocsrestclient.resource.ResourceModel
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeTextDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
@@ -117,6 +119,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -926,6 +929,31 @@ class WikiSwitchTest {
         assertEquals(1, serverA.received.size)
         assertEquals(1, current().stagedFiles().size)
         configs.selectBackendConfig(wikiA)
+        assertEquals(emptyList(), current().stagedFiles())
+    }
+
+    @Test
+    fun `what became of a new version is told in its own wiki after a switch`() {
+        configs.selectBackendConfig(wikiB)
+        configs.selectBackendConfig(wikiA)
+        val own = current()
+        val bytes = own.uploads.store.write("mine".byteInputStream())
+        val upload = StagedUpload(
+            reservationId = "new", owner = own.owner, path = "beet.png", sha256 = bytes.blob.sha256, size = bytes.blob.size, mimeType = "image/png",
+            replace = ReplaceTarget("r1", "base"),
+        )
+        own.uploads.store.add(upload, bytes)
+        val done = """{"results":[{"reservationId":"new","state":"done","path":"beet-2.png","id":"new","keptBoth":
+            {"id":"r1","path":"beet.png","sha256":"theirs","size":3,"modtime":"2026-12-22T10:00:00Z"}}]}"""
+        during(serverA, "POST /reservations/", 200 to done) { configs.selectBackendConfig(wikiB) }
+        val landed = ResourceModel(type = "resource", id = "new", name = "beet-2.png", path = "beet-2.png", filesize = 4, modtime = Date(8))
+
+        runBlocking { own.uploads.completion.complete(upload, landed, justCreated = false) }
+
+        assertTrue(serverB.received.isEmpty())
+        assertEquals(emptyList(), runBlocking { current().replaces.notices.changes.first() })
+        configs.selectBackendConfig(wikiA)
+        assertEquals("theirs", runBlocking { current().replaces.notices.changes.first() }.single().other?.sha256)
         assertEquals(emptyList(), current().stagedFiles())
     }
 

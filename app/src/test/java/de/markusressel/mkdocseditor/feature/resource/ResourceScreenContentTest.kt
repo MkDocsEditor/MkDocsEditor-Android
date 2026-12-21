@@ -6,6 +6,7 @@ import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.navigator.Navigator
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -25,7 +26,10 @@ import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.UiEven
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.UiState
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.UsedBy
 import de.markusressel.mkdocseditor.feature.resource.ui.compose.ResourceScreenContent
+import de.markusressel.mkdocseditor.feature.resource.ui.replacementTypeOf
 import de.markusressel.mkdocseditor.feature.theme.MkDocsEditorTheme
+import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFile
+import de.markusressel.mkdocseditor.feature.uploads.domain.PendingState
 import de.markusressel.mkdocsrestclient.reference.BacklinkModel
 import de.markusressel.mkdocsrestclient.reference.ItemRefModel
 import org.junit.Rule
@@ -86,7 +90,7 @@ class ResourceScreenContentTest {
     fun `the buttons open the file elsewhere and change it with the dialogs of the file browser`() {
         show(UiState(lookup = notes, usedBy = UsedBy.Loaded(emptyList())))
 
-        listOf("resource-open", "resource-share", "resource-copy-path", "resource-rename", "resource-move", "resource-delete").forEach {
+        listOf("resource-open", "resource-share", "resource-copy-path", "resource-rename", "resource-move", "resource-replace", "resource-delete").forEach {
             composeRule.onNodeWithTag(it).performClick()
         }
         assertEquals(
@@ -96,12 +100,35 @@ class ResourceScreenContentTest {
                 UiEvent.CopyPathClicked,
                 UiEvent.ActionClicked(ItemAction.Rename),
                 UiEvent.ActionClicked(ItemAction.Move),
+                UiEvent.ReplaceClicked,
                 UiEvent.ActionClicked(ItemAction.Delete),
             ),
             events,
         )
         composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("backlinks-none"))
         composeRule.onNodeWithTag("backlinks-none").assertIsDisplayed()
+    }
+
+    @Test
+    fun `a new version that waits says so and leads to the uploads`() {
+        val staged = PendingFile("a", "Garten/notes.txt", own = true, state = PendingState.Waiting, size = 77, received = 0, mimeType = null)
+        show(UiState(lookup = notes, replacement = staged, replacing = true))
+
+        composeRule.onNodeWithTag("resource-replacement").assertIsDisplayed()
+        composeRule.onNodeWithTag("resource-replace").assertIsNotEnabled()
+        composeRule.onNodeWithText("Uploads").performClick()
+        assertEquals(listOf<UiEvent>(UiEvent.UploadsClicked), events)
+
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("resource-path"))
+        composeRule.onNodeWithText("77 B").assertExists()
+        composeRule.onNodeWithText("Modified").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a new version has the type of the file where other apps know it`() {
+        assertEquals("image/jpeg", replacementTypeOf("beet.jpg"))
+        assertEquals("application/pdf", replacementTypeOf("plan.pdf"))
+        assertEquals("*/*", replacementTypeOf("halter.scad"))
     }
 
     @Test

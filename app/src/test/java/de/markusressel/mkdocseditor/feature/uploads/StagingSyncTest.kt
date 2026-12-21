@@ -31,7 +31,7 @@ class StagingSyncTest {
     private val anna = UploadOwner("wiki:443", "anna")
     private val store = FakeStagedUploadStore()
     private val api = FakeReservationApi()
-    private val target = UploadTarget(anna, store, api, { _, _ -> })
+    private val target = UploadTarget(anna, store, api, { _, _, _ -> true })
 
     @AfterEach
     fun cleanUp() {

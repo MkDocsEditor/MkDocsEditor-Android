@@ -35,6 +35,7 @@ internal object UploadsScreen : Screen {
         val uploads by viewModel.uploads.collectAsState()
         val otherAccounts by viewModel.otherAccounts.collectAsState()
         val deletes by viewModel.deletes.collectAsState()
+        val notices by viewModel.notices.collectAsState()
         // "Next try at" and "Try now" go away once the time has passed
         val now by produceState(System.currentTimeMillis()) {
             while (true) {
@@ -72,6 +73,15 @@ internal object UploadsScreen : Screen {
             deletes = deletes,
             onDeleteAnyway = viewModel::deleteAnyway,
             onKeep = viewModel::keep,
+            notices = notices,
+            onNoticeChoice = { notice, choice ->
+                when (choice) {
+                    NoticeChoice.UseMine -> viewModel.useMine(notice)
+                    NoticeChoice.DiscardMine -> viewModel.discardMine(notice)
+                    NoticeChoice.DeleteAgain -> viewModel.deleteAgain(notice)
+                    NoticeChoice.Keep -> viewModel.dismissNotice(notice)
+                }
+            },
         )
     }
 }

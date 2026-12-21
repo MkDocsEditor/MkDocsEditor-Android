@@ -43,6 +43,9 @@ class StagedUploadPersistenceManager @Inject constructor(
         standardOperation().put(entity)
     }
 
+    /** runs [block] in one transaction of the database of the scope, also with changes to other records of it */
+    fun <T> inTransaction(block: () -> T): T = boxStore.callInTx(block)
+
     /**
      * Changes a file in one transaction, so a change made meanwhile is not lost
      *
@@ -130,8 +133,9 @@ class StagedUploadPersistenceManager @Inject constructor(
             moved.size
         }
 
+        /** whether a staged file has these bytes, or a notice that keeps them, see [ReplaceNoticePersistenceManager] */
         fun referencesBlob(store: BoxStore, sha256: String): Boolean =
             store.boxFor<StagedUploadEntity>().query(StagedUploadEntity_.sha256.equal(sha256, StringOrder.CASE_SENSITIVE))
-                .build().use { it.count() > 0 }
+                .build().use { it.count() > 0 } || ReplaceNoticePersistenceManager.keepsBlob(store, sha256)
     }
 }

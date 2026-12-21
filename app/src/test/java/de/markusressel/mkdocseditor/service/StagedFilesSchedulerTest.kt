@@ -111,7 +111,7 @@ class StagedFilesSchedulerTest {
         stage("a", StagedState.Rejected, reason = "invalid-name")
         val scheduler = scheduler()
         val files = OwnStagedFiles(
-            store, { owner }, { scheduler.sendNow() }, { UploadTarget(owner, store, FakeReservationApi(), { _, _ -> }) },
+            store, { owner }, { scheduler.sendNow() }, { UploadTarget(owner, store, FakeReservationApi(), { _, _, _ -> true }) },
         )
         work.calls.clear()
 

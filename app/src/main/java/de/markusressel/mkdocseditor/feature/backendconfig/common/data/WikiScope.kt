@@ -8,6 +8,7 @@ import android.content.SharedPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
 import de.markusressel.mkdocseditor.auth.domain.AuthRepository
 import de.markusressel.mkdocseditor.auth.token.AuthSession
+import de.markusressel.mkdocseditor.data.persistence.ReplaceNoticePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedBlobStore
@@ -354,6 +355,7 @@ internal object ScopeStagedFiles {
     /** files of [origin] staged for no account belong to [account], see [ScopeDirectories.directoryOf] */
     fun adopt(store: BoxStore, origin: String, account: String): Int =
         StagedUploadPersistenceManager.rekeyIn(store, origin, from = "", to = account)
+            .also { ReplaceNoticePersistenceManager.rekeyIn(store, origin, from = "", to = account) }
 
     /**
      * the files of one account on one server, and only bytes no other file has
@@ -376,12 +378,13 @@ internal object ScopeStagedFiles {
     /** a scope of its own: all of its files and bytes */
     fun forgetAll(store: BoxStore, stagingDirectory: File) {
         StagedUploadPersistenceManager.deleteIn(store, origin = null)
+        ReplaceNoticePersistenceManager.deleteIn(store, origin = null)
         stagingDirectory.deleteRecursively()
     }
 
     /** the existing storage: only the files of [origin], and only bytes no other server's file has */
     fun forgetServer(store: BoxStore, stagingDirectory: File, origin: String) {
-        StagedUploadPersistenceManager.deleteIn(store, origin)
+        (StagedUploadPersistenceManager.deleteIn(store, origin) + ReplaceNoticePersistenceManager.deleteIn(store, origin))
             .filterNot { StagedUploadPersistenceManager.referencesBlob(store, it) }
             .forEach { File(stagingDirectory, it).delete() }
     }

@@ -9,6 +9,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.LinkingSource
 import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxQueuedDeleteStore
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteState
+import de.markusressel.mkdocseditor.feature.uploads.data.ServerVersion
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import io.objectbox.BoxStore
 import org.junit.jupiter.api.AfterEach
@@ -53,7 +54,7 @@ class QueuedDeletesDatabaseTest {
         val full = delete().copy(
             sha256 = "a".repeat(64), seenPages = listOf("p1"), state = QueuedDeleteState.Changed, currentSha256 = "b".repeat(64),
             currentVersion = FileVersion(Date(9), 12), anyVersion = true, newPages = listOf(LinkingSource("p2", "p2.md")),
-            failures = 2, retryAt = 77,
+            failures = 2, retryAt = 77, confirmLinksAtSend = true, sameAs = ServerVersion("r3", "garten/r3.jpg", "c".repeat(64), 10, 8),
         )
         val id = store.add(full)
 

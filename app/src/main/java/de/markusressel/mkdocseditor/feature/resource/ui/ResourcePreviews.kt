@@ -41,7 +41,7 @@ private const val UPDATE_RETRY_MAX_MS = 5 * 60_000L
  * and says so in [UiState.failedUpdate]. A new version that could not be downloaded is tried again, sooner first.
  *
  * @param downloadFile downloads the file, telling the progress; with `orStored`, a failure returns the file
- * downloaded before
+ * downloaded before. Not used for a new version that waits on this device ([ResourceData.pending]), its bytes are here
  * @param loadServerModel the model the server renders from an OpenSCAD file
  * @param onDownloaded the file is on the device, for the other apps
  */
@@ -60,18 +60,20 @@ internal class ResourcePreviews(
 
     /** a new id or a new version of the file loads its preview again; a rename alone does not */
     private class PreviewRequest(val resource: ResourceData) {
-        private val key = resource.id to resource.version()
+        private val key = Triple(resource.id, resource.version(), resource.pending?.reservationId)
         override fun equals(other: Any?) = other is PreviewRequest && other.key == key
         override fun hashCode() = key.hashCode()
     }
 
     private suspend fun load(resource: ResourceData) {
         val kind = previewKindOf(resource.name)
+            .let { if (it == PreviewKind.Model && isOpenScad(resource.name) && resource.pending != null) PreviewKind.Text else it }
         if (kind == PreviewKind.None) return show(Preview.None, updating = false)
         var updating = kind == PreviewKind.Model && state.value.preview is Preview.Model
         var wait = UPDATE_RETRY_MS
         while (true) {
-            val openScad = isOpenScad(resource.name)
+            // the server can only render what it has
+            val openScad = isOpenScad(resource.name) && resource.pending == null
             var preview = if (openScad) serverModel(resource, updating) else null
             if (preview == null) {
                 // without a model of the server the source is text, and still worth a look
@@ -92,14 +94,14 @@ internal class ResourcePreviews(
         if (!updating) show(Preview.Loading, updating = false)
         val path = try {
             // the file of the old version would pass for the new one
-            downloadFile(resource, !updating) { progress -> if (!updating) state.update { it.copy(previewProgress = progress) } }
+            resource.pending?.file?.toPath() ?: downloadFile(resource, !updating) { progress -> if (!updating) state.update { it.copy(previewProgress = progress) } }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Timber.w(e, "Could not download the file")
             return Preview.Failed
         }
-        onDownloaded(resource, path)
+        if (resource.pending == null) onDownloaded(resource, path)
         return try {
             withContext(ioDispatcher) { read(kind, path) }
         } catch (e: CancellationException) {

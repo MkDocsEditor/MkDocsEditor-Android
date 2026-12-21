@@ -445,7 +445,7 @@
     },
     {
       "id": "10:5774421808146257381",
-      "lastPropertyId": "22:2885993156789096068",
+      "lastPropertyId": "27:1147168603539370408",
       "name": "StagedUploadEntity",
       "properties": [
         {
@@ -568,13 +568,38 @@
           "id": "22:2885993156789096068",
           "name": "retryAt",
           "type": 6
+        },
+        {
+          "id": "23:5597410522363063539",
+          "name": "replaceId",
+          "type": 9
+        },
+        {
+          "id": "24:8898053777646517456",
+          "name": "baseSha256",
+          "type": 9
+        },
+        {
+          "id": "25:8647415338147718443",
+          "name": "keptBothJson",
+          "type": 9
+        },
+        {
+          "id": "26:3089415640149321082",
+          "name": "recreated",
+          "type": 1
+        },
+        {
+          "id": "27:1147168603539370408",
+          "name": "supersedesJson",
+          "type": 9
         }
       ],
       "relations": []
     },
     {
       "id": "11:5593349436838537092",
-      "lastPropertyId": "19:2625916657104955155",
+      "lastPropertyId": "21:93397866977197301",
       "name": "QueuedDeleteEntity",
       "properties": [
         {
@@ -680,13 +705,126 @@
           "id": "19:2625916657104955155",
           "name": "createdAt",
           "type": 6
+        },
+        {
+          "id": "20:3486767625480913641",
+          "name": "confirmLinksAtSend",
+          "type": 1
+        },
+        {
+          "id": "21:93397866977197301",
+          "name": "sameAsJson",
+          "type": 9
+        }
+      ],
+      "relations": []
+    },
+    {
+      "id": "12:1549951863429806862",
+      "lastPropertyId": "18:7710766592180237949",
+      "name": "ReplaceNoticeEntity",
+      "properties": [
+        {
+          "id": "1:1160428383816771730",
+          "name": "entityId",
+          "type": 6,
+          "flags": 1
+        },
+        {
+          "id": "2:24076932221979126",
+          "name": "origin",
+          "indexId": "27:3877890138656648464",
+          "type": 9,
+          "flags": 2048
+        },
+        {
+          "id": "3:5828197115209404752",
+          "name": "account",
+          "indexId": "28:4987555126869263286",
+          "type": 9,
+          "flags": 2048
+        },
+        {
+          "id": "4:6615027787652452789",
+          "name": "kind",
+          "type": 9
+        },
+        {
+          "id": "5:7086257119987125504",
+          "name": "replacedPath",
+          "type": 9
+        },
+        {
+          "id": "6:5900057165088735672",
+          "name": "mineId",
+          "type": 9
+        },
+        {
+          "id": "7:8238459803421044611",
+          "name": "minePath",
+          "type": 9
+        },
+        {
+          "id": "8:7217088217862384837",
+          "name": "mineSha256",
+          "type": 9
+        },
+        {
+          "id": "9:5545547265499927751",
+          "name": "mineSize",
+          "type": 6
+        },
+        {
+          "id": "10:194920095322413121",
+          "name": "mineModtime",
+          "type": 6
+        },
+        {
+          "id": "11:7139911200243526437",
+          "name": "otherId",
+          "type": 9
+        },
+        {
+          "id": "12:5429106878247370621",
+          "name": "otherPath",
+          "type": 9
+        },
+        {
+          "id": "13:1526641225081591085",
+          "name": "otherSha256",
+          "type": 9
+        },
+        {
+          "id": "14:4864064985150521780",
+          "name": "otherSize",
+          "type": 6
+        },
+        {
+          "id": "15:6008060243347985016",
+          "name": "otherModtime",
+          "type": 6
+        },
+        {
+          "id": "16:6702359974280476252",
+          "name": "changedBy",
+          "type": 9
+        },
+        {
+          "id": "17:782893934867007903",
+          "name": "createdAt",
+          "type": 6
+        },
+        {
+          "id": "18:7710766592180237949",
+          "name": "mineShared",
+          "type": 1
         }
       ],
       "relations": []
     }
   ],
-  "lastEntityId": "11:5593349436838537092",
-  "lastIndexId": "26:2694709400214522303",
+  "lastEntityId": "12:1549951863429806862",
+  "lastIndexId": "28:4987555126869263286",
   "lastRelationId": "1:4945763545727530783",
   "lastSequenceId": "0:0",
   "modelVersion": 5,

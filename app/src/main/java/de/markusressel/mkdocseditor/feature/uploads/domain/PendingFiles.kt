@@ -54,6 +54,7 @@ enum class PendingState {
  * @param received the bytes the server has
  * @param file the staged bytes of an own file
  * @param requestedPath where an own file was staged for, when the server put it at [path] instead
+ * @param replaces the id of the file this own one is a new version of: it shows in the place of that file
  */
 data class PendingFile(
     val reservationId: String,
@@ -68,6 +69,7 @@ data class PendingFile(
     val reason: String? = null,
     val file: File? = null,
     val requestedPath: String? = null,
+    val replaces: String? = null,
 ) {
     val name: String get() = path.substringAfterLast('/')
 
@@ -86,7 +88,9 @@ internal fun StagedUpload.toPendingFile(bytes: File?) = PendingFile(
     mimeType = mimeType,
     reason = reason.takeIf { needsUser },
     file = bytes,
-    requestedPath = path.takeIf { finalPath != null && finalPath != path },
+    // at the path of a version kept next to another one, the pages show that other one
+    requestedPath = path.takeIf { finalPath != null && finalPath != path && (replace == null || recreated) },
+    replaces = replace?.id?.takeIf { replacesInPlace },
 )
 
 /**

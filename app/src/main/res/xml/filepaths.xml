@@ -9,4 +9,7 @@
     <cache-path
         name="kept"
         path="kept/" />
+    <cache-path
+        name="staged"
+        path="staged/" />
 </paths>

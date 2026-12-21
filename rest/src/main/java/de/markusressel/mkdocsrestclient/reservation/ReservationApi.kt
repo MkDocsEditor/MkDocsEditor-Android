@@ -127,7 +127,8 @@ internal fun contentAnswerOf(response: Response): Result<ReservationContentAnswe
         }
 
         status == 200 || status == 201 -> try {
-            Result.success(doneAnswerOf(String(response.data, Charsets.UTF_8)))
+            // 201 to the chunk that completed the file; repeated, it is 200
+            Result.success(doneAnswerOf(String(response.data, Charsets.UTF_8)).copy(created = status == 201))
         } catch (e: Exception) {
             Result.error(FuelError.wrap(e, response))
         }

@@ -10,6 +10,7 @@ import de.markusressel.mkdocsrestclient.reservation.ReservationReason
  * @param origin the server, as `host:port` like the local copies of documents
  * @param account the username, empty on a server without accounts
  */
+@JsonClass(generateAdapter = true)
 internal data class UploadOwner(val origin: String, val account: String)
 
 internal enum class StagedState(val value: String) {
@@ -47,6 +48,48 @@ internal data class LinkingPage(
 )
 
 /**
+ * A replace: a new version of an existing file (docs/offline-resources.md section 14 in the backend)
+ *
+ * @param id the id of the file
+ * @param baseSha256 the hash of the version the user replaced, lowercase hex
+ */
+internal data class ReplaceTarget(val id: String, val baseSha256: String)
+
+/**
+ * A version of a file on the server a replace did not overwrite, because it had changed
+ *
+ * @param changedBy the name of who changed it last, null when not known
+ */
+@JsonClass(generateAdapter = true)
+internal data class KeptVersion(
+    val id: String,
+    val path: String,
+    val sha256: String,
+    val size: Long,
+    val modtime: Long,
+    val changedBy: String? = null,
+)
+
+/**
+ * A file that goes once a replace replaced its file: the copy an earlier replace kept next to it ("Use mine in the
+ * pages", docs/offline-resources.md section 12 in the backend). It is deleted with the hash of the version the user saw,
+ * and only while no other pages link to it than [confirmedPages].
+ *
+ * @param decidedAt when the user chose it: what the user did with the copy since counts more
+ */
+@JsonClass(generateAdapter = true)
+internal data class Superseded(
+    val id: String,
+    val path: String,
+    val name: String,
+    val sha256: String,
+    val size: Long,
+    val modtime: Long,
+    val confirmedPages: List<String> = emptyList(),
+    val decidedAt: Long,
+)
+
+/**
  * A file this device added that the server does not have yet, see docs/offline-resources.md section 4 in the backend
  *
  * @param path the intended path relative to the docs folder
@@ -56,6 +99,10 @@ internal data class LinkingPage(
  * @param failures how often in a row the server answered this file with an error
  * @param retryAt not registered or sent again before this time, after such an error
  * @param revision grows with each change that needs a new registration
+ * @param replace set for a new version of an existing file
+ * @param keptBoth with [replace], from the server: the file had changed, this version goes next to it
+ * @param recreated with [replace], from the server: the file had been deleted, this version brings it back
+ * @param supersedes with [replace]: deleted once this replaced its file
  */
 internal data class StagedUpload(
     val reservationId: String,
@@ -76,8 +123,15 @@ internal data class StagedUpload(
     val retryAt: Long = 0,
     val revision: Long = 0,
     val createdAt: Long = 0,
+    val replace: ReplaceTarget? = null,
+    val keptBoth: KeptVersion? = null,
+    val recreated: Boolean = false,
+    val supersedes: Superseded? = null,
 ) {
     val name: String get() = (finalPath ?: path).substringAfterLast('/')
+
+    /** goes in the place of the file it replaces, as far as known: the pages that show that file show this version */
+    val replacesInPlace: Boolean get() = replace != null && keptBoth == null && !recreated
 
     val isImage: Boolean get() = mimeType.startsWith("image/")
 
@@ -101,7 +155,9 @@ internal data class StagedUpload(
      * it decides the path anew
      */
     fun withNewReservation(reservationId: String): StagedUpload =
-        restaged().copy(reservationId = reservationId, finalPath = null, finalId = null, received = 0)
+        restaged().copy(
+            reservationId = reservationId, finalPath = null, finalId = null, received = 0, keptBoth = null, recreated = false,
+        )
 
     /** the user tries a rejected file again: it registers anew, without the waiting time of earlier errors */
     fun retried(): StagedUpload =
@@ -122,3 +178,13 @@ internal data class StagedUpload(
         const val MAX_RETRY_DELAY_MS = 60 * 60_000L
     }
 }
+
+/**
+ * The staged replaces that go in the place of this file, also a rejected one: a delete or another replace builds on
+ * their base. One the server keeps next to the file is on its way to a file of its own, and stays.
+ */
+internal fun List<StagedUpload>.replacesOf(resourceId: String): List<StagedUpload> =
+    filter { it.replace?.id == resourceId && it.replacesInPlace }
+
+/** the hash of the version these replaces build on, null without one */
+internal fun List<StagedUpload>.base(): String? = firstNotNullOfOrNull { it.replace?.baseSha256 }

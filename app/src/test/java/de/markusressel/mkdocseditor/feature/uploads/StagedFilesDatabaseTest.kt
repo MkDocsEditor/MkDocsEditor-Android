@@ -1,17 +1,26 @@
 package de.markusressel.mkdocseditor.feature.uploads
 
 import com.squareup.moshi.Moshi
+import de.markusressel.mkdocseditor.data.persistence.ReplaceNoticePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
 import de.markusressel.mkdocseditor.data.persistence.entity.MyObjectBox
 import de.markusressel.mkdocseditor.data.persistence.entity.StagedUploadEntity
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.RegisteredFile
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.ScopeStagedFiles
+import de.markusressel.mkdocseditor.feature.uploads.data.AddedReplace
+import de.markusressel.mkdocseditor.feature.uploads.data.KeptVersion
 import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
+import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxReplaceNoticeStore
 import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxStagedUploadStore
+import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceNotice
+import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceNoticeKind
+import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceTarget
+import de.markusressel.mkdocseditor.feature.uploads.data.ServerVersion
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedBlobStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
+import de.markusressel.mkdocseditor.feature.uploads.data.Superseded
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import io.objectbox.BoxStore
 import io.objectbox.kotlin.boxFor
@@ -21,7 +30,9 @@ import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -33,6 +44,7 @@ class StagedFilesDatabaseTest {
     private lateinit var boxStore: BoxStore
     private lateinit var staging: File
     private lateinit var store: ObjectBoxStagedUploadStore
+    private lateinit var notices: ObjectBoxReplaceNoticeStore
 
     @BeforeEach
     fun open() {
@@ -40,6 +52,7 @@ class StagedFilesDatabaseTest {
         boxStore = MyObjectBox.builder().directory(File(directory, "db")).build()
         staging = File(directory, "pending")
         store = ObjectBoxStagedUploadStore(StagedUploadPersistenceManager(WikiDatabase(boxStore)), StagedBlobStore(staging), Moshi.Builder().build())
+        notices = ObjectBoxReplaceNoticeStore(ReplaceNoticePersistenceManager(WikiDatabase(boxStore)))
     }
 
     @AfterEach
@@ -84,6 +97,148 @@ class StagedFilesDatabaseTest {
         assertEquals(4, read.received)
         assertEquals(2, read.failures)
         assertEquals(99, read.retryAt)
+    }
+
+    @Test
+    fun `a replace keeps its file, base and outcome through the database`() {
+        stage("a")
+        val superseded = Superseded("r2", "bilder/a-2.png", "a-2.png", "c".repeat(64), 3, 4, listOf("p1"), decidedAt = 8)
+        val kept = KeptVersion("r1", "bilder/a.png", "d".repeat(64), 5, 6, "Bob")
+
+        store.update("a") { it.copy(replace = ReplaceTarget("r1", "b".repeat(64)), keptBoth = kept, recreated = true, supersedes = superseded) }
+
+        val read = store.get("a")!!
+        assertEquals(ReplaceTarget("r1", "b".repeat(64)), read.replace)
+        assertEquals(kept, read.keptBoth)
+        assertTrue(read.recreated)
+        assertEquals(superseded, read.supersedes)
+    }
+
+    @Test
+    fun `nothing is done to a file whose new version waits, only of the same account`() {
+        stage("a")
+        store.update("a") { it.copy(replace = ReplaceTarget("r1", "b".repeat(64))) }
+        val done = mutableListOf<String>()
+
+        assertFalse(store.unlessReplaced(anna, "r1") { done += "r1" })
+        assertTrue(store.unlessReplaced(anna, "r2") { done += "r2" })
+        assertTrue(store.unlessReplaced(anna.copy(account = "ben"), "r1") { done += "r1 of ben" })
+
+        assertEquals(listOf("r2", "r1 of ben"), done)
+    }
+
+    private fun notice(upload: StagedUpload, kind: ReplaceNoticeKind = ReplaceNoticeKind.KeptBoth, owner: UploadOwner = anna) = ReplaceNotice(
+        owner = owner, kind = kind, replacedPath = upload.path, mine = ServerVersion("m", "bilder/a-2.png", upload.sha256, upload.size, 7),
+        other = ServerVersion("r1", upload.path, null, 5, 6), changedBy = "Bob", createdAt = 9,
+    )
+
+    @Test
+    fun `a notice keeps every field and the bytes of the own version, until it is resolved`() {
+        val upload = stage("a")
+        val id = notices.add(notice(upload))
+        store.remove("a")
+        store.sweep()
+
+        val kept = notice(upload).copy(id = id)
+        assertEquals(kept, notices.get(kept))
+        val again = upload.copy(reservationId = "again", replace = ReplaceTarget("r1", "b".repeat(64)))
+        assertEquals(AddedReplace.Added, store.addReplace(again, null, emptyList()))
+        store.remove("again")
+        assertTrue(store.bytesOf(upload).isFile)
+
+        notices.remove(kept)
+        store.releaseBytes(upload.sha256)
+        assertFalse(store.bytesOf(upload).exists())
+        assertEquals(AddedReplace.BytesGone, store.addReplace(again, null, emptyList()), "without its bytes a file can't be sent")
+        assertNull(store.get("again"))
+        assertNull(store.get("a"))
+    }
+
+    @Test
+    fun `a notice about a file brought back keeps no bytes, and a later one about the same version replaces it`() {
+        val upload = stage("a")
+        val first = notice(upload, ReplaceNoticeKind.Recreated).let { it.copy(id = notices.add(it)) }
+        store.remove("a")
+        assertFalse(store.bytesOf(upload).exists())
+
+        notices.add(first.copy(id = 0))
+        assertNull(notices.get(first))
+    }
+
+    @Test
+    fun `a notice is found and changed only with its owner and file, and one per file the version stands next to`() {
+        val upload = stage("a")
+        val one = notice(upload).let { it.copy(id = notices.add(it), mineShared = true) }
+        val two = one.copy(id = 0, other = one.other!!.copy(id = "r2")).let { it.copy(id = notices.add(it)) }
+        assertNotNull(notices.get(one))
+
+        assertNull(notices.update(one.copy(owner = UploadOwner("wiki:443", "ben"))) { it.copy(changedBy = null) })
+        assertFalse(notices.remove(one.copy(mine = one.mine.copy(id = "elsewhere"))))
+        assertNull(notices.update(two) { it.copy(changedBy = null) }!!.changedBy)
+        assertEquals("Bob", notices.get(one)!!.changedBy)
+        assertTrue(notices.get(two)!!.mineShared)
+    }
+
+    private fun replace(id: String, base: String = "b", createdAt: Long = 0) =
+        stage(id).copy(replace = ReplaceTarget("r1", base), createdAt = createdAt).also { new -> store.update(id) { new } }
+
+    private fun next(content: String) = store.write(content.byteInputStream()).let { bytes ->
+        bytes to StagedUpload(
+            reservationId = "next", owner = anna, path = "bilder/a.png", sha256 = bytes.blob.sha256, size = bytes.blob.size,
+            mimeType = "image/png", replace = ReplaceTarget("r1", "b"), createdAt = 9,
+        )
+    }
+
+    @Test
+    fun `a new version takes the place of the earlier one at once, or nothing changes`() {
+        val earlier = replace("a")
+        val states = mutableListOf<List<String>>()
+        val (bytes, upload) = next("newer")
+
+        assertFailsWith<IllegalStateException> {
+            store.addReplace(upload, bytes, listOf(earlier)) { error("the process ends here") }
+        }
+        assertEquals(listOf("a"), store.ofOwner(anna).map { it.reservationId })
+        assertTrue(store.bytesOf(earlier).isFile, "the earlier version can still be sent")
+
+        val (again, _) = next("newer")
+        assertEquals(AddedReplace.Added, store.addReplace(upload, again, listOf(earlier)) { states += store.ofOwner(anna).map { it.reservationId } })
+        assertEquals(listOf(listOf("next")), states)
+        assertEquals("newer", store.bytesOf(upload).readText())
+        assertFalse(store.bytesOf(earlier).exists())
+    }
+
+    @Test
+    fun `a new version is not added when the earlier one changed meanwhile`() {
+        val earlier = replace("a")
+        val (bytes, upload) = next("newer")
+
+        // it arrived, or is kept next to the file, or builds on another version by now
+        assertEquals(AddedReplace.EarlierChanged, store.addReplace(upload, bytes, emptyList()))
+        store.update("a") { it.copy(replace = ReplaceTarget("r1", "other")) }
+        assertEquals(AddedReplace.EarlierChanged, store.addReplace(upload, bytes, listOf(earlier)))
+        store.update("a") { it.copy(keptBoth = KeptVersion("r1", "bilder/a.png", "d", 5, 6)) }
+        assertEquals(AddedReplace.EarlierChanged, store.addReplace(upload, bytes, listOf(earlier)))
+        assertEquals(listOf("a"), store.ofOwner(anna).map { it.reservationId })
+
+        assertEquals(AddedReplace.Added, store.addReplace(upload, bytes, emptyList()))
+        assertEquals(setOf("a", "next"), store.ofOwner(anna).map { it.reservationId }.toSet())
+    }
+
+    @Test
+    fun `notices go with the server they belong to, and to the account that signs in first`() {
+        val upload = stage("a")
+        val other = UploadOwner("other:443", "anna")
+        val here = notice(upload).let { it.copy(id = notices.add(it.copy(owner = UploadOwner("wiki:443", "")))) }
+        val there = notice(upload, owner = other).let { it.copy(id = notices.add(it)) }
+        assertNull(notices.get(here))
+
+        ScopeStagedFiles.adopt(boxStore, "wiki:443", "anna")
+        assertEquals(here, notices.get(here))
+
+        ScopeStagedFiles.forgetServer(boxStore, staging, "wiki:443")
+        assertNull(notices.get(here))
+        assertEquals(there, notices.get(there))
     }
 
     @Test

@@ -171,8 +171,8 @@ internal class SendStagedFiles(
                         Timber.w { "${upload.reservationId} is done with bytes it no longer has" }
                         return Sent.Done
                     }
-                    completion.complete(current ?: upload, result.resource)
-                    return Sent.Done
+                    // the server has the bytes: the next try's chunk is answered with the file again
+                    return if (completion.complete(current ?: upload, result.resource, result.created)) Sent.Done else failed(upload)
                 }
 
                 is ReservationContentAnswer.Received -> {

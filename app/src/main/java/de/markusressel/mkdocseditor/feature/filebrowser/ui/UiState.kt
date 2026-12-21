@@ -238,13 +238,13 @@ internal data class UiState(
 ) {
     /**
      * @return the files on their way into [folder], one of the folders on the path to the open one; none the folder
-     * has already
+     * has already, nor new versions of files that are there
      */
     fun pendingIn(folder: FolderContent?): List<PendingFile> {
         if (folder == null || pendingFiles.isEmpty()) return emptyList()
         val index = currentSectionPath.indexOfFirst { it.id == folder.sectionId }.takeIf { it >= 0 } ?: return emptyList()
         val path = currentSectionPath.subList(1, index + 1).joinToString("/") { it.name }
-        return pendingFiles.filter { it.path.substringBeforeLast('/', "") == path && !folder.hasItemNamed(it.name) }
+        return pendingFiles.filter { it.replaces == null && it.path.substringBeforeLast('/', "") == path && !folder.hasItemNamed(it.name) }
     }
 
     /**

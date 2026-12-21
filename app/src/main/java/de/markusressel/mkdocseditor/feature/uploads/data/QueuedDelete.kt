@@ -43,6 +43,10 @@ internal data class LinkingSource(val id: String, val path: String)
  * @param currentVersion with [QueuedDeleteState.Changed] when the hash of the version there is not known: its time and
  * size, so that "delete anyway" deletes that version and no later one
  * @param anyVersion the user deleted it anyway while the version on the server was not known: it goes as it is then
+ * @param confirmLinksAtSend the pages that link to it when it is sent count as confirmed: only for a delete the app
+ * makes on the user's behalf (deleting a file a replace brought back again), never for links that were not checked
+ * @param sameAs for a delete the app makes because this file has the same bytes: without that version of it on the
+ * server, the delete is given up
  * @param newPages with [QueuedDeleteState.MoreLinks]: the pages that link to it now and were not shown
  */
 internal data class QueuedDelete(
@@ -59,6 +63,8 @@ internal data class QueuedDelete(
     val currentSha256: String? = null,
     val currentVersion: FileVersion? = null,
     val anyVersion: Boolean = false,
+    val confirmLinksAtSend: Boolean = false,
+    val sameAs: ServerVersion? = null,
     val newPages: List<LinkingSource> = emptyList(),
     val failures: Int = 0,
     val retryAt: Long = 0,
@@ -87,6 +93,8 @@ internal data class QueuedDelete(
             filesize = if (changed) currentVersion?.filesize ?: filesize else filesize,
             anyVersion = anyVersion || (changed && currentSha256 == null && currentVersion == null),
             seenPages = (seenPages.orEmpty() + newPages.map { it.id }).distinct(),
+            // the user decided about this file itself
+            sameAs = null,
             currentSha256 = null,
             currentVersion = null,
             newPages = emptyList(),
@@ -129,6 +137,7 @@ internal class ObjectBoxQueuedDeleteStore(
     moshi: Moshi,
 ) : QueuedDeleteStore {
     private val idsAdapter = moshi.adapter<List<String>>(Types.newParameterizedType(List::class.java, String::class.java))
+    private val versionAdapter = moshi.adapter(ServerVersion::class.java)
     private val sourcesAdapter = moshi.adapter<List<LinkingSource>>(Types.newParameterizedType(List::class.java, LinkingSource::class.java))
 
     override val changes: Flow<List<QueuedDelete>> = persistence.observeAll().map { list -> list.map { it.toModel() } }
@@ -165,6 +174,8 @@ internal class ObjectBoxQueuedDeleteStore(
         currentSha256 = currentSha256,
         currentVersion = if (currentModtime > 0 && currentFilesize >= 0) FileVersion(Date(currentModtime), currentFilesize) else null,
         anyVersion = anyVersion,
+        confirmLinksAtSend = confirmLinksAtSend,
+        sameAs = sameAsJson?.let { json -> read(json, versionAdapter::fromJson) },
         newPages = read(newPagesJson, sourcesAdapter::fromJson).orEmpty(),
         failures = failures,
         retryAt = retryAt,
@@ -193,6 +204,8 @@ internal class ObjectBoxQueuedDeleteStore(
         currentModtime = currentVersion?.modtime?.time ?: 0
         currentFilesize = currentVersion?.filesize ?: -1
         anyVersion = this@toEntity.anyVersion
+        confirmLinksAtSend = this@toEntity.confirmLinksAtSend
+        sameAsJson = sameAs?.let { versionAdapter.toJson(it) }
         newPagesJson = sourcesAdapter.toJson(newPages)
         failures = this@toEntity.failures
         retryAt = this@toEntity.retryAt

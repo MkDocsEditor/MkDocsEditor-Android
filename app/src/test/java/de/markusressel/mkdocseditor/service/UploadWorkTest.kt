@@ -44,7 +44,7 @@ class UploadWorkTest {
     private val driver get() = WorkManagerTestInitHelper.getTestDriver(ApplicationProvider.getApplicationContext())!!
 
     private val store = FakeStagedUploadStore()
-    private val target = UploadTarget(UploadOwner("wiki:443", "anna"), store, FakeReservationApi(), { _, _ -> })
+    private val target = UploadTarget(UploadOwner("wiki:443", "anna"), store, FakeReservationApi(), { _, _, _ -> true })
 
     /** the uploads in the order they start */
     private val uploads = Channel<CompletableDeferred<SendStagedFiles.Result>>(Channel.UNLIMITED)
