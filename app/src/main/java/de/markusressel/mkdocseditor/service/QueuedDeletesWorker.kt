@@ -8,7 +8,6 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.github.ajalt.timberkt.Timber
@@ -28,36 +27,42 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
 /** Sends the deletes queued without a connection, see [SendQueuedDeletes] */
 @HiltWorker
-internal class QueuedDeletesWorker @AssistedInject constructor(
-    @Assisted appContext: Context,
-    @Assisted workerParams: WorkerParameters,
-    private val send: SendQueuedDeletes,
+internal class QueuedDeletesWorker(
+    appContext: Context,
+    workerParams: WorkerParameters,
+    private val send: suspend () -> QueuedDeletesOutcome,
     private val work: DeleteWork,
 ) : CoroutineWorker(appContext, workerParams) {
+
+    @AssistedInject
+    constructor(@Assisted appContext: Context, @Assisted workerParams: WorkerParameters, send: SendQueuedDeletes, work: DeleteWork) :
+        this(appContext, workerParams, { send.run() }, work)
 
     private val now: () -> Long = System::currentTimeMillis
 
     override suspend fun doWork(): Result = try {
-        when (val outcome = send.run()) {
+        when (val outcome = send()) {
             is QueuedDeletesOutcome.Done -> {
                 outcome.nextDueAt?.let { followUp(work, it, now()) }
                 Result.success()
             }
-            QueuedDeletesOutcome.Unreachable -> Result.retry()
+            QueuedDeletesOutcome.Unreachable -> retryOrFollowUp()
         }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         Timber.e(e) { "Sending the queued deletes failed" }
-        Result.retry()
+        retryOrFollowUp()
     }
+
+    /** a new network or delete during the run: the run after it starts at once, instead of behind this one's next try */
+    private suspend fun retryOrFollowUp(): Result = if (work.endRun(id)) Result.success() else Result.retry()
 }
 
 /**
@@ -83,29 +88,16 @@ internal class QueuedDeletesRetryWorker @AssistedInject constructor(
     }
 }
 
-/** The runs of the [QueuedDeletesWorker] */
+/** The runs of the [QueuedDeletesWorker], see [UniqueRuns] */
 internal interface DeleteWork {
     /** a run now; while one runs, exactly one more after it, because it may have read the deletes before the change */
     suspend fun request()
 
     /** a run at [time], replacing an earlier such time */
     fun requestAt(time: Long)
-}
 
-/**
- * How a run is requested, from the states of the unique work: at once (replacing one that waits, also in the backoff
- * after no connection), unless one runs; then one follow-up after it, or none when it has one already.
- *
- * @return null when nothing needs to be enqueued
- */
-internal fun policyForRequest(states: List<WorkInfo.State>): ExistingWorkPolicy? {
-    val running = WorkInfo.State.RUNNING in states
-    val waiting = states.any { it == WorkInfo.State.ENQUEUED || it == WorkInfo.State.BLOCKED }
-    return when {
-        running && waiting -> null
-        running -> ExistingWorkPolicy.APPEND_OR_REPLACE
-        else -> ExistingWorkPolicy.REPLACE
-    }
+    /** the run [id] is about to end; @return whether [request] planned another run after it, see [UniqueRuns.endRun] */
+    suspend fun endRun(id: UUID): Boolean
 }
 
 internal class WorkManagerDeleteWork(
@@ -115,25 +107,18 @@ internal class WorkManagerDeleteWork(
     @Inject
     constructor(@ApplicationContext context: Context) : this({ WorkManager.getInstance(context) })
 
-    /** the read of the states and the enqueue go together */
-    private val requests = Mutex()
+    private val runs = UniqueRuns(workManager, WORK_NAME, ::enqueue, requestSoon = { requestAt(now() + NEXT_RUN_DELAY_MS) })
 
-    override suspend fun request() = requests.withLock {
-        val states = try {
-            withContext(Dispatchers.IO) { workManager().getWorkInfosForUniqueWork(WORK_NAME).get() }.map { it.state }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Timber.w(e) { "Could not read the state of the queued deletes" }
-            emptyList()
-        }
-        val policy = policyForRequest(states) ?: return@withLock
+    override suspend fun request() = runs.request()
+
+    override suspend fun endRun(id: UUID): Boolean = runs.endRun(id)
+
+    private fun enqueue(policy: ExistingWorkPolicy) {
         val request = OneTimeWorkRequestBuilder<QueuedDeletesWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.LINEAR, RETRY_DELAY_MINUTES, TimeUnit.MINUTES)
             .build()
         workManager().enqueueUniqueWork(WORK_NAME, policy, request)
-        Unit
     }
 
     override fun requestAt(time: Long) {

@@ -8,6 +8,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.feature.uploads.di.uploadRetriggers
 import de.markusressel.mkdocseditor.feature.uploads.domain.OwnStagedFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.StagingListener
 import de.markusressel.mkdocsrestclient.reservation.ReservationModel
@@ -16,7 +17,10 @@ import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncMana
 import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -58,11 +62,14 @@ class StagedFilesSchedulerTest {
         store.close()
     }
 
-    private fun TestScope.scheduler(): StagedFilesScheduler {
+    private fun TestScope.scheduler(
+        retriggers: Flow<Unit> = this@StagedFilesSchedulerTest.retriggers,
+        owner: () -> UploadOwner? = { this@StagedFilesSchedulerTest.owner },
+    ): StagedFilesScheduler {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         return StagedFilesScheduler(
             store = store,
-            owner = { owner },
+            owner = { owner() },
             work = work,
             resetGate = { resets++ },
             retriggers = retriggers,
@@ -163,6 +170,40 @@ class StagedFilesSchedulerTest {
         work.calls.clear()
         retriggers.emit(Unit)
         assertEquals(listOf(NOW), work.calls)
+    }
+
+    @Test
+    fun `back on a wiki, its files do not wait behind the next try for the wiki before`() = runTest {
+        val scopes = MutableSharedFlow<Unit>()
+        var selected: UploadOwner? = owner
+        stage("a")
+        scheduler(retriggers = uploadRetriggers(emptyFlow<Unit>(), emptyFlow<Unit>(), scopes), owner = { selected })
+        val stagedHere = store.get("a")!!
+
+        // the other wiki has no files of its own here, and its server does not answer
+        selected = UploadOwner("other:443", "anna")
+        store.remove("a")
+        scopes.emit(Unit)
+        work.calls.clear()
+
+        selected = owner
+        store.add(stagedHere, content = "a".toByteArray())
+        assertEquals(listOf(ENSURE), work.calls, "the file is known, so the run in its waiting time is kept")
+        scopes.emit(Unit)
+        assertEquals(NOW, work.calls.last())
+    }
+
+    @Test
+    fun `a new network, session or wiki each starts the files that wait`() = runTest {
+        val sources = List(3) { MutableSharedFlow<Int>() }
+        var triggers = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            uploadRetriggers(sources[0], sources[1], sources[2]).collect { triggers++ }
+        }
+
+        sources.forEach { it.emit(1) }
+
+        assertEquals(3, triggers)
     }
 
     @Test

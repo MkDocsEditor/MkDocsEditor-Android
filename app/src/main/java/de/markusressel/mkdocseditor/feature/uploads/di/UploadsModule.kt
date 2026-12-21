@@ -45,6 +45,7 @@ import de.markusressel.mkdocseditor.service.UploadWork
 import de.markusressel.mkdocseditor.service.WorkManagerUploadWork
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import javax.inject.Singleton
@@ -101,12 +102,13 @@ internal object UploadsModule {
         networkManager: NetworkManager,
         authRepository: AuthRepository,
         reservations: ServerReservations,
+        wikiScope: WikiScope,
     ): StagedFilesScheduler = StagedFilesScheduler(
         store = store,
         owner = { owners.current()?.owner },
         work = work,
         resetGate = { registrations.reset() },
-        retriggers = merge(networkManager.defaultNetwork.newValues().map { }, authRepository.sessionChanges.map { }),
+        retriggers = uploadRetriggers(networkManager.defaultNetwork.newValues(), authRepository.sessionChanges, wikiScope.scopeChanges),
         // the same list the screens show: one request for both
         reservationsChanged = reservations.changes,
         listReservations = { reservations.read().result },
@@ -178,3 +180,10 @@ internal object UploadsModule {
     fun provideQueuedDeleteActions(store: QueuedDeleteStore, owners: UploadOwners): QueuedDeleteActions =
         QueuedDeleteActions(store, owner = { owners.current()?.owner })
 }
+
+/**
+ * What starts the staged files again that wait. Another wiki too: its files may wait behind the next try of a run for the
+ * wiki selected before, or that run went past them.
+ */
+internal fun uploadRetriggers(networks: Flow<*>, sessionChanges: Flow<*>, scopeChanges: Flow<*>): Flow<Unit> =
+    merge(networks.map { }, sessionChanges.map { }, scopeChanges.map { })

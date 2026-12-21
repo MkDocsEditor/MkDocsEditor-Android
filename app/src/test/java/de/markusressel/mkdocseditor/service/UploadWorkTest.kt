@@ -178,7 +178,7 @@ class UploadWorkTest {
         work.request()
 
         assertEquals("nothing may wait behind the run", listOf(running), infos().map { it.id })
-        assertEquals(UploadWork.NEXT_RUN_DELAY_MS, unfinishedRetry()!!.initialDelayMillis)
+        assertEquals(NEXT_RUN_DELAY_MS, unfinishedRetry()!!.initialDelayMillis)
 
         // the run is recorded as waiting for its next try, then the trigger replaces it
         nextUpload().complete(SendStagedFiles.Result.TryAgainLater)

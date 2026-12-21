@@ -56,7 +56,7 @@ internal class StagedFilesWorker(
             SendStagedFiles.Result.TryAgainLater -> retryOrFollowUp()
             // a retry would wait longer after every long upload: a new request starts at once instead
             SendStagedFiles.Result.GoOn -> {
-                if (!work.endRun(id)) work.requestAfter(UploadWork.NEXT_RUN_DELAY_MS)
+                if (!work.endRun(id)) work.requestAfter(NEXT_RUN_DELAY_MS)
                 Result.success()
             }
         }
