@@ -5,6 +5,7 @@ import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceMana
 import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
 import de.markusressel.mkdocseditor.data.persistence.entity.MyObjectBox
 import de.markusressel.mkdocseditor.data.persistence.entity.StagedUploadEntity
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.RegisteredFile
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.ScopeStagedFiles
 import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
 import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxStagedUploadStore
@@ -130,11 +131,30 @@ class StagedFilesDatabaseTest {
 
         assertEquals(2, ScopeStagedFiles.of(boxStore, "wiki:443", "bob"))
 
-        ScopeStagedFiles.forgetAccount(boxStore, staging, "wiki:443", "bob")
+        val registered = ScopeStagedFiles.forgetAccount(boxStore, staging, "wiki:443", "bob")
 
+        assertEquals(emptyList(), registered, "the server knows none of them")
         assertEquals(setOf("a", "bob-other"), boxStore.boxFor<StagedUploadEntity>().all.mapTo(HashSet()) { it.reservationId })
         assertTrue(store.bytesOf(bobs).isFile, "anna's file has the same bytes")
         assertEquals(2, staging.listFiles().orEmpty().size)
+    }
+
+    @Test
+    fun `discarding the files of another account names those the server registered`() {
+        val bobs = stage("bob", owner = UploadOwner("wiki:443", "bob"))
+        stage("bob-staged", owner = UploadOwner("wiki:443", "bob"))
+        stage("bob-rejected", owner = UploadOwner("wiki:443", "bob"))
+        stage("bob-other", owner = UploadOwner("other:443", "bob"))
+        stage("annas", owner = anna)
+        store.update("bob") { it.copy(state = StagedState.Registered, received = 3) }
+        store.update("bob-rejected") { it.copy(state = StagedState.Rejected, reason = "blocked") }
+        store.update("bob-other") { it.copy(state = StagedState.Registered) }
+        store.update("annas") { it.copy(state = StagedState.Registered) }
+
+        val registered = ScopeStagedFiles.forgetAccount(boxStore, staging, "wiki:443", "bob")
+
+        assertEquals(listOf(RegisteredFile("bob", bobs.sha256)), registered)
+        assertEquals(setOf("bob-other", "annas"), boxStore.boxFor<StagedUploadEntity>().all.mapTo(HashSet()) { it.reservationId })
     }
 
     @Test

@@ -94,12 +94,20 @@ internal class FakeReservationApi : ReservationApi {
     /** every cancelled reservation */
     val cancelled = mutableListOf<String>()
 
+    /** the hash sent with each cancel, null for an own reservation */
+    val cancelledWithHash = mutableMapOf<String, String?>()
+
     /** cancelling fails without an answer */
     var cancelUnreachable = false
 
-    override suspend fun cancelReservation(reservationId: String): Result<Unit, FuelError> {
+    /** the server answers the cancel of these reservations with an error */
+    val cancelRefused = mutableSetOf<String>()
+
+    override suspend fun cancelReservation(reservationId: String, sha256: String?): Result<Unit, FuelError> {
         if (cancelUnreachable) return Result.error(FuelError.wrap(IOException("no network")))
+        if (reservationId in cancelRefused) return Result.error(errorOf(403))
         cancelled += reservationId
+        cancelledWithHash[reservationId] = sha256
         return Result.success(Unit)
     }
 

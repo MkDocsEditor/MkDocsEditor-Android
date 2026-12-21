@@ -187,5 +187,20 @@ class ReservationApiTest {
         answer(404)
         assertEquals(Unit, api.cancelReservation("5b0c").get())
         assertEquals("DELETE", requests.single().method)
+        assertEquals(null, requests.single().url.queryParameter("sha256"), "an own reservation needs no hash")
+    }
+
+    @Test
+    fun `the registration of another account is cancelled with the hash of the file`() = runTest {
+        answer(204)
+        assertEquals(Unit, api.cancelReservation("5b0c", sha256 = "9f86d08").get())
+        assertEquals("/reservations/5b0c/", requests.single().url.encodedPath)
+        assertEquals("9f86d08", requests.single().url.queryParameter("sha256"))
+    }
+
+    @Test
+    fun `a refused cancel is an error`() = runTest {
+        answer(403, """{"code": "forbidden", "message": "no", "details": {"reason": "foreign-reservation"}}""")
+        assertTrue(api.cancelReservation("5b0c", sha256 = "0000").component2() != null)
     }
 }

@@ -2,9 +2,12 @@ package de.markusressel.mkdocseditor.feature.uploads.domain
 
 import com.github.ajalt.timberkt.Timber
 import de.markusressel.mkdocseditor.auth.domain.AuthRepository
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.RegisteredFile
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WikiScope
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigFlowUseCase
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigUseCase
+import de.markusressel.mkdocsrestclient.IMkDocsRestClient
+import de.markusressel.mkdocsrestclient.reservation.ReservationApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -32,6 +35,7 @@ data class OtherAccountFiles(val backendId: Long, val origin: String, val accoun
 /**
  * The files other accounts staged on the selected server. This account sees only how many there are, never registers
  * or sends them, and can discard them only behind a warning (section 16 of docs/offline-resources.md in the backend).
+ * Discarding also cancels those the server had registered, with the hash of their bytes.
  */
 @Singleton
 internal class OtherAccountsFiles @Inject constructor(
@@ -40,6 +44,7 @@ internal class OtherAccountsFiles @Inject constructor(
     authRepository: AuthRepository,
     private val owners: UploadOwners,
     private val wikiScope: WikiScope,
+    private val restClient: IMkDocsRestClient,
 ) {
     private val discarded = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
@@ -69,9 +74,34 @@ internal class OtherAccountsFiles @Inject constructor(
      * on the server they were shown for, even if another one is selected meanwhile.
      */
     suspend fun discard(files: OtherAccountFiles) {
-        withContext(Dispatchers.IO) {
+        val registered = withContext(Dispatchers.IO) {
             wikiScope.discardOtherAccountFiles(files.backendId, files.origin, files.account)
         }
         discarded.tryEmit(Unit)
+        if (registered.isEmpty()) return
+        // the client talks to the selected server: the registrations of another one stay until they expire
+        if (backend()?.id != files.backendId) {
+            Timber.w { "Not cancelling ${registered.size} registrations of ${files.account}: their server is no longer selected" }
+            return
+        }
+        cancelRegistrations(restClient, registered)
     }
 }
+
+/**
+ * Cancels registrations of another account whose files this device discarded, so their paths are free again. Best
+ * effort: offline, or as a reader, they stay registered on the server until they expire (section 16 of
+ * docs/offline-resources.md in the backend).
+ *
+ * @return how many the server cancelled
+ */
+internal suspend fun cancelRegistrations(api: ReservationApi, files: List<RegisteredFile>): Int =
+    files.count { file ->
+        api.cancelReservation(file.reservationId, file.sha256).fold(
+            success = { true },
+            failure = { error ->
+                Timber.w(error) { "Could not cancel the registration ${file.reservationId} of another account on the server" }
+                false
+            },
+        )
+    }
