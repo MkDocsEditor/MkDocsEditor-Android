@@ -9,6 +9,7 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteItemUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteOutcome
+import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteQueue
 import de.markusressel.mkdocsrestclient.DummyMkDocsRestClient
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocsrestclient.reference.BacklinkModel
@@ -36,7 +37,7 @@ class DeleteItemUseCaseTest {
 
     private val useCase = DeleteItemUseCase(
         restClient = client,
-        queueDelete = { resource, path, seen -> mayQueue.also { if (it) queued += Triple(resource.id, path, seen) } },
+        deleteQueue = { DeleteQueue { resource, path, seen -> queued += Triple(resource.id, path, seen) }.takeIf { mayQueue } },
         storedPathOf = { "garten/${it.name}" },
     )
 

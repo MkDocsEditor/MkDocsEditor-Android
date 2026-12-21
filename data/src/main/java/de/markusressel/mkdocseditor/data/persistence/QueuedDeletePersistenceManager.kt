@@ -41,13 +41,23 @@ class QueuedDeletePersistenceManager @Inject constructor(
         standardOperation().put(entity)
     }
 
-    /** changes a record in one transaction; null if there is none */
-    fun update(entityId: Long, change: (QueuedDeleteEntity) -> Unit): QueuedDeleteEntity? = boxStore.callInTx {
-        byId(entityId)?.also {
-            change(it)
-            standardOperation().put(it)
+    /**
+     * Changes a record in one transaction
+     *
+     * @param matches whether it is the expected one: every database counts its ids from 1, so after a switch of the
+     * scope another record can have the same id
+     * @return null if there is none
+     */
+    fun update(entityId: Long, matches: (QueuedDeleteEntity) -> Boolean, change: (QueuedDeleteEntity) -> Unit): QueuedDeleteEntity? =
+        boxStore.callInTx {
+            byId(entityId)?.takeIf(matches)?.also {
+                change(it)
+                standardOperation().put(it)
+            }
         }
-    }
 
-    fun remove(entityId: Long): Boolean = standardOperation().remove(entityId)
+    /** @param matches see [update]; @return whether there was one */
+    fun remove(entityId: Long, matches: (QueuedDeleteEntity) -> Boolean): Boolean = boxStore.callInTx {
+        byId(entityId)?.takeIf(matches)?.let { standardOperation().remove(it) } ?: false
+    }
 }

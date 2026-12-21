@@ -3,6 +3,8 @@ package de.markusressel.mkdocseditor.feature.filebrowser.data
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import com.github.ajalt.timberkt.Timber
+import com.github.kittinunf.fuel.core.FuelError
+import com.github.kittinunf.result.Result
 import de.markusressel.mkdocseditor.data.persistence.DocumentContentPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.DocumentLayoutPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.SavedDocumentView
@@ -127,7 +129,7 @@ class DataRepository @Inject constructor(
 
     val sectionStore = StoreBuilder.from<String, SectionEntity, SectionData>(
         fetcher = Fetcher.of {
-            val rootSectionModel = restClient.getItemTree().get()
+            val rootSectionModel = fetchTree().get()
             // NOTE: this always fetches the whole tree
             rootSectionModel.asEntity()
         },
@@ -136,6 +138,19 @@ class DataRepository @Inject constructor(
         // a cache in memory would keep showing the tree of the previous server after a switch
         .disableCache()
         .build()
+
+    /**
+     * The tree of the selected server. When another one was selected while the answer came, it is that one's tree: the
+     * answer would replace the stored tree of the wrong wiki.
+     */
+    private suspend fun fetchTree(): Result<SectionModel, FuelError> {
+        while (true) {
+            val database = sectionPersistenceManager.standardOperation().store
+            val tree = restClient.getItemTree()
+            if (sectionPersistenceManager.standardOperation().store === database) return tree
+            Timber.i { "Another wiki was selected while the tree was read, reading it again" }
+        }
+    }
 
     private fun SectionModel.asEntity(parentSection: SectionEntity? = null): SectionEntity {
         val s = SectionEntity(0, this.id, this.name)
@@ -187,7 +202,7 @@ class DataRepository @Inject constructor(
             documentPersistenceManager.observeById(documentId)
         },
         fetch = {
-            restClient.getItemTree()
+            fetchTree()
         },
         saveFetchResult = {
             it.fold(
@@ -208,7 +223,7 @@ class DataRepository @Inject constructor(
             resourcePersistenceManager.observeById(resourceId)
         },
         fetch = {
-            restClient.getItemTree()
+            fetchTree()
         },
         saveFetchResult = {
             it.fold(

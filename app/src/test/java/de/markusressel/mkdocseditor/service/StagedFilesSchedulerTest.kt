@@ -11,6 +11,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocseditor.feature.uploads.di.uploadRetriggers
 import de.markusressel.mkdocseditor.feature.uploads.domain.OwnStagedFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.StagingListener
+import de.markusressel.mkdocseditor.feature.uploads.domain.UploadTarget
 import de.markusressel.mkdocsrestclient.reservation.ReservationModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
@@ -109,7 +110,9 @@ class StagedFilesSchedulerTest {
     fun `a rejected file the user tries again asks for a run, also one after a run that is past it`() = runTest {
         stage("a", StagedState.Rejected, reason = "invalid-name")
         val scheduler = scheduler()
-        val files = OwnStagedFiles(store, { owner }, { scheduler.sendNow() }, FakeReservationApi())
+        val files = OwnStagedFiles(
+            store, { owner }, { scheduler.sendNow() }, { UploadTarget(owner, store, FakeReservationApi(), { _, _ -> }) },
+        )
         work.calls.clear()
 
         files.retry("a")

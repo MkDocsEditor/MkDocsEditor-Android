@@ -68,8 +68,8 @@ internal class UploadsViewModel(
         suspend fun tryNow(reservationId: String)
         suspend fun discard(reservationId: String)
         suspend fun discardOtherAccount(files: OtherAccountFiles)
-        suspend fun deleteAnyway(id: Long)
-        suspend fun keep(id: Long)
+        suspend fun deleteAnyway(delete: QueuedDelete)
+        suspend fun keep(delete: QueuedDelete)
     }
 
     @Inject
@@ -88,8 +88,8 @@ internal class UploadsViewModel(
             override suspend fun tryNow(reservationId: String) = files.tryNow(reservationId)
             override suspend fun discard(reservationId: String) = files.discard(reservationId)
             override suspend fun discardOtherAccount(files: OtherAccountFiles) = otherAccounts.discard(files)
-            override suspend fun deleteAnyway(id: Long) = deleteActions.deleteAnyway(id)
-            override suspend fun keep(id: Long) = deleteActions.keep(id)
+            override suspend fun deleteAnyway(delete: QueuedDelete) = deleteActions.deleteAnyway(delete)
+            override suspend fun keep(delete: QueuedDelete) = deleteActions.keep(delete)
         },
         bytesOf = store::bytesOf,
         exporter = exporter,
@@ -124,10 +124,10 @@ internal class UploadsViewModel(
     fun discardOtherAccount(files: OtherAccountFiles) = act("discard the files of another account") { actions.discardOtherAccount(files) }
 
     /** deletes a file on the server that changed or got more links after the user deleted it */
-    fun deleteAnyway(id: Long) = act("delete a file anyway") { actions.deleteAnyway(id) }
+    fun deleteAnyway(delete: QueuedDelete) = act("delete a file anyway") { actions.deleteAnyway(delete) }
 
     /** gives up a queued delete: the file stays on the server */
-    fun keep(id: Long) = act("keep a file") { actions.keep(id) }
+    fun keep(delete: QueuedDelete) = act("keep a file") { actions.keep(delete) }
 
     /** keeps a copy outside the app, e.g. before discarding a file no page uses any more */
     fun saveElsewhere(reservationId: String, target: Uri) {

@@ -34,8 +34,8 @@ import java.util.Date
 internal fun QueuedDeleteCard(
     delete: QueuedDelete,
     now: Long,
-    onDeleteAnyway: (id: Long) -> Unit,
-    onKeep: (id: Long) -> Unit,
+    onDeleteAnyway: (QueuedDelete) -> Unit,
+    onKeep: (QueuedDelete) -> Unit,
     onOpenPage: (documentId: String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -84,16 +84,16 @@ internal fun QueuedDeleteCard(
                 if (delete.needsUser) {
                     TextButton(
                         modifier = Modifier.testTag("queued-delete-keep-${delete.id}"),
-                        onClick = { onKeep(delete.id) },
+                        onClick = { onKeep(delete) },
                     ) { Text(stringResource(R.string.uploads_delete_keep)) }
                     TextButton(
                         modifier = Modifier.testTag("queued-delete-anyway-${delete.id}"),
-                        onClick = { onDeleteAnyway(delete.id) },
+                        onClick = { onDeleteAnyway(delete) },
                     ) { Text(stringResource(R.string.uploads_delete_anyway), color = MaterialTheme.colorScheme.error) }
                 } else {
                     TextButton(
                         modifier = Modifier.testTag("queued-delete-cancel-${delete.id}"),
-                        onClick = { onKeep(delete.id) },
+                        onClick = { onKeep(delete) },
                     ) { Text(stringResource(R.string.uploads_delete_cancel)) }
                 }
             }

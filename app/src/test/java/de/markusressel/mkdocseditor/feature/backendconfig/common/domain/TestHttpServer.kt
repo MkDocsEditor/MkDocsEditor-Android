@@ -23,6 +23,10 @@ internal class TestHttpServer {
     @Volatile
     var body = ""
 
+    /** the status and JSON for a request (method and path) instead of [status] and [body]; null for those */
+    @Volatile
+    var answer: (request: String) -> Pair<Int, String>? = { null }
+
     /** how long the server works on a request after it has read it, like a slow move */
     @Volatile
     var delayMs = 0L
@@ -49,7 +53,8 @@ internal class TestHttpServer {
                     try {
                         connection.use {
                             val input = it.getInputStream()
-                            val path = input.readLine().split(" ")[1]
+                            val request = input.readLine().split(" ")
+                            val path = request[1]
                             val headers = generateSequence { input.readLine() }.takeWhile(String::isNotEmpty).toList()
                             val authorization = headers.header("Authorization")
                             received += path to authorization
@@ -58,6 +63,7 @@ internal class TestHttpServer {
                             receivedBodySizes += requestBody.size
                             receivedBodyStarts += String(requestBody, 0, minOf(requestBody.size, 512), Charsets.ISO_8859_1)
                             Thread.sleep(delayMs)
+                            val (status, body) = answer("${request[0]} $path") ?: (status to body)
                             val content = body.toByteArray()
                             it.getOutputStream().write(
                                 ("HTTP/1.1 $status X\r\nContent-Type: application/json\r\nContent-Length: ${content.size}\r\n" +

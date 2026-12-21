@@ -12,8 +12,10 @@ import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
+import de.markusressel.mkdocseditor.feature.uploads.FakeStagedUploadStore
+import de.markusressel.mkdocseditor.feature.uploads.FakeReservationApi
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
-import de.markusressel.mkdocseditor.feature.uploads.domain.CurrentOwner
+import de.markusressel.mkdocseditor.feature.uploads.domain.UploadTarget
 import de.markusressel.mkdocseditor.feature.uploads.domain.SendStagedFiles
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
@@ -41,6 +43,9 @@ class UploadWorkTest {
     private lateinit var work: WorkManagerUploadWork
     private val driver get() = WorkManagerTestInitHelper.getTestDriver(ApplicationProvider.getApplicationContext())!!
 
+    private val store = FakeStagedUploadStore()
+    private val target = UploadTarget(UploadOwner("wiki:443", "anna"), store, FakeReservationApi(), { _, _ -> })
+
     /** the uploads in the order they start */
     private val uploads = Channel<CompletableDeferred<SendStagedFiles.Result>>(Channel.UNLIMITED)
 
@@ -52,7 +57,7 @@ class UploadWorkTest {
                 when (workerClassName) {
                     StagedFilesWorker::class.java.name -> StagedFilesWorker(
                         appContext, workerParameters,
-                        owner = { CurrentOwner(UploadOwner("wiki:443", "anna"), maySend = true) },
+                        target = { target },
                         send = { CompletableDeferred<SendStagedFiles.Result>().also { uploads.send(it) }.await() },
                         work = work,
                     )

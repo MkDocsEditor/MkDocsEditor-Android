@@ -25,6 +25,8 @@ import de.markusressel.mkdocseditor.feature.preferences.data.KutePreferencesHold
 import de.markusressel.mkdocseditor.feature.theme.domain.ApplicationNightMode
 import de.markusressel.mkdocseditor.auth.domain.AuthRepository
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.BackendManager
+import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.BoundRestClients
+import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.createBoundRestClient
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.createSelectedBackendRestClient
 import de.markusressel.mkdocsrestclient.DummyMkDocsRestClient
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
@@ -137,6 +139,18 @@ class AppModule {
             true -> DummyMkDocsRestClient()
             else -> createSelectedBackendRestClient(backendManager::getSelectedBackend, authRepository)
         }
+    }
+
+    @Provides
+    @Singleton
+    internal fun provideBoundRestClients(
+        kutePreferencesHolder: KutePreferencesHolder,
+        authRepository: AuthRepository,
+        restClient: IMkDocsRestClient,
+    ): BoundRestClients = BoundRestClients { backend, session ->
+        // the demo has one client for everything
+        if (kutePreferencesHolder.demoMode.persistedValue.value) restClient
+        else createBoundRestClient(backend, session, authRepository)
     }
 
     @Provides

@@ -70,8 +70,8 @@ internal fun UploadsScreenContent(
     otherAccounts: List<OtherAccountFiles> = emptyList(),
     onDiscardOtherAccount: (OtherAccountFiles) -> Unit = {},
     deletes: List<QueuedDelete> = emptyList(),
-    onDeleteAnyway: (id: Long) -> Unit = {},
-    onKeep: (id: Long) -> Unit = {},
+    onDeleteAnyway: (QueuedDelete) -> Unit = {},
+    onKeep: (QueuedDelete) -> Unit = {},
 ) {
     var confirmDiscard by rememberSaveable { mutableStateOf<String?>(null) }
     // the files shown when the user asked: those are the ones the warning is about

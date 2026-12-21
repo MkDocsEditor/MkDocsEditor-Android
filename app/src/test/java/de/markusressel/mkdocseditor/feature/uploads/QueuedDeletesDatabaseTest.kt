@@ -18,6 +18,7 @@ import java.nio.file.Files
 import java.util.Date
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 
 /** [ObjectBoxQueuedDeleteStore] on a real database */
@@ -56,14 +57,14 @@ class QueuedDeletesDatabaseTest {
         )
         val id = store.add(full)
 
-        assertEquals(full.copy(id = id), store.get(id))
+        assertEquals(full.copy(id = id), store.get(full.copy(id = id)))
     }
 
     @Test
     fun `unknown links and no current version stay unknown`() {
         val id = store.add(delete())
 
-        val stored = store.get(id)!!
+        val stored = store.get(delete().copy(id = id))!!
         assertNull(stored.seenPages)
         assertNull(stored.currentVersion)
     }
@@ -80,13 +81,26 @@ class QueuedDeletesDatabaseTest {
 
     @Test
     fun `an update changes the record, a removed one is gone`() {
-        val id = store.add(delete())
+        val queued = delete().copy(id = store.add(delete()))
 
-        store.update(id) { it.copy(state = QueuedDeleteState.MoreLinks, newPages = listOf(LinkingSource("p3", "p3.md"))) }
-        assertEquals(QueuedDeleteState.MoreLinks, store.get(id)!!.state)
+        store.update(queued) { it.copy(state = QueuedDeleteState.MoreLinks, newPages = listOf(LinkingSource("p3", "p3.md"))) }
+        assertEquals(QueuedDeleteState.MoreLinks, store.get(queued)!!.state)
 
-        store.remove(id)
-        assertNull(store.get(id))
-        assertNull(store.update(id) { it })
+        store.remove(queued)
+        assertNull(store.get(queued))
+        assertNull(store.update(queued) { it })
+    }
+
+    @Test
+    fun `a record of another wiki with the same id is not found, changed or removed`() {
+        val here = delete().copy(id = store.add(delete()))
+
+        listOf(here.copy(owner = UploadOwner("other:443", "anna")), here.copy(owner = ben), here.copy(resourceId = "r2")).forEach { other ->
+            assertNull(store.get(other))
+            assertNull(store.update(other) { it.failed(0) })
+            assertFalse(store.remove(other))
+        }
+
+        assertEquals(here, store.get(here))
     }
 }

@@ -6,6 +6,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingRegistrations
 import de.markusressel.mkdocseditor.feature.uploads.domain.SendStagedFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.UploadCompletion
+import de.markusressel.mkdocseditor.feature.uploads.domain.UploadTarget
 import de.markusressel.mkdocsrestclient.reservation.ReservationContentAnswer
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import de.markusressel.mkdocsrestclient.reservation.ReservationResultModel
@@ -39,13 +40,13 @@ class SendStagedFilesTest {
         store.close()
     }
 
+    private var selected = true
+    private val target: UploadTarget = UploadTarget(owner, store, api, completion, isSelected = { selected })
+
     private fun sender(scope: CoroutineScope, maxRunMs: Long = 60_000) = SendStagedFiles(
-        store = store,
-        api = api,
         registrations = PendingRegistrations(
-            store, api, completion, scope, device = { null }, clock = { now }, io = scope.coroutineContext[CoroutineDispatcher]!!,
+            { target }, scope, device = { null }, clock = { now }, io = scope.coroutineContext[CoroutineDispatcher]!!,
         ),
-        completion = completion,
         clock = { now },
         chunkBytes = 4,
         maxRunMs = maxRunMs,
@@ -61,7 +62,7 @@ class SendStagedFilesTest {
     fun `a file is registered, sent in chunks, and dropped when the server has it`() = runTest {
         stage("a")
 
-        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(target))
 
         assertEquals(listOf(0L to 4L, 4L to 4L, 8L to 2L), api.chunks.map { it.second to it.third })
         assertEquals("a", completed.single().first)
@@ -78,7 +79,7 @@ class SendStagedFilesTest {
             null
         }
 
-        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(target))
 
         assertEquals(listOf(0L), api.chunks.filter { it.first == "a" }.map { it.second })
         assertNull(store.get("a"))
@@ -90,7 +91,7 @@ class SendStagedFilesTest {
         stage("a")
         api.received["a"] = 8
 
-        sender(backgroundScope)(owner)
+        sender(backgroundScope)(target)
 
         assertEquals(listOf(8L to 2L), api.chunks.map { it.second to it.third })
     }
@@ -101,7 +102,7 @@ class SendStagedFilesTest {
         stage("new.png", createdAt = 3)
         stage("old.png", createdAt = 2)
 
-        sender(backgroundScope)(owner)
+        sender(backgroundScope)(target)
 
         assertEquals(listOf("old.png", "new.png", "old.pdf"), completed.map { it.first })
     }
@@ -116,12 +117,12 @@ class SendStagedFilesTest {
             } else null
         }
 
-        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(target))
         assertEquals(4, store.get("a")!!.received)
 
         api.unreachable = false
         api.onChunk = null
-        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(target))
         assertNull(store.get("a"))
     }
 
@@ -132,7 +133,7 @@ class SendStagedFilesTest {
         store.update("a") { it.copy(state = StagedState.Registered, received = 0) }
         api.received["a"] = 4
 
-        sender(backgroundScope)(owner)
+        sender(backgroundScope)(target)
 
         assertEquals(listOf(0L, 4L, 8L), api.chunks.map { it.second })
         assertEquals("a", completed.single().first)
@@ -148,7 +149,7 @@ class SendStagedFilesTest {
             } else null
         }
 
-        sender(backgroundScope)(owner)
+        sender(backgroundScope)(target)
 
         assertEquals(4, api.chunks.count { it.second == 0L }, "the first try and three more")
         val rejected = store.get("a")!!
@@ -168,7 +169,7 @@ class SendStagedFilesTest {
             } else null
         }
 
-        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(target))
 
         assertEquals(listOf("a", "a"), api.registrations.flatten().map { it.reservationId })
         assertNull(store.get("a"))
@@ -185,7 +186,7 @@ class SendStagedFilesTest {
             } else null
         }
 
-        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(target))
 
         assertEquals(2, api.registrations.size)
         assertNull(store.get("a"))
@@ -198,7 +199,7 @@ class SendStagedFilesTest {
             ReservationContentAnswer.Done(resource = null, result = ReservationResultModel(id, ReservationState.DONE, path = "a", id = "id-a"))
         }
 
-        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(target))
 
         assertEquals(listOf<Pair<String, ResourceModel?>>("a" to null), completed)
         assertNull(store.get("a"))
@@ -209,7 +210,7 @@ class SendStagedFilesTest {
         stage("a")
         api.onChunk = { _, _, _ -> ReservationContentAnswer.Refused(409, "conflict", "parent-is-file", "a folder is a file now") }
 
-        sender(backgroundScope)(owner)
+        sender(backgroundScope)(target)
 
         assertEquals("parent-is-file", store.get("a")!!.reason)
     }
@@ -227,12 +228,12 @@ class SendStagedFilesTest {
             }
         }
 
-        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(target))
         assertEquals(listOf("fits"), completed.map { it.first })
         assertEquals(StagedState.Rejected, store.get("full")!!.state)
 
         full = false
-        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(target))
         assertEquals(listOf("fits", "full"), completed.map { it.first })
     }
 
@@ -241,7 +242,7 @@ class SendStagedFilesTest {
         stage("a")
         api.onChunk = { _, _, _ -> ReservationContentAnswer.Refused(413, "too-large", null, "too large") }
 
-        sender(backgroundScope)(owner)
+        sender(backgroundScope)(target)
 
         assertEquals("too-large", store.get("a")!!.reason)
         assertEquals(StagedState.Rejected, store.get("a")!!.state)
@@ -256,10 +257,10 @@ class SendStagedFilesTest {
         }
 
         // a new run starts at once, a retry would wait longer each time
-        assertEquals(SendStagedFiles.Result.GoOn, sender(backgroundScope, maxRunMs = 60_000)(owner))
+        assertEquals(SendStagedFiles.Result.GoOn, sender(backgroundScope, maxRunMs = 60_000)(target))
         assertEquals(8, store.get("a")!!.received)
 
-        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope, maxRunMs = 60_000)(owner))
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope, maxRunMs = 60_000)(target))
         assertEquals(listOf(0L, 4L, 8L), api.chunks.map { it.second })
     }
 
@@ -273,7 +274,7 @@ class SendStagedFilesTest {
         // and a server that says it has every byte without finishing the file
         api.onChunk = { _, offset, _ -> if (offset == 8L) ReservationContentAnswer.Received(10) else null }
 
-        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(target))
 
         assertTrue(completed.isEmpty())
         val upload = store.get("a")!!
@@ -288,7 +289,7 @@ class SendStagedFilesTest {
         stage("good", createdAt = 2)
         api.chunkFailure = { id, _ -> if (id == "bad") 500 else null }
 
-        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(target))
         assertEquals(listOf("good"), completed.map { it.first })
         val bad = store.get("bad")!!
         assertEquals(StagedState.Registered, bad.state)
@@ -297,11 +298,11 @@ class SendStagedFilesTest {
         // before its time the next run leaves it alone
         val chunks = api.chunks.size
         api.chunkFailure = null
-        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(target))
         assertEquals(chunks, api.chunks.size)
 
         now = bad.retryAt
-        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(target))
         assertEquals(listOf("good", "bad"), completed.map { it.first })
     }
 
@@ -312,7 +313,7 @@ class SendStagedFilesTest {
         listOf(502, 503, 504, 408, 429).forEach { status ->
             api.chunkFailure = { _, _ -> status }
 
-            assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+            assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(target))
         }
 
         assertEquals(setOf("a"), api.chunks.map { it.first }.toSet(), "the run ended at the first file each time")
@@ -326,7 +327,7 @@ class SendStagedFilesTest {
         stage("new")
         api.registrationFailure = { 502 }
 
-        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(target))
 
         assertTrue(api.chunks.isEmpty())
         assertEquals(0, store.get("new")!!.failures)
@@ -345,7 +346,7 @@ class SendStagedFilesTest {
             }
         }
 
-        sender(backgroundScope)(owner)
+        sender(backgroundScope)(target)
 
         assertEquals(listOf("good"), completed.map { it.first })
         assertEquals(1, store.get("full")!!.failures)
@@ -359,7 +360,7 @@ class SendStagedFilesTest {
         stage("new")
         api.registrationFailure = { 500 }
 
-        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(target))
 
         assertEquals(listOf("registered"), completed.map { it.first })
         assertEquals(StagedState.Staged, store.get("new")!!.state)
@@ -372,7 +373,7 @@ class SendStagedFilesTest {
         stage("new")
         api.registrationFailure = { 0 }
 
-        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(target))
 
         assertTrue(api.chunks.isEmpty())
     }
@@ -385,7 +386,7 @@ class SendStagedFilesTest {
         store.update("b") { it.copy(state = StagedState.Registered) }
         api.onChunk = { _, _, _ -> ReservationContentAnswer.Refused(403, "forbidden", null, "read only") }
 
-        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(target))
 
         assertEquals(1, api.chunks.size)
         assertTrue(store.all.all { it.state == StagedState.Registered && it.reason == null && it.failures == 0 })
@@ -397,7 +398,7 @@ class SendStagedFilesTest {
         stage("b", createdAt = 2)
         api.onChunk = { id, _, _ -> if (id == "a") ReservationContentAnswer.Refused(403, "forbidden", null, "no") else null }
 
-        sender(backgroundScope)(owner)
+        sender(backgroundScope)(target)
 
         assertEquals(1, store.get("a")!!.failures)
         assertEquals(listOf("b"), completed.map { it.first })
@@ -411,7 +412,7 @@ class SendStagedFilesTest {
             if (id == "a") ReservationContentAnswer.Refused(403, "forbidden", ReservationReason.FOREIGN_RESERVATION, null) else null
         }
 
-        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(target))
 
         assertNull(store.get("a"))
         val again = completed.single().first
@@ -426,7 +427,7 @@ class SendStagedFilesTest {
             null
         }
 
-        sender(backgroundScope)(owner)
+        sender(backgroundScope)(target)
 
         assertEquals(listOf(0L), api.chunks.filter { it.first == "a" }.map { it.second })
         assertTrue(completed.isEmpty())
@@ -438,7 +439,7 @@ class SendStagedFilesTest {
         store.update("a") { it.copy(state = StagedState.Registered, received = 10) }
         api.received["a"] = 9
 
-        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(target))
 
         assertEquals(listOf(9L to 1L), api.chunks.map { it.second to it.third })
         assertEquals("a", completed.single().first)
@@ -455,7 +456,7 @@ class SendStagedFilesTest {
             } else null
         }
 
-        sender(backgroundScope)(owner)
+        sender(backgroundScope)(target)
 
         assertTrue(completed.isEmpty())
         assertEquals("other", store.get("a")!!.sha256)
@@ -467,14 +468,33 @@ class SendStagedFilesTest {
         now = 0
         val sender = sender(backgroundScope, maxRunMs = 0)
 
-        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(owner))
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(target))
+    }
+
+    @Test
+    fun `another wiki selected meanwhile does not wait for the rest of the file, which stays`() = runTest {
+        stage("a")
+        api.onChunk = { _, _, _ ->
+            selected = false
+            null
+        }
+
+        assertEquals(SendStagedFiles.Result.GoOn, sender(backgroundScope)(target))
+
+        assertEquals(listOf(0L), api.chunks.map { it.second })
+        assertEquals(4, store.get("a")!!.received)
+
+        selected = true
+        api.onChunk = { _, _, _ -> null }
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(target))
+        assertEquals(listOf(0L, 4L, 8L), api.chunks.map { it.second })
     }
 
     @Test
     fun `the files of another account are not sent`() = runTest {
         stage("a")
 
-        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(UploadOwner("wiki:443", "bob")))
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(UploadTarget(UploadOwner("wiki:443", "bob"), store, api, completion)))
 
         assertTrue(api.registrations.isEmpty())
         assertTrue(api.chunks.isEmpty())

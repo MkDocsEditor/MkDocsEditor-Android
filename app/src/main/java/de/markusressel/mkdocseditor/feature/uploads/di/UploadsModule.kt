@@ -10,32 +10,21 @@ import de.markusressel.mkdocseditor.data.persistence.QueuedDeletePersistenceMana
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxQueuedDeleteStore
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteStore
-import de.markusressel.mkdocseditor.feature.uploads.domain.QueueDelete
 import de.markusressel.mkdocseditor.feature.uploads.domain.QueuedDeleteActions
-import de.markusressel.mkdocseditor.feature.uploads.domain.QueuedDeleteApi
 import de.markusressel.mkdocseditor.feature.uploads.domain.SendQueuedDeletes
-import de.markusressel.mkdocseditor.feature.uploads.domain.sha256Of
-import de.markusressel.mkdocseditor.feature.uploads.domain.HashedFile
-import com.github.ajalt.timberkt.Timber
-import com.github.kittinunf.fuel.core.FuelError
-import com.github.kittinunf.result.Result
 import com.github.kittinunf.result.map
 import de.markusressel.mkdocseditor.service.DeleteWork
 import de.markusressel.mkdocseditor.service.QueuedDeletesScheduler
 import de.markusressel.mkdocseditor.service.WorkManagerDeleteWork
-import de.markusressel.mkdocseditor.storage.ResourceStore
-import de.markusressel.mkdocseditor.storage.ResourceVariant
-import de.markusressel.mkdocsrestclient.reference.ItemType
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WikiScope
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.AppScope
 import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxStagedUploadStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
-import de.markusressel.mkdocseditor.feature.uploads.domain.CompleteStagedUpload
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocseditor.feature.uploads.domain.CountWaitingForSyncUseCase
 import de.markusressel.mkdocseditor.feature.uploads.domain.WaitingForSyncCounter
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingRegistrations
 import de.markusressel.mkdocseditor.feature.uploads.domain.SendStagedFiles
-import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocseditor.feature.uploads.domain.UploadOwners
 import de.markusressel.mkdocseditor.network.NetworkManager
 import de.markusressel.mkdocseditor.network.newValues
@@ -63,15 +52,11 @@ internal object UploadsModule {
     @Provides
     @Singleton
     fun providePendingRegistrations(
-        store: StagedUploadStore,
-        restClient: IMkDocsRestClient,
-        completion: CompleteStagedUpload,
+        wikis: BoundWikis,
         authRepository: AuthRepository,
         @AppScope scope: CoroutineScope,
     ): PendingRegistrations = PendingRegistrations(
-        store = store,
-        api = restClient,
-        completion = completion,
+        targetOf = { owner -> wikis.of(owner)?.uploads },
         scope = scope,
         device = { authRepository.deviceName },
     )
@@ -80,12 +65,7 @@ internal object UploadsModule {
     fun provideWaitingForSyncCounter(useCase: CountWaitingForSyncUseCase): WaitingForSyncCounter = useCase
 
     @Provides
-    fun provideSendStagedFiles(
-        store: StagedUploadStore,
-        restClient: IMkDocsRestClient,
-        registrations: PendingRegistrations,
-        completion: CompleteStagedUpload,
-    ): SendStagedFiles = SendStagedFiles(store, restClient, registrations, completion)
+    fun provideSendStagedFiles(registrations: PendingRegistrations): SendStagedFiles = SendStagedFiles(registrations)
 
     @Provides
     @Singleton
@@ -120,41 +100,9 @@ internal object UploadsModule {
         ObjectBoxQueuedDeleteStore(persistence, Moshi.Builder().build())
 
     @Provides
-    fun provideQueueDelete(store: QueuedDeleteStore, owners: UploadOwners, resourceStore: ResourceStore): QueueDelete = QueueDelete(
-        store = store,
-        owner = { owners.current()?.owner },
-        keptFile = { resource ->
-            resourceStore.current().file(resource.id, resource.modtime, ResourceVariant.Original(resource.name)).takeIf { it.isFile }
-        },
-    )
-
-    @Provides
-    fun provideSendQueuedDeletes(
-        store: QueuedDeleteStore,
-        restClient: IMkDocsRestClient,
-        owners: UploadOwners,
-        resourceStore: ResourceStore,
-    ): SendQueuedDeletes = SendQueuedDeletes(
-        store = store,
-        api = object : QueuedDeleteApi {
-            override suspend fun backlinks(resourceId: String) =
-                restClient.getBacklinks(ItemType.RESOURCE, resourceId).map { it.backlinks }
-            override suspend fun resource(resourceId: String) = restClient.getResource(resourceId)
-            override suspend fun sha256(resourceId: String): Result<HashedFile, FuelError> {
-                val target = resourceStore.current().incoming()
-                try {
-                    return restClient.downloadResourceTo(resourceId, target)
-                        .map { file -> HashedFile(file.inputStream().use(::sha256Of), file.length()) }
-                } finally {
-                    if (target.exists() && !target.delete()) Timber.w { "Could not delete the download ${target.name}" }
-                }
-            }
-            override suspend fun deleteIf(resourceId: String, sha256: String) = restClient.deleteResourceIf(resourceId, sha256)
-        },
+    fun provideSendQueuedDeletes(wikis: BoundWikis): SendQueuedDeletes =
         // a server that answers only owners with a send right; signed out as another account, nothing goes
-        owner = { owners.current()?.takeIf { it.maySend }?.owner },
-        onDeleted = { delete -> resourceStore.current().drop(delete.resourceId) },
-    )
+        SendQueuedDeletes(target = { wikis.current()?.takeIf { it.maySend }?.deletes })
 
     @Provides
     @Singleton
@@ -169,11 +117,12 @@ internal object UploadsModule {
         work: DeleteWork,
         networkManager: NetworkManager,
         authRepository: AuthRepository,
+        wikiScope: WikiScope,
     ): QueuedDeletesScheduler = QueuedDeletesScheduler(
         store = store,
         owner = { owners.current()?.takeIf { it.maySend }?.owner },
         work = work,
-        retriggers = merge(networkManager.defaultNetwork.newValues().map { }, authRepository.sessionChanges.map { }),
+        retriggers = uploadRetriggers(networkManager.defaultNetwork.newValues(), authRepository.sessionChanges, wikiScope.scopeChanges),
     )
 
     @Provides
@@ -182,8 +131,8 @@ internal object UploadsModule {
 }
 
 /**
- * What starts the staged files again that wait. Another wiki too: its files may wait behind the next try of a run for the
- * wiki selected before, or that run went past them.
+ * What starts the staged files and the queued deletes again that wait. Another wiki too: they may wait behind the next
+ * try of a run for the wiki selected before, or that run went past them.
  */
 internal fun uploadRetriggers(networks: Flow<*>, sessionChanges: Flow<*>, scopeChanges: Flow<*>): Flow<Unit> =
     merge(networks.map { }, sessionChanges.map { }, scopeChanges.map { })

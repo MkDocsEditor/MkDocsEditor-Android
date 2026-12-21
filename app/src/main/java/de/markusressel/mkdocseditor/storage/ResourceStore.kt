@@ -45,7 +45,7 @@ class ResourceStore @Inject constructor(
     fun current(): ResourceFiles = filesIn(wikiScope.resourceDirectory())
 
     /** one instance per directory, so that writes and evictions there take turns */
-    private fun filesIn(root: File): ResourceFiles = byRoot.getOrPut(root) { ResourceFiles(root, { budget().bytes }) }
+    internal fun filesIn(root: File): ResourceFiles = byRoot.getOrPut(root) { ResourceFiles(root, { budget().bytes }) }
 
     fun budget(): ResourceBudget = ResourceBudget.of(preferences.get().offlineFilesBudget.persistedValue.value)
 }

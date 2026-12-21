@@ -8,6 +8,7 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.CurrentOwner
 import de.markusressel.mkdocseditor.feature.uploads.domain.OwnStagedFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingRegistrations
 import de.markusressel.mkdocseditor.feature.uploads.domain.StagingListener
+import de.markusressel.mkdocseditor.feature.uploads.domain.UploadTarget
 import de.markusressel.mkdocseditor.feature.uploads.domain.stagingGate
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
@@ -30,6 +31,7 @@ class StagingSyncTest {
     private val anna = UploadOwner("wiki:443", "anna")
     private val store = FakeStagedUploadStore()
     private val api = FakeReservationApi()
+    private val target = UploadTarget(anna, store, api, { _, _ -> })
 
     @AfterEach
     fun cleanUp() {
@@ -45,7 +47,7 @@ class StagingSyncTest {
     )
 
     private fun TestScope.registrations() = PendingRegistrations(
-        store, api, { _, _ -> }, backgroundScope, device = { null }, io = UnconfinedTestDispatcher(testScheduler),
+        { target }, backgroundScope, device = { null }, io = UnconfinedTestDispatcher(testScheduler),
     )
 
     @Test
@@ -113,7 +115,7 @@ class StagingSyncTest {
         store.update("rejected") { it.copy(reason = "too-large", failures = 3, retryAt = 99) }
         stage("bobs", owner = UploadOwner("wiki:443", "bob"))
         var restaged = 0
-        val files = OwnStagedFiles(store, { anna }, { restaged++ }, api)
+        val files = OwnStagedFiles(store, { anna }, { restaged++ }, { target })
 
         assertEquals(listOf("rejected"), files.files.first().map { it.reservationId })
 
@@ -138,7 +140,7 @@ class StagingSyncTest {
         store.update("waiting") { it.copy(failures = 2, retryAt = Long.MAX_VALUE, received = 4) }
         var restaged = 0
 
-        OwnStagedFiles(store, { anna }, { restaged++ }, api).tryNow("waiting")
+        OwnStagedFiles(store, { anna }, { restaged++ }, { target }).tryNow("waiting")
 
         val due = store.get("waiting")!!
         assertEquals(StagedState.Registered, due.state)
@@ -153,7 +155,7 @@ class StagingSyncTest {
         stage("rejected", state = StagedState.Rejected)
         api.cancelUnreachable = true
 
-        OwnStagedFiles(store, { anna }, { }, api).discard("rejected")
+        OwnStagedFiles(store, { anna }, { }, { target }).discard("rejected")
 
         assertNull(store.get("rejected"))
     }
@@ -165,7 +167,7 @@ class StagingSyncTest {
         stage("foreign", state = StagedState.Rejected)
         store.update("foreign") { it.copy(reason = "foreign-reservation") }
         var ids = 0
-        val files = OwnStagedFiles(store, { anna }, { }, api, newReservationId = { "new-${ids++}" })
+        val files = OwnStagedFiles(store, { anna }, { }, { target }, newReservationId = { "new-${ids++}" })
 
         files.retry("changed")
         files.retry("foreign")

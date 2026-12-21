@@ -4,6 +4,7 @@ import de.markusressel.mkdocseditor.auth.domain.AuthRepository
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendServerConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.websocketBaseUrl
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingRegistrations
 import de.markusressel.mkdocseditor.feature.uploads.domain.StagingListener
 import de.markusressel.mkdocseditor.feature.uploads.domain.stagingGate
@@ -25,6 +26,7 @@ internal class SyncedDocumentFactory @Inject constructor(
     private val scheduler: StagedFilesScheduler,
     private val owners: UploadOwners,
     private val stagedUploads: StagedUploadStore,
+    private val wikis: BoundWikis,
 ) {
     /** Reads and parses the local copy, so this is not called on the main thread */
     fun create(
@@ -45,7 +47,8 @@ internal class SyncedDocumentFactory @Inject constructor(
             listener = listener,
             documentId = documentId,
             owner = { owners.of(backendId, serverConfig).owner },
-            store = stagedUploads,
+            // a page stays with its server when another one is selected, and so do its staged files
+            store = wikis.read()?.takeIf { it.backendId == backendId }?.uploads?.store ?: stagedUploads,
             onRestaged = { scheduler.sendNow() },
             scope = stagingScope,
         ),

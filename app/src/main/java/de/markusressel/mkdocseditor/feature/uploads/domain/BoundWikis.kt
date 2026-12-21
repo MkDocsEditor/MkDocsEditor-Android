@@ -1,0 +1,134 @@
+package de.markusressel.mkdocseditor.feature.uploads.domain
+
+import com.github.ajalt.timberkt.Timber
+import com.github.kittinunf.fuel.core.FuelError
+import com.github.kittinunf.result.Result
+import com.github.kittinunf.result.map
+import com.squareup.moshi.Moshi
+import de.markusressel.mkdocseditor.data.persistence.QueuedDeletePersistenceManager
+import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
+import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WikiScope
+import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.BoundRestClients
+import de.markusressel.mkdocseditor.feature.editor.domain.PreviewFileCache
+import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxQueuedDeleteStore
+import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxStagedUploadStore
+import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
+import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteStore
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
+import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.storage.ResourceFiles
+import de.markusressel.mkdocseditor.storage.ResourceStore
+import de.markusressel.mkdocsrestclient.IMkDocsRestClient
+import de.markusressel.mkdocsrestclient.reference.ItemType
+import de.markusressel.mkdocsrestclient.reservation.ReservationApi
+import io.objectbox.BoxStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import javax.inject.Inject
+
+/**
+ * The staged files of one server and account, with the client that talks to that server as that account
+ *
+ * @param isSelected whether the app still shows this server and account
+ */
+internal class UploadTarget(
+    val owner: UploadOwner,
+    val store: StagedUploadStore,
+    val api: ReservationApi,
+    val completion: UploadCompletion,
+    val isSelected: () -> Boolean = { true },
+)
+
+/**
+ * The queued deletes of one server and account, with the client that talks to that server as that account
+ *
+ * @param onDeleted after the file is gone: drops what is kept of it on the device
+ */
+internal class DeleteTarget(
+    val owner: UploadOwner,
+    val store: QueuedDeleteStore,
+    val api: QueuedDeleteApi,
+    val onDeleted: (QueuedDelete) -> Unit = {},
+)
+
+/**
+ * One server and account with everything uploads and deletes need of it: database, staged bytes, kept files and REST
+ * client. None of it follows the selection, so work that began before the user selected another wiki ends in its own:
+ * no request goes to the other server, and no answer changes the other database, where the same ids are other records.
+ */
+internal class BoundWiki(
+    val backendId: Long,
+    val owner: UploadOwner,
+    /** see [CurrentOwner] */
+    val maySend: Boolean,
+    val client: IMkDocsRestClient,
+    val database: BoxStore,
+    val files: ResourceFiles,
+    val uploads: UploadTarget,
+) {
+    val deletes = DeleteTarget(
+        owner = owner,
+        store = ObjectBoxQueuedDeleteStore(QueuedDeletePersistenceManager(WikiDatabase(database)), Moshi.Builder().build()),
+        api = RestQueuedDeleteApi(client, files),
+        onDeleted = { delete -> files.drop(delete.resourceId) },
+    )
+}
+
+/** Binds work to the wiki selected when it starts, see [BoundWiki] */
+internal class BoundWikis @Inject constructor(
+    private val wikiScope: WikiScope,
+    private val clients: BoundRestClients,
+    private val resourceStore: ResourceStore,
+    private val previewFileCache: PreviewFileCache,
+) {
+    /** @return the selected server and account, null without one */
+    suspend fun current(): BoundWiki? = withContext(Dispatchers.IO) { read() }
+
+    /** @return the wiki of [owner], null when it is not the selected one */
+    suspend fun of(owner: UploadOwner): BoundWiki? = current()?.takeIf { it.owner == owner }
+
+    /** reads the database, so not on the main thread */
+    fun read(): BoundWiki? {
+        val selected = wikiScope.selected() ?: return null
+        val current = ownerOf(selected.backend.serverConfig ?: return null, selected.session?.username, selected.lastAccount)
+        val client = clients.of(selected.backend, selected.session)
+        val files = resourceStore.filesIn(selected.resourceDirectory)
+        // a database that never switches
+        val database = WikiDatabase(selected.database)
+        val store = ObjectBoxStagedUploadStore(StagedUploadPersistenceManager(database), selected.stagedBlobs, Moshi.Builder().build())
+        return BoundWiki(
+            backendId = selected.backend.id,
+            owner = current.owner,
+            maySend = current.maySend,
+            client = client,
+            database = selected.database,
+            files = files,
+            uploads = UploadTarget(
+                owner = current.owner,
+                store = store,
+                api = client,
+                completion = CompleteStagedUpload(store, files, previewFileCache),
+                isSelected = selected.isSelected,
+            ),
+        )
+    }
+}
+
+private class RestQueuedDeleteApi(private val client: IMkDocsRestClient, private val files: ResourceFiles) : QueuedDeleteApi {
+    override suspend fun backlinks(resourceId: String) = client.getBacklinks(ItemType.RESOURCE, resourceId).map { it.backlinks }
+
+    override suspend fun resource(resourceId: String) = client.getResource(resourceId)
+
+    override suspend fun sha256(resourceId: String): Result<HashedFile, FuelError> {
+        val target = files.incoming()
+        try {
+            return client.downloadResourceTo(resourceId, target)
+                .map { file -> HashedFile(file.inputStream().use(::sha256Of), file.length()) }
+        } finally {
+            if (target.exists() && !target.delete()) Timber.w { "Could not delete the download ${target.name}" }
+        }
+    }
+
+    override suspend fun deleteIf(resourceId: String, sha256: String) = client.deleteResourceIf(resourceId, sha256)
+}

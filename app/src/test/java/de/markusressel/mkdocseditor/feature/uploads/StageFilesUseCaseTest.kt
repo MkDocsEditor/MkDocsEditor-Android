@@ -12,6 +12,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocseditor.feature.uploads.domain.LinkSource
 import de.markusressel.mkdocseditor.feature.uploads.domain.StageFilesUseCase
 import de.markusressel.mkdocseditor.feature.uploads.domain.StageTarget
+import de.markusressel.mkdocseditor.feature.uploads.domain.UploadTarget
 import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
@@ -64,8 +65,7 @@ class StageFilesUseCaseTest {
 
     private fun useCase(widths: Map<String, Int> = emptyMap()) = StageFilesUseCase(
         source = source,
-        store = store,
-        owner = { owner },
+        uploadTarget = { UploadTarget(owner, store, FakeReservationApi(), { _, _ -> }) },
         reservedPaths = { reserved },
         onStaged = { stagedCalls++ },
         lineageOf = { documentId, owner -> stored.takeIf { documentId == "page-id" && owner == this.owner } },

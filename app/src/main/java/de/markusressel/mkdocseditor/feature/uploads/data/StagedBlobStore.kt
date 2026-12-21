@@ -14,17 +14,19 @@ internal data class StagedBlob(val sha256: String, val size: Long)
  * The bytes of staged files, content-addressed: `<directory>/<sha256>`, so the same file staged twice is stored once.
  * The directory follows the selected server scope, see [switchTo].
  */
-internal class StagedBlobStore(directory: File) {
+internal class StagedBlobStore(
+    directory: File,
+    /**
+     * Held around operations that read the database of the scope and change its bytes, and around the switch of both
+     * to another scope, so bytes are never committed or deleted in the directory of another scope. Two stores that may
+     * work on the same directory share one.
+     */
+    val lock: Any = Any(),
+) {
 
     @Volatile
     var directory: File = directory
         private set
-
-    /**
-     * Held around operations that read the database of the scope and change its bytes, and around the switch of both
-     * to another scope, so bytes are never committed or deleted in the directory of another scope
-     */
-    val lock = Any()
 
     fun switchTo(directory: File) = synchronized(lock) {
         this.directory = directory

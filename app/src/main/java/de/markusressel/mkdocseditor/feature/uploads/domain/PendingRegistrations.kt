@@ -5,7 +5,6 @@ import com.github.kittinunf.fuel.core.FuelError
 import com.github.kittinunf.result.Result
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
-import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocsrestclient.reference.ApiErrorModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationApi
@@ -56,12 +55,12 @@ internal fun interface UploadCompletion {
  * It opens at once when nothing is staged, which is the normal case. Otherwise it opens after the answer, after
  * [timeoutMs] or after an error. After a failure or a timeout it stays open until the next successful registration,
  * a network or session change, or new staging ([reset]), so text sync never depends on files. The registration
- * itself goes on after a timeout, and its answer is applied when it comes.
+ * itself goes on after a timeout, and its answer is applied when it comes. It stays with its server and account, also
+ * when the user selects another wiki meanwhile, see [BoundWiki].
  */
 internal class PendingRegistrations(
-    private val store: StagedUploadStore,
-    private val api: ReservationApi,
-    private val completion: UploadCompletion,
+    /** the staged files of a server and account, null when it is not the selected one */
+    private val targetOf: suspend (UploadOwner) -> UploadTarget?,
     private val scope: CoroutineScope,
     /** sent with each registration, shown to others while the files are on their way */
     private val device: () -> String?,
@@ -78,10 +77,11 @@ internal class PendingRegistrations(
 
     /** Waits until the staged files of [owner] are registered, at most [timeoutMs]; opens at once with none */
     suspend fun awaitRegistered(owner: UploadOwner) {
-        if (!hasStaged(owner)) return
+        val target = targetOf(owner) ?: return
+        if (!hasStaged(target)) return
         val registration = mutex.withLock {
             if (owner in openAfterFailure) return
-            start(owner)
+            start(target)
         }
         val outcome = withTimeoutOrNull(timeoutMs) { registration.await() }
         if (outcome !is RegistrationOutcome.Registered) {
@@ -93,10 +93,10 @@ internal class PendingRegistrations(
         }
     }
 
-    /** Registers the staged files of [owner] and waits for the answer, however long it takes (the file upload) */
-    suspend fun registerNow(owner: UploadOwner): RegistrationOutcome {
-        if (!hasStaged(owner)) return RegistrationOutcome.Registered
-        return mutex.withLock { start(owner) }.await()
+    /** Registers the staged files of [target] and waits for the answer, however long it takes (the file upload) */
+    suspend fun registerNow(target: UploadTarget): RegistrationOutcome {
+        if (!hasStaged(target)) return RegistrationOutcome.Registered
+        return mutex.withLock { start(target) }.await()
     }
 
     /** A network or session change, or new staging: the gate waits for the next registration again */
@@ -104,19 +104,20 @@ internal class PendingRegistrations(
         mutex.withLock { openAfterFailure.clear() }
     }
 
-    private suspend fun hasStaged(owner: UploadOwner) = withContext(io) { dueOf(owner).isNotEmpty() }
+    private suspend fun hasStaged(target: UploadTarget) = withContext(io) { dueOf(target).isNotEmpty() }
 
     /** files waiting for a registration; those the server answered with an error wait for their time */
-    private fun dueOf(owner: UploadOwner): List<StagedUpload> {
+    private fun dueOf(target: UploadTarget): List<StagedUpload> {
         val now = clock()
-        return store.ofOwner(owner).filter { it.state == StagedState.Staged && it.isDue(now) }
+        return target.store.ofOwner(target.owner).filter { it.state == StagedState.Staged && it.isDue(now) }
     }
 
     /** call with [mutex] held: joins a registration that runs, or starts one */
-    private fun start(owner: UploadOwner): Deferred<RegistrationOutcome> =
-        running[owner]?.takeIf { it.isActive } ?: scope.async {
+    private fun start(target: UploadTarget): Deferred<RegistrationOutcome> {
+        val owner = target.owner
+        return running[owner]?.takeIf { it.isActive } ?: scope.async {
             val outcome = try {
-                register(owner)
+                register(target)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -126,18 +127,19 @@ internal class PendingRegistrations(
             if (outcome is RegistrationOutcome.Registered) mutex.withLock { openAfterFailure -= owner }
             outcome
         }.also { running[owner] = it }
+    }
 
-    private suspend fun register(owner: UploadOwner): RegistrationOutcome {
+    private suspend fun register(target: UploadTarget): RegistrationOutcome {
         // files that are staged while this runs wait for the next registration
-        val staged = withContext(io) { dueOf(owner) }
+        val staged = withContext(io) { dueOf(target) }
         for (batch in staged.chunked(ReservationApi.MAX_ITEMS_PER_REGISTRATION)) {
-            val outcome = registerBatch(batch)
+            val outcome = target.registerBatch(batch)
             if (outcome !is RegistrationOutcome.Registered) return outcome
         }
         return RegistrationOutcome.Registered
     }
 
-    private suspend fun registerBatch(batch: List<StagedUpload>): RegistrationOutcome {
+    private suspend fun UploadTarget.registerBatch(batch: List<StagedUpload>): RegistrationOutcome {
         when (val answer = send(batch)) {
             is Result.Success -> apply(batch, answer.value)
             is Result.Failure -> {
@@ -178,14 +180,14 @@ internal class PendingRegistrations(
         return RegistrationOutcome.Registered
     }
 
-    private suspend fun send(batch: List<StagedUpload>): Result<List<ReservationResultModel>, FuelError> =
+    private suspend fun UploadTarget.send(batch: List<StagedUpload>): Result<List<ReservationResultModel>, FuelError> =
         api.registerReservations(ReservationRequestModel(device(), batch.map { it.toItem() })).fold(
             success = { Result.success(it.results) },
             failure = { Result.error(it) },
         )
 
     /** the results are in the order of the items: one about a malformed item may not even carry its reservation id */
-    private suspend fun apply(batch: List<StagedUpload>, results: List<ReservationResultModel>) {
+    private suspend fun UploadTarget.apply(batch: List<StagedUpload>, results: List<ReservationResultModel>) {
         if (results.size != batch.size) Timber.w { "${batch.size} files registered, ${results.size} results" }
         batch.zip(results).forEach { (upload, result) ->
             if (result.reservationId != upload.reservationId) {
@@ -202,7 +204,7 @@ internal class PendingRegistrations(
         }
     }
 
-    private suspend fun applyResult(sent: StagedUpload, result: ReservationResultModel) {
+    private suspend fun UploadTarget.applyResult(sent: StagedUpload, result: ReservationResultModel) {
         when (result.state) {
             // the server has the file with this sha256: it never has to be sent
             ReservationState.DONE -> {
@@ -242,7 +244,7 @@ internal class PendingRegistrations(
     }
 
     /** the server refused the registration of this one file; it stays until the user acts */
-    private fun refuse(upload: StagedUpload, error: FuelError) {
+    private fun UploadTarget.refuse(upload: StagedUpload, error: FuelError) {
         val body = ApiErrorModel.parse(error.response.data)
         store.update(upload.reservationId) { current ->
             if (current.revision != upload.revision) current

@@ -18,9 +18,8 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceKind
 import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
 import de.markusressel.mkdocseditor.feature.uploads.data.PendingBlob
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
-import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
-import de.markusressel.mkdocsrestclient.IMkDocsRestClient
+import de.markusressel.mkdocsrestclient.reservation.ReservationApi
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
@@ -74,10 +73,10 @@ internal data class StageResult(
  */
 internal class StageFilesUseCase(
     private val source: UploadSource,
-    private val store: StagedUploadStore,
-    private val owner: suspend () -> UploadOwner?,
+    /** the staged files of the selected server and account; files go there also after a switch while they are copied */
+    private val uploadTarget: suspend () -> UploadTarget?,
     /** the paths others are uploading, null when the server can't be asked */
-    private val reservedPaths: suspend () -> Set<String>?,
+    private val reservedPaths: suspend (ReservationApi) -> Set<String>?,
     /** new files wait for a registration: the gate has to wait for it again */
     private val onStaged: suspend () -> Unit,
     /** the actor and lineage of the stored copy of a page on the owner's server, null without one */
@@ -93,18 +92,15 @@ internal class StageFilesUseCase(
     @Inject
     constructor(
         files: EditorFiles,
-        store: StagedUploadStore,
-        owners: UploadOwners,
-        restClient: IMkDocsRestClient,
+        wikis: BoundWikis,
         registrations: PendingRegistrations,
         localDocumentStore: LocalDocumentStore,
         serverFeatures: ServerFeatures,
     ) : this(
         source = files,
-        store = store,
-        owner = { owners.current()?.owner },
-        reservedPaths = {
-            restClient.listReservations().fold(
+        uploadTarget = { wikis.current()?.uploads },
+        reservedPaths = { api ->
+            api.listReservations().fold(
                 success = { list -> list.filter { it.state !in FINISHED }.mapNotNullTo(mutableSetOf()) { it.path } },
                 failure = { error ->
                     Timber.w(error) { "Could not ask the server for the files others upload" }
@@ -136,9 +132,11 @@ internal class StageFilesUseCase(
         maxWidth: Int? = null,
         onProgress: (TransferProgress) -> Unit = {},
     ): StageResult {
-        val owner = owner() ?: return StageResult(emptyList(), R.string.upload_no_server)
+        val uploads = uploadTarget() ?: return StageResult(emptyList(), R.string.upload_no_server)
+        val owner = uploads.owner
+        val store = uploads.store
         // asked once; without an answer every name gets a part of its id, as offline
-        val reserved = withContext(Dispatchers.IO) { reservedPaths() }
+        val reserved = withContext(Dispatchers.IO) { reservedPaths(uploads.api) }
         val limit = maxUploadBytes()
         val lineage = target.page?.let { page ->
             withContext(Dispatchers.IO) { lineageOf(page.documentId, owner) } ?: page.lineage

@@ -7,10 +7,9 @@ import androidx.work.WorkerParameters
 import com.github.ajalt.timberkt.Timber
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
-import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
-import de.markusressel.mkdocseditor.feature.uploads.domain.CurrentOwner
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocseditor.feature.uploads.domain.SendStagedFiles
-import de.markusressel.mkdocseditor.feature.uploads.domain.UploadOwners
+import de.markusressel.mkdocseditor.feature.uploads.domain.UploadTarget
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -21,8 +20,9 @@ import kotlinx.coroutines.CancellationException
 internal class StagedFilesWorker(
     appContext: Context,
     workerParams: WorkerParameters,
-    private val owner: suspend () -> CurrentOwner?,
-    private val send: suspend (UploadOwner) -> SendStagedFiles.Result,
+    /** the staged files of the selected server and account, null without files that may go now */
+    private val target: suspend () -> UploadTarget?,
+    private val send: suspend (UploadTarget) -> SendStagedFiles.Result,
     private val work: UploadWork,
 ) : CoroutineWorker(appContext, workerParams) {
 
@@ -30,10 +30,10 @@ internal class StagedFilesWorker(
     constructor(
         @Assisted appContext: Context,
         @Assisted workerParams: WorkerParameters,
-        owners: UploadOwners,
+        wikis: BoundWikis,
         sendStagedFiles: SendStagedFiles,
         work: UploadWork,
-    ) : this(appContext, workerParams, { owners.current() }, { sendStagedFiles(it) }, work)
+    ) : this(appContext, workerParams, { wikis.current()?.takeIf { it.maySend }?.uploads }, { sendStagedFiles(it) }, work)
 
     override suspend fun doWork(): Result = try {
         run()
@@ -46,10 +46,8 @@ internal class StagedFilesWorker(
     }
 
     private suspend fun run(): Result {
-        val current = owner() ?: return Result.success()
-        // the files wait for their account's next sign-in, which starts this again
-        if (!current.maySend) return Result.success()
-        val result = send(current.owner)
+        // signed out, the files wait for their account's next sign-in, which starts this again
+        val result = send(target() ?: return Result.success())
         Timber.d { "Sending the staged files: $result" }
         return when (result) {
             SendStagedFiles.Result.Finished, SendStagedFiles.Result.SignedOut -> Result.success()

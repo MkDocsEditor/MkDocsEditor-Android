@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
 import de.markusressel.mkdocseditor.auth.domain.AuthRepository
+import de.markusressel.mkdocseditor.auth.token.AuthSession
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedBlobStore
@@ -37,6 +38,23 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
+ * One server and account with their data, also after another one was selected, see [WikiScope.selected]
+ *
+ * @param session null when signed out
+ * @param lastAccount the account whose data this is while nobody is signed in, empty for none
+ * @param isSelected whether the app still shows this server and account
+ */
+internal class SelectedWiki(
+    val backend: BackendConfig,
+    val session: AuthSession?,
+    val lastAccount: String?,
+    val database: BoxStore,
+    val stagedBlobs: StagedBlobStore,
+    val resourceDirectory: File,
+    val isSelected: () -> Boolean,
+)
+
+/**
  * Points the wiki data at the selected server and signed-in account. Selecting a server reads no flow, so nothing can
  * read the data of the previous server after [refresh] returned.
  */
@@ -52,7 +70,7 @@ class WikiScope @Inject constructor(
     private val documentStores = mutableMapOf<String, FileDocumentStore>()
     private val resourceDirectories = ResourceDirectories(context.filesDir, ScopeDirectories.EXISTING)
 
-    private var directory = selectedDirectory() ?: ScopeDirectories.EXISTING
+    private var directory = selection()?.directory ?: ScopeDirectories.EXISTING
 
     private val _scopeChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
@@ -74,7 +92,7 @@ class WikiScope @Inject constructor(
     /** Follows the selected server and account. Without a selected server the data stays where it is. */
     @Synchronized
     fun refresh() {
-        val selected = selectedDirectory() ?: return
+        val selected = selection()?.directory ?: return
         if (selected == directory) return
         directory = selected
         // one step for the staged files: their records and their bytes never belong to two scopes
@@ -87,6 +105,28 @@ class WikiScope @Inject constructor(
         // edits made earlier on this server show as unsynced again, which uploads them
         scope.launch(Dispatchers.IO) { documentStore.scanUnsynced() }
         _scopeChanges.tryEmit(Unit)
+    }
+
+    /**
+     * The selected server and account with their data, for work that must stay with them when the user selects another
+     * one meanwhile. All of it is read in one step, so it always belongs together. Reads the database.
+     *
+     * @return null without a selected server
+     */
+    @Synchronized
+    internal fun selected(): SelectedWiki? {
+        val selection = selection() ?: return null
+        val store = storeOf(selection.directory)
+        return SelectedWiki(
+            backend = selection.backend.toBackendConfig(),
+            session = selection.session,
+            lastAccount = lastAccount(selection.backend.entityId),
+            database = store,
+            // the same lock as the store that follows the selection: both may work on the same directory
+            stagedBlobs = StagedBlobStore(stagingDirectoryOf(selection.directory), stagedBlobs.lock),
+            resourceDirectory = resourceDirectories.of(selection.directory),
+            isSelected = { database.current.value === store },
+        )
     }
 
     /** where the files of the server shown or prefetched for the selected server and account are kept */
@@ -197,10 +237,13 @@ class WikiScope @Inject constructor(
             ?.forEach { BoxStore.deleteAllFiles(it) }
     }
 
-    private fun selectedDirectory(): String? {
+    private class Selection(val backend: BackendConfigEntity, val session: AuthSession?, val directory: String)
+
+    private fun selection(): Selection? {
         val selected = mainStore.boxFor<BackendConfigEntity>().query(BackendConfigEntity_.isSelected.equal(true)).build()
             .use { it.findFirst() } ?: return null
-        val account = authRepository.session(selected.entityId)?.username
+        val session = authRepository.session(selected.entityId)
+        val account = session?.username
         val directory = directories.directoryOf(selected.entityId, account)
         // files staged before the first sign-in were staged for no account, and the sign-in took over their directory
         // (ScopeDirectories): they go to the server as this account's. A server with accounts has no files of none.
@@ -210,7 +253,7 @@ class WikiScope @Inject constructor(
             val adopted = ScopeStagedFiles.adopt(storeOf(directory), origin, account)
             if (adopted > 0) Timber.i { "$adopted files staged before the sign-in now belong to $account" }
         }
-        return directory
+        return Selection(selected, session, directory)
     }
 
     private fun storeOf(directory: String): BoxStore = stores.getOrPut(directory) {
