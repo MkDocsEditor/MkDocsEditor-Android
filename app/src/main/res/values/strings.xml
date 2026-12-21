@@ -36,6 +36,14 @@
     <string name="feed_deleted">Deleted</string>
     <string name="feed_moved">Moved from %1$s</string>
     <string name="feed_edited_in">In %1$s</string>
+    <plurals name="print_folder_pages">
+        <item quantity="one">%d page</item>
+        <item quantity="other">%d pages</item>
+    </plurals>
+    <plurals name="print_folder_images">
+        <item quantity="one">%d image</item>
+        <item quantity="other">%d images</item>
+    </plurals>
     <plurals name="feed_edits">
         <item quantity="one">%1$d edit</item>
         <item quantity="other">%1$d edits</item>
@@ -348,6 +356,24 @@
     <string name="print_missing_images_many">%1$d images could not be loaded: %2$s. They print as a box with their name.</string>
     <string name="print_missing_images_more">%1$s and %2$d more</string>
     <string name="print_missing_images_print">Print</string>
+    <string name="print_folder">Print folder / save as PDF…</string>
+    <string name="print_folder_title">Print “%1$s”</string>
+    <string name="print_folder_unknown">This folder is not in the stored list of folders yet. Try again when connected.</string>
+    <string name="print_folder_failed">The folder could not be prepared for printing.</string>
+    <string name="print_folder_collecting">Getting the pages… %1$d / %2$d</string>
+    <string name="print_folder_empty">“%1$s” has no pages to print.</string>
+    <string name="print_folder_summary">%1$s with %2$s from “%3$s”, after a contents page. Every page starts on a new sheet.</string>
+    <string name="print_folder_large">%1$s with %2$s is a lot: the print may take a long while.</string>
+    <string name="print_folder_first_level_pages">With its subfolders it has %1$d pages, more than %2$d: printing that much at once takes long and may fail. Only the pages directly in “%3$s” are printed; print the subfolders one by one.</string>
+    <string name="print_folder_first_level_images">With its subfolders it has %1$d images, more than %2$d: printing that much at once takes long and may fail. Only the pages directly in “%3$s” are printed; print the subfolders one by one.</string>
+    <string name="print_folder_unavailable_offline">Not on this device and the server is out of reach, so left out: %1$s.</string>
+    <string name="print_folder_unavailable_gone">Not on the server any more, so left out: %1$s.</string>
+    <string name="print_folder_unavailable_refused">The server refused them; sign in again to print them, so left out: %1$s.</string>
+    <string name="print_folder_unavailable_failed">Could not be loaded, so left out: %1$s.</string>
+    <string name="print_folder_loading_pictures">Loading the pictures… %1$d / %2$d</string>
+    <string name="print_folder_loading">Loading the pictures…</string>
+    <string name="print_folder_print">Print…</string>
+    <string name="print_folder_print_anyway">Print anyway</string>
     <string name="join_sender_not_here">Could not find the position of the person who invited you.</string>
     <string name="code_editor_edit_mode">Edit Mode</string>
     <string name="code_editor_enable_edit_mode">Edit</string>

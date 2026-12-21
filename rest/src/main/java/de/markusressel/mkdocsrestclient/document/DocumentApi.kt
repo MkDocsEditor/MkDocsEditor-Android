@@ -19,6 +19,7 @@
 package de.markusressel.mkdocsrestclient.document
 
 import com.github.kittinunf.fuel.core.FuelError
+import de.markusressel.mkdocsrestclient.RequestKind
 import com.github.kittinunf.result.Result
 
 /**
@@ -33,8 +34,10 @@ interface DocumentApi {
 
     /**
      * Get the actual content data of a Document
+     *
+     * @param kind how long to wait for the server: a print waits less, it has the stored copy
      */
-    suspend fun getDocumentContent(id: String): Result<String, FuelError>
+    suspend fun getDocumentContent(id: String, kind: RequestKind = RequestKind.Quick): Result<String, FuelError>
 
     /**
      * Create a new document without any content

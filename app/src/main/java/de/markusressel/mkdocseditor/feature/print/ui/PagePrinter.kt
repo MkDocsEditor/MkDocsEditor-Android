@@ -1,29 +1,17 @@
 package de.markusressel.mkdocseditor.feature.print.ui
 
-import android.annotation.SuppressLint
 import android.content.Context
-import android.os.Bundle
-import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
-import android.os.ParcelFileDescriptor
-import android.print.PageRange
-import android.print.PrintAttributes
-import android.print.PrintDocumentAdapter
-import android.print.PrintManager
 import android.view.ContextThemeWrapper
 import android.webkit.JavascriptInterface
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.annotation.MainThread
 import androidx.annotation.StringRes
 import androidx.annotation.VisibleForTesting
 import androidx.appcompat.app.AlertDialog
-import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -37,13 +25,8 @@ import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.feature.auth.common.ui.compose.findActivity
-import de.markusressel.mkdocseditor.feature.editor.ui.compose.highlight.EditorPalette
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.preview.PreviewPage
-import de.markusressel.mkdocseditor.feature.editor.ui.compose.preview.PreviewTheme
-import de.markusressel.mkdocseditor.feature.editor.ui.compose.preview.interceptPreviewRequest
-import de.markusressel.mkdocseditor.feature.print.domain.PaperSize
 import de.markusressel.mkdocseditor.feature.print.domain.PrintPage
-import de.markusressel.mkdocseditor.feature.print.domain.paperSizeFor
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONException
@@ -51,41 +34,14 @@ import org.json.JSONObject
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** `prepareForPrint` gives up on an image after 30 s and on the fonts after 10 s; this is for a page that hangs */
-private const val PREPARE_TIMEOUT_MS = 90_000L
+/**
+ * `prepareForPrint` gives up on an image after 90 s (60 s for its picture, a thumbnail and then the original, and 30 s
+ * to load it) and on the fonts after 10 s; this is for a page that hangs
+ */
+private const val PREPARE_TIMEOUT_MS = 150_000L
 
 /** a page that is not ready by then says that it is being prepared */
 private const val SLOW_NOTICE_MS = 1_500L
-
-/** the first names of the missing images the question lists */
-private const val MISSING_NAMES_SHOWN = 5
-
-/**
- * The colors of the print template: light, whatever the app theme, because the print stylesheet does not reset the
- * variables of the app. The same as the print colors of the web client (`printColors.css`).
- */
-private val PRINT_THEME = PreviewTheme(
-    palette = EditorPalette.Light,
-    onSurface = Color(0xFF1A1C18),
-    primary = Color(0xFF386B01),
-    error = Color(0xFFBA1A1A),
-    dark = false,
-)
-
-/** Hands a prepared page to the print system: [PrintManager] in the app, a fake in tests */
-internal fun interface PrintSender {
-    /**
-     * @param webView the prepared page
-     * @param onFinished to call when the print system is done with the page; it ends the run
-     */
-    fun send(activity: ComponentActivity, jobName: String, webView: WebView, attributes: PrintAttributes, onFinished: () -> Unit)
-}
-
-private val SYSTEM_PRINT_DIALOG = PrintSender { activity, jobName, webView, attributes, onFinished ->
-    val printManager = activity.getSystemService(PrintManager::class.java)
-        ?: throw IllegalStateException("This device has no print service")
-    printManager.print(jobName, EndingAdapter(webView.createPrintDocumentAdapter(jobName), onFinished), attributes)
-}
 
 /**
  * Prints a page with the system print dialog, which also saves it as a PDF (`docs/pdf.md` of the backend, section 5).
@@ -167,8 +123,11 @@ internal class PrintRun(
             // rotated or closed before the print dialog opened: the print is gone with it, and says so
             if (!sentToPrinter) {
                 Toast.makeText(activity.applicationContext, R.string.print_page_cancelled, Toast.LENGTH_SHORT).show()
+                end()
+            } else {
+                // the print system drops the adapter while the activity goes: the WebView must outlive that
+                handler.post { end() }
             }
-            end()
         }
     }
 
@@ -176,7 +135,6 @@ internal class PrintRun(
     @VisibleForTesting
     internal val bridge = Bridge()
 
-    @SuppressLint("SetJavaScriptEnabled")
     fun start() {
         // an activity that is gone already would never say so
         if (activity.lifecycle.currentState == Lifecycle.State.DESTROYED) {
@@ -184,28 +142,9 @@ internal class PrintRun(
             return
         }
         activity.lifecycle.addObserver(lifecycleObserver)
-        webView.settings.javaScriptEnabled = true
-        webView.settings.allowFileAccess = false
-        webView.settings.allowContentAccess = false
-        webView.settings.domStorageEnabled = false
-        webView.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-                interceptPreviewRequest(view.context, request.url, page.resourceLoader)
-
-            // nothing navigates the page away
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
-        }
-        webView.addJavascriptInterface(bridge, "MkDocsPrintBridge")
         handler.postDelayed(timeout, PREPARE_TIMEOUT_MS)
         handler.postDelayed(slowNotice, SLOW_NOTICE_MS)
-        val locale = activity.resources.configuration.locales[0]
-        webView.loadDataWithBaseURL(
-            PreviewPage.baseUrl(page.sectionPath),
-            PreviewPage.printHtml(PRINT_THEME, locale.toLanguageTag()),
-            "text/html",
-            "utf-8",
-            null,
-        )
+        webView.loadPrintTemplate(PreviewPage.baseUrl(page.sectionPath), page.resourceLoader, bridge)
     }
 
     internal inner class Bridge {
@@ -249,7 +188,7 @@ internal class PrintRun(
         // the activity has the dark theme of the manifest, the app may show its light one
         dialog = MaterialAlertDialogBuilder(ContextThemeWrapper(activity, if (darkTheme) R.style.AppThemeDark else R.style.AppThemeLight))
             .setTitle(R.string.print_missing_images_title)
-            .setMessage(missingImagesText(missingImages))
+            .setMessage(missingImagesText(activity.resources, missingImages))
             .setPositiveButton(R.string.print_missing_images_print) { _, _ -> sendToPrinter() }
             .setNegativeButton(R.string.cancel, null)
             .setOnCancelListener { end() }
@@ -264,32 +203,13 @@ internal class PrintRun(
     private fun sendToPrinter() {
         if (ended || sentToPrinter) return
         sentToPrinter = true
-        val jobName = page.jobName
-        val attributes = PrintAttributes.Builder()
-            .setMediaSize(
-                when (paperSizeFor(activity.resources.configuration.locales[0].country)) {
-                    PaperSize.LETTER -> PrintAttributes.MediaSize.NA_LETTER
-                    PaperSize.A4 -> PrintAttributes.MediaSize.ISO_A4
-                }
-            )
-            .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
-            .build()
         try {
-            sender.send(activity, jobName, webView, attributes) { end() }
+            sender.send(activity, page.jobName, webView, printAttributes(activity)) { end() }
         } catch (e: IllegalStateException) {
             // no print service, or the activity is no longer resumed
             Timber.w(e) { "Could not open the print dialog for $page" }
             fail(R.string.print_page_failed)
         }
-    }
-
-    private fun missingImagesText(names: List<String>): String {
-        val resources = activity.resources
-        if (names.size == 1) return resources.getString(R.string.print_missing_image_one, names.first())
-        val shown = names.take(MISSING_NAMES_SHOWN).joinToString(", ") { "\"$it\"" }
-        val more = names.size - MISSING_NAMES_SHOWN
-        val list = if (more > 0) resources.getString(R.string.print_missing_images_more, shown, more) else shown
-        return resources.getString(R.string.print_missing_images_many, names.size, list)
     }
 
     private fun fail(@StringRes message: Int) {
@@ -314,34 +234,6 @@ internal class PrintRun(
     } catch (e: JSONException) {
         Timber.w(e) { "The print page reported missing images that can't be read" }
         emptyList()
-    }
-}
-
-/** the adapter of the WebView, which says when the print system is done with it */
-private class EndingAdapter(
-    private val delegate: PrintDocumentAdapter,
-    private val onFinished: () -> Unit,
-) : PrintDocumentAdapter() {
-    override fun onStart() = delegate.onStart()
-
-    override fun onLayout(
-        oldAttributes: PrintAttributes?,
-        newAttributes: PrintAttributes,
-        cancellationSignal: CancellationSignal?,
-        callback: LayoutResultCallback,
-        extras: Bundle?,
-    ) = delegate.onLayout(oldAttributes, newAttributes, cancellationSignal, callback, extras)
-
-    override fun onWrite(
-        pages: Array<out PageRange>,
-        destination: ParcelFileDescriptor,
-        cancellationSignal: CancellationSignal?,
-        callback: WriteResultCallback,
-    ) = delegate.onWrite(pages, destination, cancellationSignal, callback)
-
-    override fun onFinish() {
-        delegate.onFinish()
-        onFinished()
     }
 }
 

@@ -15,6 +15,7 @@ internal class PrintPicture(val bytes: ByteArray, val mimeType: String?)
  * @param original the original, from the server or the offline copy
  * @param previewStill the small still of a 3D model that the preview shows
  * @param sameServer whether the server of the print is still the selected one
+ * @param kind a folder print takes the thumbnail of every photo, also when the preview holds the original
  */
 internal class PrintPictures(
     private val thumbnail: suspend (resource: ResourceData, size: Int) -> ByteArray?,
@@ -22,13 +23,19 @@ internal class PrintPictures(
     private val original: suspend (resource: ResourceData) -> ByteArray?,
     private val previewStill: suspend (resource: ResourceData) -> ByteArray?,
     private val sameServer: suspend () -> Boolean,
+    private val kind: PrintKind = PrintKind.PAGE,
 ) {
     /** an image of the wiki; null if there is none */
     suspend fun image(resource: ResourceData): PrintPicture? {
         if (!sameServer()) return null
+        val asThumbnail = printsAsThumbnail(resource, kind)
+        // a folder holds all its photos in one WebView: small ones too, and not the original the preview has
+        if (asThumbnail && kind == PrintKind.FOLDER) {
+            thumbnail(resource, PRINT_THUMBNAIL_SIZE_PX)?.let { return PrintPicture(it, imageTypeOf(it)) }
+        }
         // the copy the preview has already: no download, and the best quality
         inMemory(resource)?.let { return PrintPicture(it, null) }
-        if (printsAsThumbnail(resource)) {
+        if (asThumbnail && kind == PrintKind.PAGE) {
             // offline, the stored original
             thumbnail(resource, PRINT_THUMBNAIL_SIZE_PX)?.let { return PrintPicture(it, imageTypeOf(it)) }
         }

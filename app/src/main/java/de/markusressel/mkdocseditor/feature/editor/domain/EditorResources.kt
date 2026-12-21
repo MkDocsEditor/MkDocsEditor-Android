@@ -8,6 +8,7 @@ import de.markusressel.mkdocseditor.feature.model.domain.ModelStills
 import de.markusressel.mkdocseditor.feature.model.domain.isModel
 import android.util.LruCache
 import com.github.ajalt.timberkt.Timber
+import de.markusressel.mkdocseditor.feature.print.domain.PrintKind
 import de.markusressel.mkdocseditor.feature.print.domain.PrintPictures
 import android.webkit.MimeTypeMap
 import android.webkit.WebResourceResponse
@@ -90,19 +91,19 @@ internal class EditorResources @Inject constructor(
      *
      * @param tree the tree with the files on their way to the server
      * @param pending those files as they are now: the tree is not built again for each chunk that arrives
-     * @param forPrint for a print (`docs/pdf.md` of the backend, section 4): large photos come as their 1024 px
-     * thumbnail, 3D models as a still of the same size, see [PrintPictures]
+     * @param print for a print (`docs/pdf.md` of the backend, sections 4 and 7): large photos (in a folder print all
+     * photos) come as their 1024 px thumbnail, 3D models as a still of the same size, see [PrintPictures]
      * @param sameServer for a print: whether its server is still the selected one; nothing loads after a switch
      * @param pendingLabel the text of the placeholder of someone else's file, and of the mark of an own rejected one
      */
     fun previewResourceLoader(
         tree: StateFlow<WikiTree?>,
         pending: StateFlow<List<PendingFile>> = MutableStateFlow(emptyList()),
-        forPrint: Boolean = false,
+        print: PrintKind? = null,
         sameServer: suspend () -> Boolean = { true },
         pendingLabel: (PendingFile) -> String = { "" },
     ) = object : PreviewResourceLoader {
-        private val printPictures = if (forPrint) printPictures(sameServer) else null
+        private val printPictures = print?.let { printPictures(sameServer, it) }
 
         override val modelGeneration = tree.map { modelVersionsOf(it) }.distinctUntilChanged().withIndex().map { it.index }
 
@@ -154,7 +155,7 @@ internal class EditorResources @Inject constructor(
         }
     }
 
-    private fun printPictures(sameServer: suspend () -> Boolean) = PrintPictures(
+    private fun printPictures(sameServer: suspend () -> Boolean, kind: PrintKind) = PrintPictures(
         thumbnail = { resource, size ->
             restClient.getResourceThumbnail(resource.id, size).fold(
                 success = { it.bytes },
@@ -168,6 +169,7 @@ internal class EditorResources @Inject constructor(
         original = previewFileCache::get,
         previewStill = { modelStills.get(it) },
         sameServer = sameServer,
+        kind = kind,
     )
 
     private fun mimeTypeOf(name: String): String =

@@ -75,7 +75,7 @@ internal class PrintPageUseCase @Inject constructor(
                 resourceLoader = resources.previewResourceLoader(
                     tree = MutableStateFlow(fullTree),
                     pending = pending,
-                    forPrint = true,
+                    print = PrintKind.PAGE,
                     sameServer = { getCurrentBackendConfig()?.id == backendConfig?.id },
                     pendingLabel = { pendingLabel(context.resources, it) },
                 ),

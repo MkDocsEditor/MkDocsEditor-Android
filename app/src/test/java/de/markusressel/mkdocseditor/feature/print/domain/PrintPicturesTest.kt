@@ -25,6 +25,33 @@ class PrintPicturesTest {
         sameServer = { sameServer },
     )
 
+    private val folderPictures = PrintPictures(
+        thumbnail = { _, size -> asked += "thumbnail $size"; thumbnails[size] },
+        inMemory = { memory },
+        original = { asked += "original"; originalBytes },
+        previewStill = { asked += "preview still"; previewStillBytes },
+        sameServer = { sameServer },
+        kind = PrintKind.FOLDER,
+    )
+
+    @Test
+    fun `a folder print takes the thumbnail of a small photo too, not the original the preview holds`() = runTest {
+        memory = ORIGINAL
+
+        val picture = folderPictures.image(resource("garden.jpg", filesize = 200_000))!!
+
+        assertContentEquals(JPEG, picture.bytes)
+        assertEquals(listOf("thumbnail 1024"), asked)
+    }
+
+    @Test
+    fun `a folder print falls back to the original the preview holds without a thumbnail`() = runTest {
+        memory = ORIGINAL
+        thumbnails = emptyMap()
+
+        assertContentEquals(ORIGINAL, folderPictures.image(resource("garden.jpg", filesize = 200_000))!!.bytes)
+    }
+
     private fun resource(name: String, filesize: Long = 5_000_000, thumbnail: Boolean? = true) =
         ResourceData(entityId = 1, id = "r1", name = name, filesize = filesize, modtime = Date(0), isOfflineAvailable = false, thumbnail = thumbnail)
 

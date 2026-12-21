@@ -141,6 +141,10 @@ internal class FileBrowserViewModel @Inject constructor(
         pins = pinActions,
         audiences = feedAudienceActions,
         print = { printDocument(it) },
+        printFolder = {
+            showDialog(null)
+            _events.send(FileBrowserEvent.PrintFolder(it.id, it.name))
+        },
     )
 
     /** every new value loads the open folder again */
@@ -638,7 +642,7 @@ internal sealed class UiEvent {
 /** loading a page for a print says so after this long */
 private const val PRINT_LOADING_NOTICE_MS = 1_000L
 
-internal enum class ItemAction { Rename, Move, UsedBy, Pin, FeedAudience, Delete, Print }
+internal enum class ItemAction { Rename, Move, UsedBy, Pin, FeedAudience, Delete, Print, PrintFolder }
 
 internal sealed class FileBrowserEvent {
     data object OpenSearch : FileBrowserEvent()
@@ -649,6 +653,9 @@ internal sealed class FileBrowserEvent {
 
     /** prints [page] with the system dialog, which needs the activity; the printer closes the page */
     data class Print(val page: PrintPage) : FileBrowserEvent()
+
+    /** prints a folder with the system dialog, which needs the activity */
+    data class PrintFolder(val sectionId: String, val title: String) : FileBrowserEvent()
 
     data class OpenAccount(val backendId: Long) : FileBrowserEvent()
     data object OpenResourceSelection : FileBrowserEvent()

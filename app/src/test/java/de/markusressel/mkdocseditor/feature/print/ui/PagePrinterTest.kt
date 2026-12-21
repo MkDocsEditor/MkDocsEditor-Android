@@ -108,6 +108,7 @@ class PagePrinterTest {
         ready()
 
         activity.pause().stop().destroy()
+        idle()
 
         assertFalse(printer.isPrinting("d1"))
         assertEquals(listOf("d1"), closed)
