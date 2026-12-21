@@ -3,6 +3,7 @@ package de.markusressel.mkdocseditor.feature.model
 import com.github.kittinunf.fuel.core.FuelError
 import com.github.kittinunf.fuel.core.Response
 import com.github.kittinunf.result.Result
+import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTreeTest.Companion.res
 import de.markusressel.mkdocseditor.feature.model.data.ModelCache
 import de.markusressel.mkdocseditor.feature.model.domain.MODEL_STILL_RETRY_MS
@@ -47,7 +48,16 @@ class ModelStillsTest {
         }
     }
 
-    private fun TestScope.stills() = ModelStills(client, cache, backgroundScope, now = { now })
+    /** the stills kept on the device, by resource id and modification time, as in the store */
+    private val kept = mutableMapOf<String, ByteArray>()
+
+    private fun keyOf(resource: ResourceData) = "${resource.id}@${resource.modtime.time}"
+
+    private fun TestScope.stills() = ModelStills(
+        client, cache, backgroundScope, now = { now },
+        readKept = { kept[keyOf(it)] },
+        keep = { resource, bytes -> kept[keyOf(resource)] = bytes },
+    )
 
     private val scad = res("r-scad", "halter.scad")
     private val stl = res("r-stl", "halter.stl")
@@ -65,6 +75,30 @@ class ModelStillsTest {
 
         answer = Result.success(newerPng)
         assertContentEquals(newerPng, stills.get(stl.copy(modtime = Date(1000))))
+    }
+
+    @Test
+    fun `a loaded still is kept on the device, and a kept still of an STL needs no server`() = runTest {
+        assertContentEquals(png, stills().get(stl))
+        assertContentEquals(png, kept[keyOf(stl)])
+
+        // the next app session: nothing in memory
+        cache.stills.remove("r-stl@${stl.modtime.time}")
+        answer = httpError(500)
+        val sent = sentEtags.size
+        assertContentEquals(png, ModelStills(client, ModelCache(), backgroundScope, now = { now }, readKept = { kept[keyOf(it)] }).get(stl))
+        assertEquals(sent, sentEtags.size)
+    }
+
+    @Test
+    fun `the kept still of an OpenSCAD file is used only offline`() = runTest {
+        kept[keyOf(scad)] = png
+        answer = Result.success(newerPng)
+        assertContentEquals(newerPng, stills().get(scad), "the files it includes may have changed")
+
+        kept[keyOf(scad)] = png
+        answer = httpError(-1)
+        assertContentEquals(png, ModelStills(client, ModelCache(), backgroundScope, now = { now }, readKept = { kept[keyOf(it)] }).get(scad))
     }
 
     @Test

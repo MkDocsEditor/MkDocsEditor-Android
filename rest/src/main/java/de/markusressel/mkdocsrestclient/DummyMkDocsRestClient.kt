@@ -24,6 +24,7 @@ import de.markusressel.mkdocsrestclient.mkdocs.MkDocsConfigThemePalette
 import de.markusressel.mkdocsrestclient.reference.BacklinksModel
 import de.markusressel.mkdocsrestclient.reference.DocumentReferencesModel
 import de.markusressel.mkdocsrestclient.reference.LinkResultModel
+import de.markusressel.mkdocsrestclient.reference.LinkedResourcesModel
 import de.markusressel.mkdocsrestclient.reference.MoveRequestModel
 import de.markusressel.mkdocsrestclient.reference.MoveResultModel
 import de.markusressel.mkdocsrestclient.reference.MovedListModel
@@ -291,6 +292,8 @@ class DummyMkDocsRestClient : IMkDocsRestClient {
 
     override suspend fun getMoved(oldIds: List<String>): Result<MovedListModel, FuelError> =
         Result.error(FuelError.wrap(UnsupportedOperationException("not in the demo")))
+
+    override suspend fun getLinkedResources(): Result<LinkedResourcesModel, FuelError> = Result.success(LinkedResourcesModel())
 
     override suspend fun getPins(): Result<PinsModel, FuelError> = Result.success(PinsModel())
 

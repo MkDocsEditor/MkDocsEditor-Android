@@ -43,4 +43,8 @@ class ReferenceApiImpl(
             // opening a document waits for this answer, and a coroutine timeout can not end a blocking request
             kind = RequestKind.Blocking,
         )
+
+    override suspend fun getLinkedResources(): Result<LinkedResourcesModel, FuelError> =
+        // the server reads the reference index of the whole wiki
+        requestManager.doRequest(url = "/references/resources/", method = Method.GET, kind = RequestKind.LongAction)
 }

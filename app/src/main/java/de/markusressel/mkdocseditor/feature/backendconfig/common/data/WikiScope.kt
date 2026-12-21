@@ -78,6 +78,10 @@ class WikiScope @Inject constructor(
         scope.launch(Dispatchers.IO) { documentStore.scanUnsynced() }
     }
 
+    /** where the files of the server shown or prefetched for the selected server and account are kept */
+    @Synchronized
+    fun resourceDirectory(): File = resourceDirectoryOf(directory)
+
     /** @return how many pages hold edits that removing this server would lose */
     @Synchronized
     fun unsyncedPages(backendId: Long, origin: String?): Int {
@@ -146,6 +150,8 @@ class WikiScope @Inject constructor(
     @Synchronized
     fun forget(backendId: Long, origin: String?) {
         directories.forget(backendId).forEach { removed ->
+            // only a cache, also in the existing storage: it belongs to the first server and account alone
+            resourceDirectoryOf(removed).deleteRecursively()
             val store = storeOf(removed)
             store.runInTx {
                 store.boxFor<DocumentContentEntity>().removeAll()
@@ -167,6 +173,11 @@ class WikiScope @Inject constructor(
 
     /** Removes what [forget] could not, or what a late save of an open page wrote afterwards */
     private fun deleteUnused(used: Set<String>) {
+        // the files of all servers together, from before they were kept per server: only a cache
+        File(context.filesDir, LEGACY_RESOURCES).deleteRecursively()
+        context.filesDir.listFiles { file -> file.name.startsWith(RESOURCES_PREFIX) }
+            ?.filter { it.name.removePrefix(RESOURCES_PREFIX) !in used }
+            ?.forEach { it.deleteRecursively() }
         context.filesDir.listFiles { file -> file.name.startsWith(COPIES_PREFIX) }
             ?.filter { it.name.removePrefix(COPIES_PREFIX) !in used }
             ?.forEach { it.deleteRecursively() }
@@ -203,6 +214,9 @@ class WikiScope @Inject constructor(
     private fun stagingDirectoryOf(directory: String): File =
         File(context.filesDir, if (directory == ScopeDirectories.EXISTING) "pending" else "$STAGING_PREFIX$directory")
 
+    private fun resourceDirectoryOf(directory: String): File =
+        File(context.filesDir, if (directory == ScopeDirectories.EXISTING) RESOURCES else "$RESOURCES_PREFIX$directory")
+
     private fun documentStoreOf(directory: String): FileDocumentStore = documentStores.getOrPut(directory) {
         val name = if (directory == ScopeDirectories.EXISTING) "automerge" else "$COPIES_PREFIX$directory"
         FileDocumentStore(File(context.filesDir, name))
@@ -212,6 +226,9 @@ class WikiScope @Inject constructor(
 private const val DATABASE_PREFIX = "wiki-"
 private const val COPIES_PREFIX = "automerge-"
 private const val STAGING_PREFIX = "pending-"
+private const val RESOURCES = "resource-files"
+private const val RESOURCES_PREFIX = "resource-files-"
+private const val LEGACY_RESOURCES = "resources"
 
 /**
  * The staged files of an account

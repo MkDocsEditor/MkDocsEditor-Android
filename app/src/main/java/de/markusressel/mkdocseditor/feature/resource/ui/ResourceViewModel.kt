@@ -112,7 +112,7 @@ internal class ResourceViewModel @Inject constructor(
     private val previews = ResourcePreviews(
         state = _uiState,
         downloadFile = { resource, orStored, onProgress ->
-            downloadResourceUseCase(resource.id, resource.name, onProgress, orStored)
+            downloadResourceUseCase(resource.id, resource.name, resource.modtime, onProgress, orStored)
         },
         loadServerModel = { loadServerModelUseCase(it) },
         onDownloaded = { resource, path -> file = resource.id to path },
@@ -235,7 +235,7 @@ internal class ResourceViewModel @Inject constructor(
     private suspend fun withFile(block: suspend (Path) -> Unit) {
         val resource = found() ?: return
         val path = file?.takeIf { it.first == resource.id }?.second ?: run {
-            shownTransfer.track { onProgress -> downloadResourceUseCase(resource.id, resource.name, onProgress) }
+            shownTransfer.track { onProgress -> downloadResourceUseCase(resource.id, resource.name, resource.modtime, onProgress) }
         }
         if (path == null) return
         reportingErrors { block(path) }

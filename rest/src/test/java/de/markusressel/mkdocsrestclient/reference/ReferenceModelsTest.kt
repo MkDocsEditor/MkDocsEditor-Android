@@ -27,6 +27,23 @@ class ReferenceModelsTest {
     }
 
     @Test
+    fun `linked resources`() {
+        val result = """
+            {"resources":[
+              {"type":"resource","id":"0b6e4c1a-1d2e-4f3a-9b8c-7d6e5f4a3b2c","name":"beet.jpg","path":"garten/beet.jpg",
+               "filesize":1834201,"modtime":"2026-12-01T10:00:00Z","mimeType":"image/jpeg","kind":"image",
+               "thumbnail":true,"model":false,"pages":2,"lastPageModtime":"2026-12-20T08:30:00.123456789+01:00"},
+              {"type":"resource","id":"17683270065320168437","name":"halter.scad","path":"halter.scad","filesize":900,
+               "modtime":"2026-11-01T10:00:00Z","mimeType":"application/x-openscad","kind":"text","thumbnail":true,
+               "model":true,"modelRevision":"ab12","pages":1,"lastPageModtime":"2026-11-02T10:00:00Z"}]}
+        """.toEntity<LinkedResourcesModel>()
+        assertEquals("garten/beet.jpg", result.resources[0].path)
+        assertEquals("image", result.resources[0].kind)
+        assertEquals(2, result.resources[0].pages)
+        assertEquals(true, result.resources[1].model)
+    }
+
+    @Test
     fun `backlinks`() {
         val result = """
             {"item":{"type":"resource","id":"2","path":"img/logo.png","name":"logo.png"},

@@ -21,7 +21,10 @@ import de.markusressel.mkdocseditor.feature.about.data.appVersionText
 import de.markusressel.mkdocseditor.feature.preferences.domain.AboutPreferenceItem
 import de.markusressel.mkdocseditor.feature.preferences.domain.LastOfflineCacheUpdatePreferenceItem
 import de.markusressel.mkdocseditor.feature.preferences.domain.WikiChangeNotificationsPreference
+import de.markusressel.mkdocseditor.service.PrefetchResourcesWorker
 import de.markusressel.mkdocseditor.service.WikiChangesWorker
+import de.markusressel.mkdocseditor.storage.ResourceBudget
+import de.markusressel.mkdocseditor.storage.ResourceStore
 import de.markusressel.mkdocseditor.ui.IconHandler
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.MainScope
@@ -41,6 +44,8 @@ class KutePreferencesHolder @Inject constructor(
     private val dataProvider: KutePreferenceDataProvider,
     private val sectionPersistenceManager: SectionPersistenceManager,
     private val eventBusManager: EventBusManager,
+    // the store reads the budget from here
+    private val resourceStore: dagger.Lazy<ResourceStore>,
 ) {
 
     val offlineCacheCategory by lazy {
@@ -58,9 +63,76 @@ class KutePreferencesHolder @Inject constructor(
                         forceOfflineCacheUpdatePreference,
                         clearOfflineCache
                     )
-                )
+                ),
+                KuteSection(
+                    key = context.getString(R.string.section_offline_files_key),
+                    title = context.getString(R.string.section_offline_files_title),
+                    children = listOf(
+                        offlineFilesBudget,
+                        offlineFilesMobileData,
+                        offlineFilesAllKinds,
+                    )
+                ),
             )
         )
+    }
+
+    /** how much space the files kept on the device may take, and whether those of pages are downloaded in advance */
+    val offlineFilesBudget by lazy {
+        KuteSingleSelectStringPreference(context = context,
+            key = context.getString(R.string.offline_files_budget_key),
+            icon = iconHelper.getPreferenceIcon(MaterialDesignIconic.Icon.gmi_storage),
+            title = context.getString(R.string.offline_files_budget_title),
+            possibleValues = mapOf(
+                R.string.offline_files_budget_250_value to R.string.offline_files_budget_250_name,
+                R.string.offline_files_budget_1000_value to R.string.offline_files_budget_1000_name,
+                R.string.offline_files_budget_5000_value to R.string.offline_files_budget_5000_name,
+                R.string.offline_files_budget_unlimited_value to R.string.offline_files_budget_unlimited_name,
+                R.string.offline_files_budget_off_value to R.string.offline_files_budget_off_name,
+            ),
+            defaultValue = R.string.offline_files_budget_1000_value,
+            dataProvider = dataProvider,
+            onPreferenceChangedListener = { _, new -> reschedulePrefetch(budget = new) })
+    }
+
+    /** prefetching files also without Wi-Fi */
+    val offlineFilesMobileData by lazy {
+        KuteBooleanPreference(key = context.getString(R.string.offline_files_mobile_data_key),
+            icon = iconHelper.getPreferenceIcon(MaterialDesignIconic.Icon.gmi_network),
+            title = context.getString(R.string.offline_files_mobile_data_title),
+            descriptionFunction = { context.getString(R.string.offline_files_mobile_data_description) },
+            defaultValue = false,
+            dataProvider = dataProvider,
+            onPreferenceChangedListener = { _, new -> reschedulePrefetch(mobileData = new) })
+    }
+
+    /** prefetching every kind of file, not only images and stills of models */
+    val offlineFilesAllKinds by lazy {
+        KuteBooleanPreference(key = context.getString(R.string.offline_files_all_kinds_key),
+            icon = iconHelper.getPreferenceIcon(MaterialDesignIconic.Icon.gmi_file),
+            title = context.getString(R.string.offline_files_all_kinds_title),
+            descriptionFunction = { context.getString(R.string.offline_files_all_kinds_description) },
+            defaultValue = false,
+            dataProvider = dataProvider,
+            onPreferenceChangedListener = { _, _ -> reschedulePrefetch() })
+    }
+
+    /**
+     * A new setting applies at once: a smaller budget drops files, a larger one downloads more. The run reads the
+     * settings when it starts.
+     *
+     * @param budget the new value of [offlineFilesBudget], if that changed
+     * @param mobileData the new value of [offlineFilesMobileData], if that changed
+     */
+    private fun reschedulePrefetch(
+        budget: String = offlineFilesBudget.persistedValue.value,
+        mobileData: Boolean = offlineFilesMobileData.persistedValue.value,
+    ) {
+        if (ResourceBudget.of(budget).prefetch) {
+            PrefetchResourcesWorker.schedule(context, mobileData, replace = true)
+        } else {
+            PrefetchResourcesWorker.cancel(context)
+        }
     }
 
     private val forceOfflineCacheUpdatePreference = KuteAction(
@@ -80,6 +152,7 @@ class KutePreferencesHolder @Inject constructor(
             description = context.getString(R.string.clear_offline_cache_description),
             onClick = {
                 sectionPersistenceManager.deleteTreeAndContent()
+                resourceStore.get().current().clear()
                 context.toast(R.string.clear_offline_cache_done)
             })
     }

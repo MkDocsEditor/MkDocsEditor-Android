@@ -4,13 +4,14 @@ import de.markusressel.mkdocseditor.data.persistence.entity.DocumentContentEntit
 import de.markusressel.mkdocseditor.data.persistence.entity.DocumentEntity
 import de.markusressel.mkdocseditor.data.persistence.entity.ResourceEntity
 import de.markusressel.mkdocseditor.data.persistence.entity.SectionEntity
-import de.markusressel.mkdocseditor.storage.AppStorageManager
+import de.markusressel.mkdocseditor.storage.ResourceStore
+import de.markusressel.mkdocseditor.storage.ResourceVariant
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
 class DataFactory @Inject constructor(
-    private val appStorageManager: AppStorageManager,
+    private val resourceStore: ResourceStore,
 ) {
 
     fun toSectionData(entity: SectionEntity): SectionData = with(entity) {
@@ -49,7 +50,7 @@ class DataFactory @Inject constructor(
             name = name,
             filesize = filesize,
             modtime = modtime,
-            isOfflineAvailable = appStorageManager.exists(id, name),
+            isOfflineAvailable = resourceStore.current().has(id, modtime, ResourceVariant.Original(name)),
             modelRevision = modelRevision,
             thumbnail = thumbnail,
         )

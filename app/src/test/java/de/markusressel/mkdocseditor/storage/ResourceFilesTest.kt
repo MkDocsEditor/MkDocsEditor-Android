@@ -1,0 +1,131 @@
+package de.markusressel.mkdocseditor.storage
+
+import java.io.File
+import java.nio.file.Files
+import java.util.Date
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class ResourceFilesTest {
+
+    private val root: File = Files.createTempDirectory("resource-files").toFile()
+    private var now = 1_000_000L
+    private var budget: Long? = null
+    private val files = ResourceFiles(root, { budget }, { now })
+
+    @AfterTest
+    fun cleanUp() {
+        root.deleteRecursively()
+    }
+
+    private fun original(name: String) = ResourceVariant.Original(name)
+
+    @Test
+    fun `a version is kept under its id and modification time, and a new version drops the old one`() {
+        files.write("a", Date(1), original("a.png"), byteArrayOf(1))
+        assertTrue(files.has("a", Date(1), original("a.png")))
+        assertEquals(File(root, "a@1/a.png"), files.file("a", Date(1), original("a.png")))
+
+        files.write("a", Date(2), original("a.png"), byteArrayOf(2))
+
+        assertFalse(files.has("a", Date(1), original("a.png")), "the old version would pass for the new one")
+        assertTrue(files.has("a", Date(2), original("a.png")))
+    }
+
+    @Test
+    fun `an id that is the start of another one does not drop its files`() {
+        files.write("12", Date(1), original("x"), byteArrayOf(1))
+        files.write("123", Date(1), original("y"), byteArrayOf(1))
+        files.write("12", Date(2), original("x"), byteArrayOf(1))
+
+        assertTrue(files.has("123", Date(1), original("y")))
+    }
+
+    @Test
+    fun `a still of a large image is kept next to where the original would be`() {
+        val still = ResourceVariant.Still(ResourceVariant.THUMBNAIL_PX)
+        files.write("big", Date(5), still, byteArrayOf(1, 2))
+
+        assertEquals(File(root, "big@5/thumb-1024"), files.file("big", Date(5), still))
+        assertFalse(files.has("big", Date(5), original("big.jpg")))
+    }
+
+    @Test
+    fun `above the budget the files shown least recently go first`() {
+        files.write("old", Date(1), original("o"), ByteArray(40))
+        now += 10 * 60_000
+        files.write("shown", Date(1), original("s"), ByteArray(40))
+        now += 10 * 60_000
+        files.write("new", Date(1), original("n"), ByteArray(40))
+        now += 10 * 60_000
+        files.markShown("old", Date(1))
+
+        budget = 120
+        files.write("next", Date(1), original("x"), ByteArray(40))
+
+        assertTrue(files.has("old", Date(1), original("o")), "shown just now")
+        assertFalse(files.has("shown", Date(1), original("s")), "not shown since it was kept")
+        assertTrue(files.has("new", Date(1), original("n")))
+        assertTrue(files.has("next", Date(1), original("x")))
+        assertEquals(120, files.totalBytes())
+    }
+
+    @Test
+    fun `files to keep stay while making room, even above the budget`() {
+        files.write("a", Date(1), original("a"), ByteArray(60))
+        now += 10 * 60_000
+        files.write("b", Date(1), original("b"), ByteArray(60))
+
+        assertFalse(files.evict(50, keep = setOf(ResourceFiles.keyOf("a", Date(1)))))
+
+        assertTrue(files.has("a", Date(1), original("a")))
+        assertFalse(files.has("b", Date(1), original("b")))
+    }
+
+    @Test
+    fun `showing a file again and again writes its time only every few minutes`() {
+        files.write("a", Date(1), original("a"), ByteArray(10))
+        now += 1_000
+        files.write("b", Date(1), original("b"), ByteArray(10))
+        now += 60_000
+        files.markShown("a", Date(1))
+        now += 60_000
+        files.markShown("b", Date(1))
+
+        // both were shown within a few minutes of being kept: neither time moved, so the first kept goes first
+        assertTrue(files.evict(10))
+        assertFalse(files.has("a", Date(1), original("a")))
+        assertTrue(files.has("b", Date(1), original("b")))
+    }
+
+    @Test
+    fun `the time a file was shown does not count as its size`() {
+        files.write("a", Date(1), original("a"), ByteArray(10))
+        now += 10 * 60_000
+        files.markShown("a", Date(1))
+
+        assertEquals(10, files.totalBytes())
+    }
+
+    @Test
+    fun `clearing drops everything`() {
+        files.write("a", Date(1), original("a"), ByteArray(10))
+        files.clear()
+
+        assertEquals(0, files.totalBytes())
+        assertFalse(files.has("a", Date(1), original("a")))
+    }
+
+    @Test
+    fun `the budget setting`() {
+        assertEquals(ResourceBudget(250_000_000, prefetch = true), ResourceBudget.of("250"))
+        assertEquals(ResourceBudget.DEFAULT, ResourceBudget.of("1000"))
+        assertEquals(ResourceBudget(5_000_000_000, prefetch = true), ResourceBudget.of("5000"))
+        assertEquals(ResourceBudget(null, prefetch = true), ResourceBudget.of("unlimited"))
+        assertEquals(ResourceBudget(ResourceBudget.OFF_BYTES, prefetch = false), ResourceBudget.of("off"))
+        assertEquals(ResourceBudget.DEFAULT, ResourceBudget.of("garbage"))
+    }
+}
