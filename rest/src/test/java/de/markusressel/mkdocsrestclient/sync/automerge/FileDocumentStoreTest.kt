@@ -85,4 +85,59 @@ class FileDocumentStoreTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `kept texts survive a new store instance, add up, follow a move and go when discarded`() {
+        val dir = createTempDirectory("store").toFile()
+        try {
+            val store = FileDocumentStore(dir)
+            store.save("a/b c", StoredDocument(byteArrayOf(1), "00ff", "e1", emptyList()))
+            store.keepText(KeptText("a/b c", "first", keptAt = 1, origin = "host:1"))
+            store.keepText(KeptText("a/b c", "second", keptAt = 2, origin = "host:1"))
+            assertEquals(setOf("a/b c"), store.keptTextIds.value)
+
+            val again = FileDocumentStore(dir)
+            assertEquals(emptySet(), again.keptTextIds.value)
+            again.scanUnsynced()
+            assertEquals(setOf("a/b c"), again.keptTextIds.value)
+            assertEquals(listOf("first", "second"), again.keptTexts("a/b c").map { it.text })
+
+            again.move("a/b c", "new-id")
+            assertEquals(emptyList(), again.keptTexts("a/b c"))
+            assertEquals(listOf("first", "second"), again.keptTexts("new-id").map { it.text })
+            assertEquals(setOf("new-id"), again.keptTextIds.value)
+
+            again.discardKeptTexts("new-id")
+            assertEquals(emptyList(), again.keptTexts("new-id"))
+            assertEquals(emptySet(), again.keptTextIds.value)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `the kept texts of a removed server go with its copies`() {
+        val store = FileDocumentStore(createTempDirectory("store").toFile())
+        store.keepText(KeptText("a", "of the removed server", keptAt = 1, origin = "old:1"))
+        store.keepText(KeptText("b", "of another server", keptAt = 1, origin = "other:1"))
+        store.deleteCopiesOf("old:1")
+        assertEquals(emptyList(), store.keptTexts("a"))
+        assertEquals(1, store.keptTexts("b").size)
+    }
+
+    @Test
+    fun `old backups of replaced copies are pruned, recent ones stay`() {
+        val dir = createTempDirectory("store").toFile()
+        val store = FileDocumentStore(dir)
+        store.save("a", StoredDocument(byteArrayOf(1), "00ff", "e1", emptyList()))
+        store.keepAside("a")
+        store.save("b", StoredDocument(byteArrayOf(2), "00ff", "e1", emptyList()))
+        store.keepAside("b")
+        val (old, recent) = store.backups()
+        old.setLastModified(System.currentTimeMillis() - java.util.concurrent.TimeUnit.DAYS.toMillis(200))
+
+        store.scanUnsynced()
+        assertEquals(listOf(recent), store.backups())
+        dir.deleteRecursively()
+    }
 }

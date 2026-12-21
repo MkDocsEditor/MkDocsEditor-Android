@@ -3,6 +3,7 @@ package de.markusressel.mkdocsrestclient.sync.text
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class TextRebaseTest {
 
@@ -32,7 +33,7 @@ class TextRebaseTest {
 
     @Test
     fun `a local replace keeps what the server inserted inside the replaced text`() {
-        assertEquals("aXZZf", rebase("abcdef", "aXf", "abcZZdef"))
+        assertEquals("aXZ Zf", rebase("abcdef", "aXf", "abcZ Zdef"))
     }
 
     @Test
@@ -55,9 +56,84 @@ class TextRebaseTest {
         val random = Random(7)
         val base = String(CharArray(3000) { 'a' + random.nextInt(26) })
         val local = String(CharArray(3000) { 'a' + random.nextInt(26) })
-        val server = base.substring(0, 1500) + "SERVER" + base.substring(1500)
+        val server = base.substring(0, 1500) + "SERVER TEXT" + base.substring(1500)
         assertEquals(1, TextDiff.diff(base, local).size)
 
-        assertEquals(local + "SERVER", rebase(base, local, server))
+        assertEquals(local + "SERVER TEXT", rebase(base, local, server))
+    }
+
+    @Test
+    fun `an edit both sides made the same way is applied once`() {
+        assertEquals("hello big world", rebase("hello world", "hello big world", "hello big world"))
+        assertEquals("hello earth", rebase("hello world", "hello earth", "hello earth"))
+    }
+
+    @Test
+    fun `a deleted line takes a typo fix of the server inside it along`() {
+        val base = "first line\nsecnd line\nthird line\n"
+        assertEquals("first line\nthird line\n", rebase(base, "first line\nthird line\n", "first line\nsecond line\nthird line\n"))
+    }
+
+    @Test
+    fun `a deleted line keeps a sentence the server inserted inside it`() {
+        val base = "first line\nsecond line\nthird line\n"
+        val server = "first line\nsecond, as the server says, line\nthird line\n"
+        assertEquals("first line\n, as the server says,third line\n", rebase(base, "first line\nthird line\n", server))
+    }
+
+    /** lines that each start with a unique number, of lower case words */
+    private fun randomLines(random: Random, count: Int) = MutableList(count) { line ->
+        "L$line: " + List(6) { String(CharArray(random.nextInt(3, 8)) { 'a' + random.nextInt(26) }) }.joinToString(" ") + "\n"
+    }
+
+    /** replaces one word of the line with [word] */
+    private fun String.withWord(random: Random, word: String): String {
+        val words = removeSuffix("\n").split(" ").toMutableList()
+        words[random.nextInt(1, words.size)] = word
+        return words.joinToString(" ") + "\n"
+    }
+
+    @Test
+    fun `random edits on different lines merge exactly`() {
+        val random = Random(5)
+        repeat(300) {
+            val base = randomLines(random, 30)
+            val local = base.toMutableList()
+            val server = base.toMutableList()
+            val expected = base.toMutableList()
+            // lines apart from each other, each edited by one side only
+            (0 until 30 step 2).shuffled(random).take(8).forEachIndexed { n, line ->
+                val word = if (n % 2 == 0) "LOCAL$n" else "${n}0000"
+                val edited = base[line].withWord(random, word)
+                (if (n % 2 == 0) local else server)[line] = edited
+                expected[line] = edited
+            }
+            val result = rebase(base.joinToString(""), local.joinToString(""), server.joinToString(""))
+            assertEquals(expected.joinToString(""), result)
+        }
+    }
+
+    @Test
+    fun `random overlapping edits keep every server insert of more than a word`() {
+        val random = Random(9)
+        repeat(300) {
+            val base = randomLines(random, 10).joinToString("")
+            var server = base
+            val serverInserts = List(4) { n -> "[${n}11 ${n}22]" }
+            serverInserts.forEach { insert ->
+                val at = random.nextInt(server.length + 1)
+                server = server.substring(0, at) + insert + server.substring(at)
+            }
+            var local = base
+            val localInserts = List(4) { n -> "<LOCAL$n>" }
+            localInserts.forEach { insert ->
+                val start = random.nextInt(local.length + 1)
+                val end = minOf(local.length, start + random.nextInt(0, 60))
+                local = local.substring(0, start) + insert + local.substring(end)
+            }
+            val result = rebase(base, local, server)
+            // a later insert of the same side may have gone into or over an earlier one
+            (serverInserts.filter { it in server } + localInserts.filter { it in local }).forEach { assertTrue(it in result, "$it missing in <$result>") }
+        }
     }
 }

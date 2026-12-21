@@ -65,6 +65,10 @@ internal class AndroidDocumentSessionEnvironment @Inject constructor(
 
     override fun hasLocalCopy(documentId: String) = localDocumentStore.contains(documentId)
 
+    override fun keptTexts(documentId: String) = localDocumentStore.keptTexts(documentId)
+
+    override fun discardKeptTexts(documentId: String) = localDocumentStore.discardKeptTexts(documentId)
+
     override suspend fun followRedirect(documentId: String) = localCopyRedirects.beforeOpening(documentId)
 
     override suspend fun loadDocument(documentId: String, onCached: (CachedDocument?) -> Unit): DocumentLoad {

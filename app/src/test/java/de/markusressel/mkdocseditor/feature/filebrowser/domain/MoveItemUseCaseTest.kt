@@ -16,6 +16,7 @@ import de.markusressel.mkdocsrestclient.reference.ItemType
 import de.markusressel.mkdocsrestclient.reference.MoveRequestModel
 import de.markusressel.mkdocsrestclient.reference.MoveResultModel
 import de.markusressel.mkdocsrestclient.reference.MovedItemModel
+import de.markusressel.mkdocsrestclient.sync.automerge.KeptText
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import de.markusressel.mkdocsrestclient.sync.automerge.StoredDocument
 import kotlinx.coroutines.test.runTest
@@ -35,6 +36,9 @@ class MoveItemUseCaseTest {
         override fun save(documentId: String, document: StoredDocument) = Unit
         override fun ids(): List<String> = emptyList()
         override fun keepAside(documentId: String) = Unit
+        override fun keepText(text: KeptText) = Unit
+        override fun keptTexts(documentId: String) = emptyList<KeptText>()
+        override fun discardKeptTexts(documentId: String) = Unit
         override fun move(fromDocumentId: String, toDocumentId: String) {
             if (fromDocumentId in failing) error("disk full")
             moves += fromDocumentId to toDocumentId

@@ -273,6 +273,18 @@ class InMemoryDocumentStore : LocalDocumentStore {
     override fun move(fromDocumentId: String, toDocumentId: String) {
         documents.remove(fromDocumentId)?.let { documents[toDocumentId] = it }
     }
+
+    val kept = mutableListOf<KeptText>()
+
+    override fun keepText(text: KeptText) {
+        kept += text
+    }
+
+    override fun keptTexts(documentId: String) = kept.filter { it.documentId == documentId }
+
+    override fun discardKeptTexts(documentId: String) {
+        kept.removeAll { it.documentId == documentId }
+    }
 }
 
 /**

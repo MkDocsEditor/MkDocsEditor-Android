@@ -129,4 +129,20 @@ class TextDiffTest {
             assertEquals(new, old.applySplices(TextDiff.diff(old, new)))
         }
     }
+
+    @Test
+    fun `a big page with many changed lines is still diffed by line`() {
+        val random = Random(13)
+        fun randomLine(n: Int) = "$n " + String(CharArray(30) { 'a' + random.nextInt(26) }) + "\n"
+        val oldLines = List(5000) { randomLine(it) }
+        // a fifth of the lines rewritten, more line edits than the limit of the line diff
+        val newLines = oldLines.mapIndexed { i, line -> if (i % 5 == 0) randomLine(i) else line }
+        val old = oldLines.joinToString("")
+        val new = newLines.joinToString("")
+
+        val splices = TextDiff.diff(old, new)
+        assertEquals(new, old.applySplices(splices))
+        assertTrue(splices.size >= 1000, "${splices.size} splices")
+        assertTrue(splices.all { it.deleteCount <= 36 }, "a splice over more than a line")
+    }
 }

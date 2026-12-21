@@ -196,6 +196,8 @@ internal data class UiState(
     /** the own account for the profile button */
     val profileBadge: ProfileBadge? = null,
     val unsyncedDocumentIds: Set<String> = emptySet(),
+    /** documents the device keeps an earlier version of for the user, see [de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore.keepText] */
+    val keptTextDocumentIds: Set<String> = emptySet(),
     val currentDialogState: DialogState? = null,
 
     val isLoading: Boolean = false,

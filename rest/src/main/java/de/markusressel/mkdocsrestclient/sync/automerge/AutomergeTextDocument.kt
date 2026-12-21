@@ -511,10 +511,16 @@ private const val SYNC_STATE_TYPE: Byte = 0x43
  *
  * @return the heads (hex), null if the encoded state could not be read
  */
-internal fun sharedHeads(state: SyncState): List<String>? = try {
-    val reader = ByteReader(state.encode())
+internal fun sharedHeads(state: SyncState): List<String>? = parseSharedHeads(state.encode())
+
+/** see [sharedHeads] */
+internal fun parseSharedHeads(encodedState: ByteArray): List<String>? = try {
+    val reader = ByteReader(encodedState)
     require(reader.byte() == SYNC_STATE_TYPE) { "not a sync state" }
-    List(reader.uLeb().toInt()) { reader.bytes(HASH_LENGTH).toHex() }
+    val count = reader.uLeb()
+    // a broken count must not allocate more than the bytes can hold
+    require(count in 0..(reader.remaining / HASH_LENGTH).toLong()) { "$count heads do not fit" }
+    List(count.toInt()) { reader.bytes(HASH_LENGTH).toHex() }
 } catch (e: IllegalArgumentException) {
     Timber.w(e, "Could not read the shared heads of a sync state")
     null
@@ -542,6 +548,9 @@ private class ByteReader(private val bytes: ByteArray) {
 
     val atEnd: Boolean
         get() = position >= bytes.size
+
+    val remaining: Int
+        get() = bytes.size - position
 
     fun byte(): Byte {
         require(position < bytes.size) { "unexpected end" }

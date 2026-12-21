@@ -127,6 +127,12 @@ data class AgentReveal(
  */
 internal class InitialContentException(cause: Throwable) : Exception("Could not take the document of the server", cause)
 
+/**
+ * The document of the server could not be taken several times in a row, so the sync manager stopped trying until it is
+ * asked to connect again
+ */
+class DocumentNotLoadableException(cause: Throwable) : Exception("The document of the server could not be loaded", cause)
+
 /** How long a client waits for a revision of an agent it does not have yet, the wait limit of docs/agent-presence.md */
 const val AGENT_WAIT_MS = 30_000L
 
@@ -158,6 +164,8 @@ class DocumentSyncSession(
     /** the server this session talks to, stored with the copy */
     private val origin: String? = null,
     private val now: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
+    /** milliseconds since the epoch, for what is stored */
+    private val wallClock: () -> Long = System::currentTimeMillis,
     /** see [newInstanceId] */
     private val instanceId: String? = null,
 ) : EditableTextDocument {
@@ -215,12 +223,10 @@ class DocumentSyncSession(
 
         /**
          * The server started a new lineage, and it is not known which edits of the local copy it is missing, so they
-         * could not be rebased onto it. The text of the server replaced the local text, and the local copy was kept
-         * aside in the store (see [LocalDocumentStore.keepAside]).
-         *
-         * @param text the local text that was replaced
+         * could not be rebased onto it. The text of the server replaced the local text, which the store keeps for the
+         * user until they discard it, see [LocalDocumentStore.keepText].
          */
-        fun onLocalEditsKeptAside(text: String) {}
+        fun onLocalEditsKeptAside() {}
 
         /**
          * The document was deleted on the server. The local copy is kept.
@@ -674,7 +680,7 @@ class DocumentSyncSession(
      * Loads the document of a new lineage with a new actor id and re-applies the edits the server never received: the
      * diff from the text at [baseHeads] to the local text. Without a usable base, which edits are missing is not known.
      * Then nothing is rebased, because a diff from a wrong base applies text twice or reverts the edits of others: the
-     * local copy is kept aside, and the text of the server replaces it.
+     * store keeps the local text for the user (see [LocalDocumentStore.keepText]), and the text of the server replaces it.
      *
      * @param baseHeads the heads of the old copy the server has
      */
@@ -689,13 +695,17 @@ class DocumentSyncSession(
             document.applyLocalSplices(rebaseSplices(base = base, local = localText, server = document.text))
             false
         } else if (localText != document.text) {
-            Timber.w("No usable server heads for the local copy of $documentId, keeping it aside")
-            keepAside()
+            Timber.w("No usable server heads for the local copy of $documentId, keeping its text")
+            // before anything changes: if this fails, the local copy stays as it is
+            store.keepText(KeptText(documentId, localText, wallClock(), origin ?: storedOrigin))
             true
         } else {
             false
         }
         local = LocalCopy(document, actorId, epoch, serverHeads)
+        dirty = true
+        // the editor gets the new text first, so it never shows the old copy when a later listener fails
+        listener.onTextReplaced(document.text)
         listener.onLineageChanged(CopyLineage(actorId, epoch))
         // their revisions are of the old lineage
         // their changes are of the old lineage, they never arrive
@@ -707,16 +717,7 @@ class DocumentSyncSession(
         }
         if (agents.isNotEmpty()) notifyPeers()
         markDirty()
-        listener.onTextReplaced(document.text)
-        if (keptAside) listener.onLocalEditsKeptAside(localText)
-    }
-
-    /** Writes the local copy as it is now to the store, then moves it aside there, so that it is not lost */
-    private fun keepAside() {
-        dirty = true
-        persist()
-        store.keepAside(documentId)
-        storedState = null
+        if (keptAside) listener.onLocalEditsKeptAside()
     }
 
     /**

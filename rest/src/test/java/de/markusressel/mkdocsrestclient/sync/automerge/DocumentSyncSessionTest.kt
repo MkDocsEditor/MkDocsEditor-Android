@@ -84,10 +84,10 @@ class DocumentSyncSessionTest {
             renamedTo = newDocumentId
         }
 
-        val keptAside = mutableListOf<String>()
+        var keptAside = 0
 
-        override fun onLocalEditsKeptAside(text: String) {
-            keptAside += text
+        override fun onLocalEditsKeptAside() {
+            keptAside++
         }
     }
 
@@ -329,7 +329,7 @@ class DocumentSyncSessionTest {
     }
 
     @Test
-    fun `without server heads a new epoch takes the server text and keeps the local copy aside, nothing twice`() {
+    fun `without server heads a new epoch takes the server text and keeps the local text, nothing twice`() {
         val server = FakeSyncServer("alpha\n")
         val store = InMemoryDocumentStore()
         newEpochWithServerHeads(emptyList(), store, server)
@@ -345,10 +345,8 @@ class DocumentSyncSessionTest {
         assertEquals("alpha\nserver\n", listener.editorText)
         assertEquals("alpha\nserver\n", server.document.text)
         assertEquals("epoch-2", session.epoch)
-        assertEquals(listOf("alpha\nlocal\n"), listener.keptAside)
-        val backup = store.backups.single()
-        assertEquals("alpha\nlocal\n", AutomergeTextDocument.load(backup.documentState).text)
-        assertEquals("epoch-1", backup.epoch)
+        assertEquals(1, listener.keptAside)
+        assertEquals(listOf("alpha\nlocal\n"), store.keptTexts(server.documentId).map { it.text })
 
         session.persist()
         assertEquals("epoch-2", store.documents.getValue(server.documentId).epoch)
@@ -366,8 +364,8 @@ class DocumentSyncSessionTest {
         server.pump()
 
         assertEquals("alpha\nserver\n", session.text)
-        assertEquals(listOf("alpha\nlocal\n"), listener.keptAside)
-        assertEquals("alpha\nlocal\n", AutomergeTextDocument.load(store.backups.single().documentState).text)
+        assertEquals(1, listener.keptAside)
+        assertEquals(listOf("alpha\nlocal\n"), store.keptTexts(server.documentId).map { it.text })
     }
 
     @Test
@@ -387,8 +385,32 @@ class DocumentSyncSessionTest {
         server.pump()
 
         assertEquals("same\n", session.text)
-        assertTrue(listener.keptAside.isEmpty())
-        assertTrue(store.backups.isEmpty())
+        assertEquals(0, listener.keptAside)
+        assertTrue(store.kept.isEmpty())
+    }
+
+    @Test
+    fun `the editor gets the text of a new epoch even when a later listener call fails`() {
+        val server = FakeSyncServer("alpha\n")
+        val store = InMemoryDocumentStore()
+        val first = DocumentSyncSession(server.documentId, store, EditorListener())
+        server.disconnect(server.connect(first).also { server.pump() })
+        first.onLocalTextChanged("alpha\nlocal\n")
+        first.persist()
+        server.restartWithLostState("ALPHA\n")
+
+        var shown: String? = null
+        val session = DocumentSyncSession(server.documentId, store, object : DocumentSyncSession.Listener {
+            override fun onTextReplaced(text: String) {
+                shown = text
+            }
+
+            override fun onLineageChanged(lineage: CopyLineage) = throw IllegalStateException("broken listener")
+        })
+        server.connect(session)
+        assertFailsWith<InitialContentException> { server.pump() }
+        assertEquals("ALPHA\nlocal\n", session.text)
+        assertEquals(session.text, shown)
     }
 
     @Test

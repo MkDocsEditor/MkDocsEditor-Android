@@ -145,7 +145,7 @@ object TextDiff {
      * The diff of texts that differ too much for [myers] by character: whole lines are diffed, then each changed block
      * of lines by character where that fits, or line by line when it has as many lines as before. The text that stayed
      * the same stays out of the splices, so a rebase can tell it from the text that changed (one splice over everything
-     * would replace text others edited meanwhile). Only when even the lines differ too much, all of it is one hunk.
+     * would replace text others edited meanwhile).
      */
     private fun lineHunks(a: IntArray, b: IntArray): List<Hunk> {
         val aStarts = lineStarts(a)
@@ -154,7 +154,8 @@ object TextDiff {
         fun lineIds(text: IntArray, starts: IntArray) = IntArray(starts.size - 1) { i ->
             ids.getOrPut(String(text, starts[i], starts[i + 1] - starts[i])) { ids.size }
         }
-        val lines = myers(lineIds(a, aStarts), lineIds(b, bStarts)) ?: return listOf(Hunk(0, a.size, 0, b.size))
+        val lines = ArrayList<Hunk>()
+        lineBlocks(lineIds(a, aStarts), 0, aStarts.size - 1, lineIds(b, bStarts), 0, bStarts.size - 1, lines)
         val result = ArrayList<Hunk>()
         fun refine(aStart: Int, aEnd: Int, bStart: Int, bEnd: Int): Boolean {
             val refined = myers(a.copyOfRange(aStart, aEnd), b.copyOfRange(bStart, bEnd))?.let(::mergeShortEqualities)
@@ -184,6 +185,86 @@ object TextDiff {
                 result.add(Hunk(aStart, aEnd, bStart, bEnd))
             }
         }
+        return result
+    }
+
+    /**
+     * Adds the changed blocks of lines [aFrom, aTo) of [a] against [bFrom, bTo) of [b] to [out], in order. [myers] has a
+     * limit, so big pages with many changes are split at anchors first, as in the patience diff: lines that are in
+     * both ranges exactly once, and in the same order. A range without anchors that still differs too much is one block.
+     */
+    private fun lineBlocks(a: IntArray, aFrom: Int, aTo: Int, b: IntArray, bFrom: Int, bTo: Int, out: MutableList<Hunk>) {
+        var aStart = aFrom
+        var bStart = bFrom
+        var aEnd = aTo
+        var bEnd = bTo
+        while (aStart < aEnd && bStart < bEnd && a[aStart] == b[bStart]) {
+            aStart++
+            bStart++
+        }
+        while (aEnd > aStart && bEnd > bStart && a[aEnd - 1] == b[bEnd - 1]) {
+            aEnd--
+            bEnd--
+        }
+        if (aStart == aEnd && bStart == bEnd) return
+        myers(a.copyOfRange(aStart, aEnd), b.copyOfRange(bStart, bEnd))?.let { hunks ->
+            hunks.forEach { out.add(Hunk(aStart + it.aStart, aStart + it.aEnd, bStart + it.bStart, bStart + it.bEnd)) }
+            return
+        }
+        val anchors = uniqueCommonLines(a, aStart, aEnd, b, bStart, bEnd)
+        if (anchors.isEmpty()) {
+            out.add(Hunk(aStart, aEnd, bStart, bEnd))
+            return
+        }
+        var aPrevious = aStart
+        var bPrevious = bStart
+        anchors.forEach { (aLine, bLine) ->
+            lineBlocks(a, aPrevious, aLine, b, bPrevious, bLine, out)
+            aPrevious = aLine + 1
+            bPrevious = bLine + 1
+        }
+        lineBlocks(a, aPrevious, aEnd, b, bPrevious, bEnd, out)
+    }
+
+    /**
+     * @return the longest list of pairs (line in [a], line in [b]) of lines that are in both ranges exactly once, in
+     * ascending order on both sides
+     */
+    private fun uniqueCommonLines(a: IntArray, aFrom: Int, aTo: Int, b: IntArray, bFrom: Int, bTo: Int): List<Pair<Int, Int>> {
+        val aCount = HashMap<Int, Int>()
+        val aIndex = HashMap<Int, Int>()
+        for (i in aFrom until aTo) {
+            aCount[a[i]] = (aCount[a[i]] ?: 0) + 1
+            aIndex[a[i]] = i
+        }
+        val bCount = HashMap<Int, Int>()
+        for (i in bFrom until bTo) {
+            bCount[b[i]] = (bCount[b[i]] ?: 0) + 1
+        }
+        // in the order of b, so the longest ascending run of their lines in a are the anchors
+        val pairs = (bFrom until bTo)
+            .filter { bCount[b[it]] == 1 && aCount[b[it]] == 1 }
+            .map { aIndex.getValue(b[it]) to it }
+        // patience sorting: tails[k] is the pair ending the best run of length k + 1
+        val tails = ArrayList<Int>()
+        val previous = IntArray(pairs.size) { -1 }
+        pairs.forEachIndexed { i, (aLine, _) ->
+            var low = 0
+            var high = tails.size
+            while (low < high) {
+                val middle = (low + high) ushr 1
+                if (pairs[tails[middle]].first < aLine) low = middle + 1 else high = middle
+            }
+            if (low > 0) previous[i] = tails[low - 1]
+            if (low == tails.size) tails.add(i) else tails[low] = i
+        }
+        val result = ArrayList<Pair<Int, Int>>()
+        var i = tails.lastOrNull() ?: return emptyList()
+        while (i >= 0) {
+            result.add(pairs[i])
+            i = previous[i]
+        }
+        result.reverse()
         return result
     }
 

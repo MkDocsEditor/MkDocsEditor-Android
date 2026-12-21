@@ -28,12 +28,6 @@ sealed class SnackbarData {
 
     /** a short note without an action */
     data class Message(val text: String) : SnackbarData()
-
-    /** the server text replaced the local edits, which could not be rebased; [text] is the replaced local text */
-    data class LocalEditsKeptAside(val text: String) : SnackbarData() {
-        // a whole page does not belong in a log
-        override fun toString() = "LocalEditsKeptAside(${text.length} characters)"
-    }
 }
 
 /**

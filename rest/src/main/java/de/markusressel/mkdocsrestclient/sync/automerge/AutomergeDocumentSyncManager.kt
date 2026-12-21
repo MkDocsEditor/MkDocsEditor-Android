@@ -64,6 +64,13 @@ class AutomergeDocumentSyncManager(
                 listener.onDocumentRenamed(oldDocumentId, newDocumentId)
                 // the server closes with 4009, then we reconnect to the new id
             }
+
+            override fun onServerAnswered() {
+                // a connection only counts as working once the document arrived: one that fails before keeps backing off
+                reconnectAttempt = 0
+                initialContentFailures = 0
+                listener.onServerAnswered()
+            }
         },
         origin = origin,
         instanceId = instanceId,
@@ -77,6 +84,8 @@ class AutomergeDocumentSyncManager(
     /** true while the user of this manager wants to be connected */
     private var wantConnection = false
     private var reconnectAttempt = 0
+    /** documents of the server in a row that could not be taken, see [onInitialContentFailed] */
+    private var initialContentFailures = 0
     /** true after a 4003 close was answered with one reconnect (a changed role, docs/auth.md) */
     private var forbiddenRetried = false
     private var lastSentAt = 0L
@@ -138,7 +147,6 @@ class AutomergeDocumentSyncManager(
     init {
         connection.setListener(object : WebsocketConnectionListener {
             override fun onOpen() = post {
-                reconnectAttempt = 0
                 lastReceivedAt = SystemClock.elapsedRealtime()
                 session.onConnected(send = ::send)
                 listener.onConnectionStatusChanged(true)
@@ -169,6 +177,7 @@ class AutomergeDocumentSyncManager(
         wantConnection = true
         forbiddenRetried = false
         reconnectAttempt = 0
+        initialContentFailures = 0
         // a close posted for the connection before must not end this one, while it waits for the gate or the deadline
         connectionGeneration++
         handler.removeCallbacks(reconnectRunnable)
@@ -454,15 +463,20 @@ class AutomergeDocumentSyncManager(
     }
 
     /**
-     * The session stopped syncing (see [InitialContentException]). The connection ends with the error, so that it shows,
-     * and a new one starts over like after a failure.
+     * The session stopped syncing (see [InitialContentException]). The connection ends with the error, and a new one
+     * starts over after the backoff of a failure. After [MAX_INITIAL_CONTENT_FAILURES] in a row it gives up with a
+     * [DocumentNotLoadableException], until [connect] is called again: the same document would only fail again.
      */
     private fun onInitialContentFailed(e: InitialContentException) {
         Timber.e(e, "Could not take the document ${session.documentId} from the server")
         handler.removeCallbacks(syncRunnable)
+        initialContentFailures++
+        val gaveUp = initialContentFailures >= MAX_INITIAL_CONTENT_FAILURES
+        if (gaveUp) wantConnection = false
+        // else the socket closed already, and its close is on its way
         if (connection.isConnected) {
-            connection.disconnect(CloseCode.GOING_AWAY, "Could not load the document")
-            onConnectionClosed(code = null, httpStatus = null, throwable = e)
+            dropConnection(CloseCode.GOING_AWAY, "Could not load the document")
+            onConnectionClosed(code = null, httpStatus = null, throwable = if (gaveUp) DocumentNotLoadableException(e) else e)
         }
     }
 
@@ -489,6 +503,9 @@ class AutomergeDocumentSyncManager(
 
         const val RECONNECT_BASE_DELAY_MS = 1_000L
         const val RECONNECT_MAX_DELAY_MS = 30_000L
+
+        /** see [onInitialContentFailed] */
+        const val MAX_INITIAL_CONTENT_FAILURES = 5
 
         /** the shortest wait after a close with [CloseCode.RATE_LIMITED], docs/sync-protocol.md "Limits" */
         const val RATE_LIMITED_MIN_DELAY_MS = 10_000L

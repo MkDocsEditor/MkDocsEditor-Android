@@ -175,4 +175,16 @@ class AutomergeTextDocumentTest {
             AutomergeTextDocument.load(Document().save())
         }
     }
+
+    @Test
+    fun `shared heads that cannot be read are no heads, also with a count far beyond the bytes`() {
+        assertEquals(emptyList(), parseSharedHeads(byteArrayOf(0x43, 0)))
+        assertEquals(listOf("ab".repeat(32)), parseSharedHeads(byteArrayOf(0x43, 1) + ByteArray(32) { 0xab.toByte() }))
+        // another type
+        assertNull(parseSharedHeads(byteArrayOf(0x42, 0)))
+        // a count of 2^63 - 1, and one of more hashes than there are bytes
+        assertNull(parseSharedHeads(byteArrayOf(0x43) + ByteArray(8) { 0xff.toByte() } + byteArrayOf(0x7f)))
+        assertNull(parseSharedHeads(byteArrayOf(0x43, 2) + ByteArray(32)))
+        assertNull(parseSharedHeads(ByteArray(0)))
+    }
 }

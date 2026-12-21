@@ -20,6 +20,11 @@ class ScopedDocumentStore(initial: LocalDocumentStore, scope: CoroutineScope) : 
         .flatMapLatest { it.unsyncedIds }
         .stateIn(scope, SharingStarted.Eagerly, initial.unsyncedIds.value)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override val keptTextIds: StateFlow<Set<String>> = _current
+        .flatMapLatest { it.keptTextIds }
+        .stateIn(scope, SharingStarted.Eagerly, initial.keptTextIds.value)
+
     fun switchTo(store: LocalDocumentStore) {
         _current.value = store
     }
@@ -32,4 +37,7 @@ class ScopedDocumentStore(initial: LocalDocumentStore, scope: CoroutineScope) : 
     override fun ids() = current.ids()
     override fun move(fromDocumentId: String, toDocumentId: String) = current.move(fromDocumentId, toDocumentId)
     override fun keepAside(documentId: String) = current.keepAside(documentId)
+    override fun keepText(text: KeptText) = current.keepText(text)
+    override fun keptTexts(documentId: String) = current.keptTexts(documentId)
+    override fun discardKeptTexts(documentId: String) = current.discardKeptTexts(documentId)
 }

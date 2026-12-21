@@ -1,5 +1,7 @@
 package de.markusressel.mkdocsrestclient.sync.text
 
+import timber.log.Timber
+
 /**
  * Three-way merge of plain texts: moves the local edits (from [base] to [local])
  * onto [server], a text that was edited independently from the same [base].
@@ -9,7 +11,11 @@ package de.markusressel.mkdocsrestclient.sync.text
  *
  * A local edit only deletes text of [base] that is still in [server]: text the server
  * inserted into a range the local edit replaced stays, behind the local insert. So a
- * replaced range never takes the edits of other people with it.
+ * replaced range never takes the edits of other people with it. Two exceptions:
+ *
+ * - an edit both made the same way (the same base range, the same insert) is applied once;
+ * - a small server insert (a word or less) inside text the local edit removed on both sides of it goes with that
+ *   text, so deleting a line does not leave a fixed typo of it behind as a stray fragment.
  *
  * @return splices (applied in order) that apply the local edits to [server]
  */
@@ -32,6 +38,11 @@ fun rebaseSplices(base: String, local: String, server: String): List<TextSplice>
 
     localHunks.forEach { hunk ->
         var i = firstHunkAt(serverHunks, hunk.start)
+        val same = serverHunks.getOrNull(i)
+        if (same != null && same.start == hunk.start && same.end == hunk.end && same.insert == hunk.insert) {
+            // the server has this edit already
+            return@forEach
+        }
         // where the local insert goes, like transformIndex: in front of what the server inserted at the same place,
         // and at the start of what the server replaced around it
         val first = serverHunks.getOrNull(i)
@@ -42,7 +53,14 @@ fun rebaseSplices(base: String, local: String, server: String): List<TextSplice>
         var position = hunk.start
         while (i < serverHunks.size && serverHunks[i].start < hunk.end) {
             val server = serverHunks[i]
-            if (server.start > position) deletes.add(intArrayOf(position + shift[i], server.start - position))
+            val enclosed = server.start > hunk.start && server.end < hunk.end
+            if (enclosed && server.insert.isFragment()) {
+                // removed with the text around it, see above
+                Timber.i("Rebase drops a server insert of ${server.insert.length} characters inside a local deletion")
+                deletes.add(intArrayOf(position + shift[i], server.start - position + server.insert.length))
+            } else if (server.start > position) {
+                deletes.add(intArrayOf(position + shift[i], server.start - position))
+            }
             position = maxOf(position, server.end)
             i++
         }
@@ -59,6 +77,12 @@ fun rebaseSplices(base: String, local: String, server: String): List<TextSplice>
     }
     return result
 }
+
+/** the most a server insert can be to go with the text a local edit removed around it */
+private const val MAX_FRAGMENT_LENGTH = 24
+
+/** a word or less: no whitespace, so no line break and no second word */
+private fun String.isFragment() = isNotEmpty() && length <= MAX_FRAGMENT_LENGTH && none { it.isWhitespace() }
 
 /** A splice in the coordinates of the base text: [start, end) of it is replaced with [insert] */
 private class BaseHunk(val start: Int, val end: Int, val insert: String)
