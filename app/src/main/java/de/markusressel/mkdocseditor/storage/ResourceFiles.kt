@@ -42,7 +42,7 @@ sealed class ResourceVariant {
  *
  * Above the budget the files shown least recently go first. The time a file was last shown is kept in a file of its
  * own in the version's directory, because Android does not keep access times reliably; prefetched files that were
- * never shown have none and go first.
+ * never shown have none and go first, those linked only from pages nobody changed for the longest time before others.
  *
  * Downloads go into a file of [incoming] outside the lock and are moved in when complete. All instances for one
  * directory share a lock, and a directory removed with [remove] takes no files any more.
@@ -80,6 +80,8 @@ class ResourceFiles(
      *
      * @param source a file of [incoming]; it is moved, or deleted when the directory was removed meanwhile
      * @param shown when the file was shown, null for not shown (prefetched)
+     * @param linkedAt for a prefetched file: the newest change of the pages that link to it, which decides among the
+     *   files never shown which go first
      * @param keep versions that must stay while making room, see [evict]
      * @return the kept file, null when the directory was removed meanwhile
      */
@@ -90,6 +92,7 @@ class ResourceFiles(
         source: File,
         shown: Long?,
         keep: Set<String> = emptySet(),
+        linkedAt: Long? = null,
     ): File? {
         val key = keyOf(id, modtime)
         val target = file(id, modtime, variant)
@@ -102,6 +105,7 @@ class ResourceFiles(
                 val added = source.length()
                 Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
                 if (shown != null) writeShown(directory, shown)
+                if (linkedAt != null) writeTime(directory, LINKED_FILE, linkedAt)
                 val dropped = dropOlderVersions(id, key)
                 total = total?.let { it + added - sizeBefore - dropped }
                 budgetBytes()?.let { evict(it, keep + key) }
@@ -162,8 +166,10 @@ class ResourceFiles(
         var current = currentTotal()
         if (current <= budgetBytes) return true
         // only when over the budget: this reads the time of every version
-        val candidates = versions().filter { it.name !in keep }.map { Triple(it, sizeOf(it), shownAt(it)) }.sortedBy { it.third }
-        for ((directory, size, _) in candidates) {
+        val candidates = versions().filter { it.name !in keep }
+            .map { Candidate(it, sizeOf(it), shownAt(it), readTime(it, LINKED_FILE)) }
+            .sortedWith(compareBy({ it.shown }, { it.linked }))
+        for ((directory, size) in candidates) {
             if (!directory.deleteRecursively()) {
                 Timber.w { "Could not delete the kept file ${directory.name}" }
                 continue
@@ -181,6 +187,8 @@ class ResourceFiles(
         total = null
     }
 
+    private data class Candidate(val directory: File, val size: Long, val shown: Long, val linked: Long)
+
     private fun currentTotal(): Long = total ?: versions().sumOf { sizeOf(it) }.also { total = it }
 
     /** @return the bytes dropped */
@@ -194,24 +202,29 @@ class ResourceFiles(
         root.listFiles { file -> file.isDirectory && !file.name.startsWith(".") }.orEmpty().toList()
 
     private fun sizeOf(directory: File): Long =
-        directory.listFiles { file -> file.name != SHOWN_FILE }.orEmpty().sumOf { it.length() }
+        directory.listFiles { file -> !file.name.startsWith(".") }.orEmpty().sumOf { it.length() }
 
-    private fun shownAt(directory: File): Long {
-        val file = File(directory, SHOWN_FILE)
+    private fun shownAt(directory: File): Long = readTime(directory, SHOWN_FILE)
+
+    private fun writeShown(directory: File, time: Long) = writeTime(directory, SHOWN_FILE, time)
+
+    /** a time noted in the version's directory, 0 when there is none: it goes first */
+    private fun readTime(directory: File, name: String): Long {
+        val file = File(directory, name)
         if (!file.exists()) return 0
         return try {
             file.readText().trim().toLong()
         } catch (e: Exception) {
-            Timber.w(e) { "Unreadable time of ${directory.name}, it goes first" }
+            Timber.w(e) { "Unreadable $name of ${directory.name}, it goes first" }
             0
         }
     }
 
-    private fun writeShown(directory: File, time: Long) {
+    private fun writeTime(directory: File, name: String, time: Long) {
         try {
-            File(directory, SHOWN_FILE).writeText(time.toString())
+            File(directory, name).writeText(time.toString())
         } catch (e: IOException) {
-            Timber.w(e) { "Could not note when ${directory.name} was shown" }
+            Timber.w(e) { "Could not note $name of ${directory.name}" }
         }
     }
 
@@ -220,6 +233,7 @@ class ResourceFiles(
         const val MAX_ORIGINAL_BYTES = 10L * 1000 * 1000
 
         private const val SHOWN_FILE = ".shown"
+        private const val LINKED_FILE = ".linked"
         private const val INCOMING = ".incoming"
         private const val SHOWN_RESOLUTION_MS = 5 * 60_000L
 

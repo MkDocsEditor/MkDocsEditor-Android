@@ -26,6 +26,7 @@ class PrefetchResourcesTest {
     private val originals = mutableListOf<String>()
     private val stills = mutableListOf<Pair<String, Int>>()
     private val failing = mutableSetOf<String>()
+    private val short = mutableSetOf<String>()
     private var selected = true
 
     @AfterTest
@@ -41,7 +42,7 @@ class PrefetchResourcesTest {
             downloadOriginal = { resource, target ->
                 if (resource.id in failing) throw IOException("offline")
                 originals += resource.id
-                target.writeBytes(ByteArray(resource.filesize.toInt()))
+                target.writeBytes(ByteArray(resource.filesize.toInt() - if (resource.id in short) 1 else 0))
             },
             downloadStill = { resource, size ->
                 if (resource.id in failing) throw IOException("offline")
@@ -70,6 +71,18 @@ class PrefetchResourcesTest {
         assertEquals(listOf("small"), originals)
         assertEquals(listOf("large" to 1024, "model" to 256), stills)
         assertTrue(files.has("large", Date(1), ResourceVariant.Still(1024)))
+    }
+
+    @Test
+    fun `a download shorter than the file on the server is not kept`() = runTest {
+        short += "cut"
+
+        val outcome = prefetch().run(listOf(image("cut"), image("whole")))
+
+        assertEquals(PrefetchOutcome.SomeFailed, outcome)
+        assertFalse(files.has("cut", Date(1), ResourceVariant.Original("cut.jpg")))
+        assertTrue(files.has("whole", Date(1), ResourceVariant.Original("whole.jpg")))
+        assertEquals(listOf("whole"), root.listFiles()!!.filter { !it.name.startsWith(".") }.map { it.name.substringBefore("@") })
     }
 
     @Test

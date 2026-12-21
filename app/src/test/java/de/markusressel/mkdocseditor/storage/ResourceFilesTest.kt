@@ -74,6 +74,23 @@ class ResourceFilesTest {
     }
 
     @Test
+    fun `among files never shown, those of the pages changed longest ago go first`() {
+        files.write("shown", Date(1), original("s"), ByteArray(40), shown = now)
+        val incoming = { size: Int -> files.incoming().also { it.writeBytes(ByteArray(size)) } }
+        files.moveIn("recent", Date(1), original("r"), incoming(40), shown = null, linkedAt = 3_000)
+        files.moveIn("stale", Date(1), original("t"), incoming(40), shown = null, linkedAt = 1_000)
+        files.moveIn("unknown", Date(1), original("u"), incoming(40), shown = null)
+
+        assertTrue(files.evict(80))
+
+        assertTrue(files.has("shown", Date(1), original("s")))
+        assertTrue(files.has("recent", Date(1), original("r")))
+        assertFalse(files.has("stale", Date(1), original("t")))
+        assertFalse(files.has("unknown", Date(1), original("u")))
+        assertEquals(80, files.totalBytes(), "the noted times do not count")
+    }
+
+    @Test
     fun `files to keep stay while making room, even above the budget`() {
         files.write("a", Date(1), original("a"), ByteArray(60), shown = now)
         now += 10 * 60_000
