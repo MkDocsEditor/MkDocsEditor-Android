@@ -122,7 +122,7 @@ class DummyMkDocsRestClient : IMkDocsRestClient {
         onProgress: (doneBytes: Long, totalBytes: Long) -> Unit,
     ): Result<ReservationContentAnswer, FuelError> = Result.error(FuelError.wrap(Exception("The demo can not upload files")))
 
-    override suspend fun cancelReservation(reservationId: String): Result<Unit, FuelError> = Result.success(Unit)
+    override suspend fun cancelReservation(reservationId: String, sha256: String?): Result<Unit, FuelError> = Result.success(Unit)
 
     override suspend fun isHostAlive(): Result<String, FuelError> {
         return Result.success("")

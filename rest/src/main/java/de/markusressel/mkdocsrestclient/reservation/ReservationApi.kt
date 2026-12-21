@@ -42,8 +42,13 @@ interface ReservationApi {
         onProgress: (doneBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): Result<ReservationContentAnswer, FuelError>
 
-    /** `DELETE /reservations/{reservationId}/`: gives a file up; also fine when it is gone already */
-    suspend fun cancelReservation(reservationId: String): Result<Unit, FuelError>
+    /**
+     * `DELETE /reservations/{reservationId}/`: gives a file up; also fine when it is gone already
+     *
+     * @param sha256 the hash of the file, lowercase hex: lets this account cancel a file another account registered,
+     * because only a device that has the bytes knows it. Null for an own reservation.
+     */
+    suspend fun cancelReservation(reservationId: String, sha256: String? = null): Result<Unit, FuelError>
 
     companion object {
         const val MAX_ITEMS_PER_REGISTRATION = 100
@@ -86,8 +91,12 @@ class ReservationApiImpl(
             )
     }
 
-    override suspend fun cancelReservation(reservationId: String): Result<Unit, FuelError> =
-        requestManager.answer("/reservations/$reservationId/", Method.DELETE, RequestKind.LongAction).fold(
+    override suspend fun cancelReservation(reservationId: String, sha256: String?): Result<Unit, FuelError> =
+        requestManager.answer(
+            "/reservations/$reservationId/" + (sha256?.let { "?sha256=$it" } ?: ""),
+            Method.DELETE,
+            RequestKind.LongAction,
+        ).fold(
             success = { response ->
                 when (response.statusCode) {
                     in 200..299, 404 -> Result.success(Unit)

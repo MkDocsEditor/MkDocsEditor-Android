@@ -18,6 +18,8 @@ import de.markusressel.mkdocseditor.data.persistence.entity.DocumentLayoutEntity
 import de.markusressel.mkdocseditor.data.persistence.entity.MyObjectBox
 import de.markusressel.mkdocseditor.data.persistence.entity.ResourceEntity
 import de.markusressel.mkdocseditor.data.persistence.entity.SectionEntity
+import de.markusressel.mkdocseditor.data.persistence.entity.StagedUploadEntity
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocsrestclient.sync.automerge.FileDocumentStore
 import de.markusressel.mkdocsrestclient.sync.automerge.ScopedDocumentStore
 import io.objectbox.BoxStore
@@ -119,11 +121,15 @@ class WikiScope @Inject constructor(
             }
             .filterValues { it.all > 0 }
 
-    /** Deletes the staged files of another account on a server, after the user was warned that they are lost for it */
+    /**
+     * Deletes the staged files of another account on a server, after the user was warned that they are lost for it
+     *
+     * @return those the server had registered already: they still hold their paths there until they are cancelled
+     */
     @Synchronized
-    fun discardOtherAccountFiles(backendId: Long, origin: String, account: String) {
-        val directory = directories.existingDirectoryOf(backendId, account) ?: return
-        ScopeStagedFiles.forgetAccount(storeOf(directory), stagingDirectoryOf(directory), origin, account)
+    fun discardOtherAccountFiles(backendId: Long, origin: String, account: String): List<RegisteredFile> {
+        val directory = directories.existingDirectoryOf(backendId, account) ?: return emptyList()
+        return ScopeStagedFiles.forgetAccount(storeOf(directory), stagingDirectoryOf(directory), origin, account)
     }
 
     /** @return how many files on their way to the server removing this server would lose */
@@ -216,6 +222,13 @@ private const val STAGING_PREFIX = "pending-"
 data class StagedCount(val all: Int, val waiting: Int)
 
 /**
+ * A staged file the server had registered when it was discarded on this device
+ *
+ * @param sha256 of its bytes: lets another account cancel the registration (docs/offline-resources.md section 5)
+ */
+data class RegisteredFile(val reservationId: String, val sha256: String)
+
+/**
  * What an account has not brought to the server yet
  *
  * @param pages pages with edits the server does not have
@@ -257,11 +270,22 @@ internal object ScopeStagedFiles {
     fun adopt(store: BoxStore, origin: String, account: String): Int =
         StagedUploadPersistenceManager.rekeyIn(store, origin, from = "", to = account)
 
-    /** the files of one account on one server, and only bytes no other file has */
-    fun forgetAccount(store: BoxStore, stagingDirectory: File, origin: String, account: String) {
-        StagedUploadPersistenceManager.deleteIn(store, origin, account)
-            .filterNot { StagedUploadPersistenceManager.referencesBlob(store, it) }
-            .forEach { File(stagingDirectory, it).delete() }
+    /**
+     * the files of one account on one server, and only bytes no other file has
+     *
+     * @return the deleted files the server had registered
+     */
+    fun forgetAccount(store: BoxStore, stagingDirectory: File, origin: String, account: String): List<RegisteredFile> {
+        val (registered, unusedBlobs) = store.callInTx {
+            val registered = store.boxFor<StagedUploadEntity>().all
+                .filter { it.origin == origin && it.account == account && StagedState.of(it.state) == StagedState.Registered }
+                .map { RegisteredFile(it.reservationId, it.sha256) }
+            val blobs = StagedUploadPersistenceManager.deleteIn(store, origin, account)
+                .filterNot { StagedUploadPersistenceManager.referencesBlob(store, it) }
+            registered to blobs
+        }
+        unusedBlobs.forEach { File(stagingDirectory, it).delete() }
+        return registered
     }
 
     /** a scope of its own: all of its files and bytes */
