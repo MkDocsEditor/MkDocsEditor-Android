@@ -41,6 +41,11 @@ class PreviewFileCache @Inject constructor(
         }
     }
 
+    /** keeps the bytes of a file that was just uploaded, so the preview does not download them again */
+    fun put(resourceId: String, modtime: java.util.Date, bytes: ByteArray) {
+        if (bytes.size <= MAX_BYTES / 4) cache.put("$resourceId@${modtime.time}", bytes)
+    }
+
     /** forgets a resource, after it was replaced */
     fun evictAll() = cache.evictAll()
 

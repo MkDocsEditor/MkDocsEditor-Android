@@ -88,13 +88,13 @@ class NotSignedInException(val backendId: Long) : IOException("not signed in")
  * so the UI can show the login. Local data (offline copies, unsynced edits) is never
  * touched here.
  *
- * @param deviceName sent at login, so the session list on the server shows this device
+ * @param deviceName sent at login, so the session list on the server shows this device, and with uploads
  * @param roleStore the last known role of each signed-in account
  */
 class AuthRepository(
     private val tokenStore: TokenStore,
     private val apiFactory: AuthApiFactory,
-    private val deviceName: String,
+    val deviceName: String,
     private val clock: () -> Instant = Instant::now,
     private val roleStore: AccountRoleStore = AccountRoleStore(MemoryKeyValueStore()),
 ) {

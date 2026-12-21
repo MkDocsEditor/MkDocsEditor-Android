@@ -158,7 +158,10 @@
     <string name="resource_picker_choose_folder">Choose the folder</string>
     <string name="upload_failed">Upload failed: %1$s</string>
     <string name="append_images">Add images at the end</string>
-    <string name="append_images_offline">Adding images needs the page on the server. Try again when connected.</string>
+    <string name="append_images_offline">This page is not in the stored list of pages yet. Try again when connected.</string>
+    <string name="upload_no_server">No server is selected.</string>
+    <string name="upload_empty_file">The file is empty.</string>
+    <string name="file_staged">Added. The file goes to the server in the background, also when it can only be reached later.</string>
     <string name="transfer_uploading">Uploading %1$s</string>
     <string name="transfer_downloading">Downloading %1$s</string>
     <string name="transfer_size">%1$s of %2$s</string>
@@ -333,7 +336,22 @@
         <item quantity="one">%1$d page has changes that were not uploaded. They will be lost.</item>
         <item quantity="other">%1$d pages have changes that were not uploaded. They will be lost.</item>
     </plurals>
+    <plurals name="server_delete_staged">
+        <item quantity="one">%1$d file was not uploaded yet. It will be lost.</item>
+        <item quantity="other">%1$d files were not uploaded yet. They will be lost.</item>
+    </plurals>
     <string name="server_delete_failed">The server could not be removed.</string>
+    <string name="sign_out_waiting_title">Sign out?</string>
+    <plurals name="sign_out_waiting_pages">
+        <item quantity="one">%1$d page</item>
+        <item quantity="other">%1$d pages</item>
+    </plurals>
+    <plurals name="sign_out_waiting_files">
+        <item quantity="one">%1$d file</item>
+        <item quantity="other">%1$d files</item>
+    </plurals>
+    <string name="sign_out_waiting_one">%1$s will sync at your next sign-in.</string>
+    <string name="sign_out_waiting_both">%1$s and %2$s will sync at your next sign-in.</string>
     <string name="server_signed_out">Signed out</string>
 
     <string name="section_entry_subsections_count">Subsections: %1$s</string>

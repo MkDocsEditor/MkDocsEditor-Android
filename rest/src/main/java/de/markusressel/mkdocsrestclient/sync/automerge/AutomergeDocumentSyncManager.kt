@@ -4,6 +4,10 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.MainThread
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import de.markusressel.mkdocsrestclient.AuthorizationProvider
 import de.markusressel.mkdocsrestclient.sync.automerge.protocol.CloseCode
 import de.markusressel.mkdocsrestclient.sync.text.TextSplice
@@ -29,6 +33,8 @@ class AutomergeDocumentSyncManager(
     private val listener: Listener,
     /** stays the same across reconnects, see [newInstanceId] */
     instanceId: String? = null,
+    /** awaited before every connect of the websocket, reconnects included */
+    gate: ConnectGate = ConnectGate.OPEN,
 ) : SyncedDocument {
 
     interface Listener : DocumentSyncSession.Listener {
@@ -59,6 +65,10 @@ class AutomergeDocumentSyncManager(
     )
 
     private val connection = WebsocketConnectionHandler(authorizationProvider)
+
+    private val gateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val gatedConnector = GatedConnector(gateScope, gate)
 
     /** true while the user of this manager wants to be connected */
     private var wantConnection = false
@@ -94,6 +104,9 @@ class AutomergeDocumentSyncManager(
 
     override val instanceIdInUse: String?
         get() = session.instanceIdInUse
+
+    override val lineage: CopyLineage?
+        get() = session.lineage
 
     val isSyncing: Boolean
         get() = session.isSyncing
@@ -134,13 +147,14 @@ class AutomergeDocumentSyncManager(
         forbiddenRetried = false
         reconnectAttempt = 0
         handler.removeCallbacks(reconnectRunnable)
-        connection.connect(websocketUrl)
+        openConnection()
     }
 
     override fun disconnect(reason: String) = disconnect(CloseCode.NORMAL, reason)
 
     fun disconnect(code: Int, reason: String) {
         wantConnection = false
+        gatedConnector.cancel()
         handler.removeCallbacks(reconnectRunnable)
         handler.removeCallbacks(heartbeatRunnable)
         if (connection.isConnected) {
@@ -199,6 +213,7 @@ class AutomergeDocumentSyncManager(
     override fun shutdown() {
         disconnect(reason = "Closed")
         handler.removeCallbacksAndMessages(null)
+        gateScope.cancel()
     }
 
     private val presence = PresenceThrottle(
@@ -230,7 +245,14 @@ class AutomergeDocumentSyncManager(
     }
 
     private val reconnectRunnable = Runnable {
-        if (wantConnection) connection.connect(websocketUrl)
+        if (wantConnection) openConnection()
+    }
+
+    /** connects once the gate is open; the url is read then, the document may have moved meanwhile */
+    private fun openConnection() {
+        gatedConnector.connect {
+            if (wantConnection) connection.connect(websocketUrl)
+        }
     }
 
     private fun send(message: String) {

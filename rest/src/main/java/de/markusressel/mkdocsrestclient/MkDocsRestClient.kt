@@ -17,6 +17,8 @@ import de.markusressel.mkdocsrestclient.qr.QrCodeApi
 import de.markusressel.mkdocsrestclient.qr.QrCodeApiImpl
 import de.markusressel.mkdocsrestclient.reference.ReferenceApi
 import de.markusressel.mkdocsrestclient.reference.ReferenceApiImpl
+import de.markusressel.mkdocsrestclient.reservation.ReservationApi
+import de.markusressel.mkdocsrestclient.reservation.ReservationApiImpl
 import de.markusressel.mkdocsrestclient.resource.ResourceApi
 import de.markusressel.mkdocsrestclient.resource.ResourceApiImpl
 import de.markusressel.mkdocsrestclient.searchhistory.SearchHistoryApi
@@ -42,6 +44,7 @@ class MkDocsRestClient constructor(
     historyApi: HistoryApi = HistoryApiImpl(requestManager),
     searchHistoryApi: SearchHistoryApi = SearchHistoryApiImpl(requestManager),
     feedAudienceApi: FeedAudienceApi = FeedAudienceApiImpl(requestManager),
+    reservationApi: ReservationApi = ReservationApiImpl(requestManager),
 ) : IMkDocsRestClient,
     MkDocsApi by mkDocsApi,
     SectionApi by sectionApi,
@@ -52,7 +55,8 @@ class MkDocsRestClient constructor(
     QrCodeApi by qrCodeApi,
     HistoryApi by historyApi,
     SearchHistoryApi by searchHistoryApi,
-    FeedAudienceApi by feedAudienceApi {
+    FeedAudienceApi by feedAudienceApi,
+    ReservationApi by reservationApi {
 
     override suspend fun isHostAlive(): Result<String, FuelError> {
         return requestManager.doStatusRequest("/alive/", Method.GET)

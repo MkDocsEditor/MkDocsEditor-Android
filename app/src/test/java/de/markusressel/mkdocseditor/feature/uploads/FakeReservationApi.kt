@@ -1,0 +1,104 @@
+package de.markusressel.mkdocseditor.feature.uploads
+
+import com.github.kittinunf.fuel.core.FuelError
+import com.github.kittinunf.fuel.core.Response
+import com.github.kittinunf.fuel.core.requests.DefaultBody
+import com.github.kittinunf.result.Result
+import de.markusressel.mkdocsrestclient.reservation.HttpStatusException
+import de.markusressel.mkdocsrestclient.reservation.ReservationApi
+import de.markusressel.mkdocsrestclient.reservation.ReservationContentAnswer
+import de.markusressel.mkdocsrestclient.reservation.ReservationItemModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationRequestModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationResponseModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationResultModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationState
+import de.markusressel.mkdocsrestclient.resource.ResourceModel
+import java.io.File
+import java.io.IOException
+import java.net.URL
+import java.util.Date
+
+/**
+ * The reservations API of the backend in memory: registrations reserve the path as requested, chunks must start where
+ * the server is, and the last one checks nothing but the size
+ */
+internal class FakeReservationApi : ReservationApi {
+    /** every registration call, with its items */
+    val registrations = mutableListOf<List<ReservationItemModel>>()
+
+    /** every chunk: reservation id, offset and length */
+    val chunks = mutableListOf<Triple<String, Long, Long>>()
+
+    /** the bytes the server has of each reservation */
+    val received = mutableMapOf<String, Long>()
+
+    /** answers a registration instead of the default ("registered" at the requested path, with what was received) */
+    var register: (suspend (ReservationItemModel) -> ReservationResultModel)? = null
+
+    /** fails the whole registration call with this HTTP status, or without an answer for 0 */
+    var registrationFailure: ((List<ReservationItemModel>) -> Int?)? = null
+
+    /** called before a chunk is taken; an answer replaces the server's own */
+    var onChunk: (suspend (reservationId: String, offset: Long, length: Long) -> ReservationContentAnswer?)? = null
+
+    /** a chunk fails without an answer */
+    var unreachable = false
+
+    override suspend fun registerReservations(request: ReservationRequestModel): Result<ReservationResponseModel, FuelError> {
+        registrations += request.items
+        registrationFailure?.invoke(request.items)?.let { status -> return Result.error(errorOf(status)) }
+        return Result.success(ReservationResponseModel(request.items.map { item ->
+            register?.invoke(item) ?: ReservationResultModel(
+                reservationId = item.reservationId,
+                state = ReservationState.REGISTERED,
+                path = item.path,
+                id = "id-${item.path}",
+                received = received[item.reservationId] ?: 0,
+            )
+        }))
+    }
+
+    override suspend fun listReservations(): Result<List<ReservationModel>, FuelError> = Result.success(emptyList())
+
+    override suspend fun sendReservationContent(
+        reservationId: String,
+        file: File,
+        offset: Long,
+        length: Long,
+        totalSize: Long,
+        onProgress: (doneBytes: Long, totalBytes: Long) -> Unit,
+    ): Result<ReservationContentAnswer, FuelError> {
+        if (unreachable) return Result.error(FuelError.wrap(IOException("no network")))
+        chunks += Triple(reservationId, offset, length)
+        onChunk?.invoke(reservationId, offset, length)?.let { return Result.success(it) }
+        if (unreachable) return Result.error(FuelError.wrap(IOException("no network")))
+        val have = received[reservationId] ?: 0
+        if (offset != have) return Result.success(ReservationContentAnswer.WrongOffset(have))
+        onProgress(length, length)
+        val now = offset + length
+        received[reservationId] = now
+        return Result.success(
+            if (now >= totalSize) ReservationContentAnswer.Done(resource(reservationId, totalSize))
+            else ReservationContentAnswer.Received(now)
+        )
+    }
+
+    override suspend fun cancelReservation(reservationId: String): Result<Unit, FuelError> = Result.success(Unit)
+
+    fun resource(reservationId: String, size: Long) =
+        ResourceModel(type = "resource", id = "id-$reservationId", name = "$reservationId.bin", filesize = size, modtime = Date(0))
+
+    companion object {
+        fun errorOf(status: Int): FuelError =
+            if (status == 0) FuelError.wrap(IOException("no network"))
+            else FuelError.wrap(
+                HttpStatusException(status),
+                Response(
+                    URL("http://localhost/reservations/"),
+                    statusCode = status,
+                    body = DefaultBody.from({ """{"code": "conflict", "message": "no", "details": {"reason": "foreign-reservation"}}""".byteInputStream() }, null),
+                ),
+            )
+    }
+}

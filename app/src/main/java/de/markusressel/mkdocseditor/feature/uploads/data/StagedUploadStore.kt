@@ -1,0 +1,183 @@
+package de.markusressel.mkdocseditor.feature.uploads.data
+
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import com.github.ajalt.timberkt.Timber
+import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
+import de.markusressel.mkdocseditor.data.persistence.entity.StagedUploadEntity
+import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import java.io.File
+import java.io.InputStream
+
+/**
+ * The files of the selected server scope that are on their way to the server. A file stays until the server confirms
+ * it with the same sha256 ([remove]); its bytes stay as long as a file needs them.
+ */
+internal interface StagedUploadStore {
+    /** every staged file of the scope, oldest first */
+    val changes: Flow<List<StagedUpload>>
+
+    /** the files of one server and account, oldest first */
+    fun ofOwner(owner: UploadOwner): List<StagedUpload>
+
+    fun get(reservationId: String): StagedUpload?
+
+    /**
+     * Copies bytes into the staging directory while hashing them; they get their final name with [add]
+     *
+     * @param onProgress the bytes copied so far
+     */
+    fun write(input: InputStream, onProgress: (Long) -> Unit = {}): PendingBlob
+
+    /** Stores the bytes under their sha256 and adds the file */
+    fun add(upload: StagedUpload, bytes: PendingBlob)
+
+    /** @return the changed file, null if there is none with this id */
+    fun update(reservationId: String, change: (StagedUpload) -> StagedUpload): StagedUpload?
+
+    /** Removes a file, and its bytes unless another file has the same. @return the removed file */
+    fun remove(reservationId: String): StagedUpload?
+
+    /** where the bytes of a file are */
+    fun bytesOf(upload: StagedUpload): File
+
+    /**
+     * The server started a new lineage of a page, with a new actor: the files linked from it register again with it
+     * (docs/offline-resources.md section 5)
+     *
+     * @return whether a file has to register again
+     */
+    fun onLineageChanged(documentId: String, lineage: CopyLineage): Boolean {
+        var changed = false
+        allWithLinkFrom(documentId).forEach { upload ->
+            update(upload.reservationId) { current ->
+                val relinked = current.copy(
+                    documents = current.documents.map {
+                        if (it.id == documentId) it.copy(actorId = lineage.actorId, epoch = lineage.epoch) else it
+                    }
+                )
+                // a rejected file waits for the user, it takes the new actor when it registers again
+                if (current.state == StagedState.Rejected) relinked else relinked.restaged().also { changed = true }
+            }
+        }
+        return changed
+    }
+
+    /** A page moved: the files linked from it name it by its new id, which the server knows without a redirect */
+    fun onDocumentRenamed(oldDocumentId: String, newDocumentId: String) {
+        allWithLinkFrom(oldDocumentId).forEach { upload ->
+            update(upload.reservationId) { current ->
+                current.copy(documents = current.documents.map { if (it.id == oldDocumentId) it.copy(id = newDocumentId) else it })
+            }
+        }
+    }
+
+    /** the files of every owner that link from this page and are not done */
+    fun allWithLinkFrom(documentId: String): List<StagedUpload>
+}
+
+/** [StagedUploadStore] in the ObjectBox database and the staging directory of the selected scope */
+internal class ObjectBoxStagedUploadStore(
+    private val persistence: StagedUploadPersistenceManager,
+    private val blobs: StagedBlobStore,
+    moshi: Moshi,
+) : StagedUploadStore {
+
+    private val pagesAdapter = moshi.adapter<List<LinkingPage>>(
+        Types.newParameterizedType(List::class.java, LinkingPage::class.java)
+    )
+
+    /** new bytes and the deletion of unreferenced ones never run at the same time */
+    private val blobLock = Any()
+
+    override val changes: Flow<List<StagedUpload>> = persistence.observeAll().map { list -> list.map { it.toModel() } }
+
+    override fun ofOwner(owner: UploadOwner): List<StagedUpload> =
+        persistence.ofOwner(owner.origin, owner.account).map { it.toModel() }
+
+    override fun get(reservationId: String): StagedUpload? = persistence.byReservationId(reservationId)?.toModel()
+
+    override fun write(input: InputStream, onProgress: (Long) -> Unit): PendingBlob = blobs.write(input, onProgress)
+
+    override fun add(upload: StagedUpload, bytes: PendingBlob) {
+        synchronized(blobLock) {
+            blobs.commit(bytes)
+            persistence.put(upload.toEntity(StagedUploadEntity()))
+        }
+    }
+
+    override fun update(reservationId: String, change: (StagedUpload) -> StagedUpload): StagedUpload? {
+        var changed: StagedUpload? = null
+        persistence.update(reservationId) { entity ->
+            changed = change(entity.toModel()).also { it.toEntity(entity) }
+        }
+        return changed
+    }
+
+    override fun remove(reservationId: String): StagedUpload? = synchronized(blobLock) {
+        val removed = persistence.remove(reservationId)?.toModel() ?: return null
+        if (!persistence.isBlobReferenced(removed.sha256)) blobs.delete(removed.sha256)
+        removed
+    }
+
+    override fun bytesOf(upload: StagedUpload): File = blobs.file(upload.sha256)
+
+    override fun allWithLinkFrom(documentId: String): List<StagedUpload> =
+        persistence.standardOperation().all.map { it.toModel() }.filter { upload -> upload.documents.any { it.id == documentId } }
+
+    private fun StagedUploadEntity.toModel() = StagedUpload(
+        reservationId = reservationId,
+        owner = UploadOwner(origin, account),
+        path = path,
+        sha256 = sha256,
+        size = size,
+        mimeType = mimeType,
+        documents = readPages(documentsJson),
+        state = StagedState.of(state),
+        reason = reason,
+        message = message,
+        finalPath = finalPath,
+        finalId = finalId,
+        received = received,
+        hashMismatches = hashMismatches,
+        revision = revision,
+        createdAt = createdAt,
+    )
+
+    private fun readPages(json: String): List<LinkingPage> = try {
+        pagesAdapter.fromJson(json).orEmpty()
+    } catch (e: Exception) {
+        // the file still goes to the server, only a rename would not reach its links
+        Timber.e(e) { "Unreadable pages of a staged file: $json" }
+        emptyList()
+    }
+
+    /** writes the model into [entity], which keeps its database id */
+    private fun StagedUpload.toEntity(entity: StagedUploadEntity): StagedUploadEntity = entity.apply {
+        reservationId = this@toEntity.reservationId
+        origin = owner.origin
+        account = owner.account
+        path = this@toEntity.path
+        sha256 = this@toEntity.sha256
+        size = this@toEntity.size
+        mimeType = this@toEntity.mimeType
+        mode = MODE_CREATE
+        documentsJson = pagesAdapter.toJson(documents)
+        state = this@toEntity.state.value
+        reason = this@toEntity.reason
+        message = this@toEntity.message
+        finalPath = this@toEntity.finalPath
+        finalId = this@toEntity.finalId
+        received = this@toEntity.received
+        hashMismatches = this@toEntity.hashMismatches
+        revision = this@toEntity.revision
+        createdAt = this@toEntity.createdAt
+        updatedAt = System.currentTimeMillis()
+    }
+
+    private companion object {
+        const val MODE_CREATE = "create"
+    }
+}

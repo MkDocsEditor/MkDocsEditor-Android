@@ -202,6 +202,12 @@ class DocumentSyncSession(
         fun onDocumentRenamed(oldDocumentId: String, newDocumentId: String) {}
 
         /**
+         * The server started a new lineage and the unsynced edits were rebased onto it, with a new actor: links this
+         * copy inserted now belong to [lineage]
+         */
+        fun onLineageChanged(lineage: CopyLineage) {}
+
+        /**
          * The document was deleted on the server. The local copy is kept.
          */
         fun onDocumentDeleted() {}
@@ -258,6 +264,10 @@ class DocumentSyncSession(
 
     var documentId: String = documentId
         private set
+
+    /** see [SyncedDocument.lineage] */
+    val lineage: CopyLineage?
+        get() = local?.let { CopyLineage(it.actorId, it.epoch) }
 
     /** the state this session last loaded from or wrote to the store */
     private var storedState: ByteArray? = null
@@ -619,6 +629,7 @@ class DocumentSyncSession(
                 )
                 document.applyLocalSplices(unsynced)
                 local = LocalCopy(document, actorId, message.epoch, serverHeads)
+                listener.onLineageChanged(CopyLineage(actorId, message.epoch))
                 // their revisions are of the old lineage
                 // their changes are of the old lineage, they never arrive
                 pendingAgentChanges.clear()

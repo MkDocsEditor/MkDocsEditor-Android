@@ -60,4 +60,18 @@ class AppStorageManager @Inject constructor(
         return path
     }
 
+    /**
+     * Copies a file into the storage, replacing the one that is there
+     *
+     * @return the path to the file
+     */
+    fun copyToFile(id: String, name: String, source: java.io.File): Path {
+        val path = getFile(id, name)
+        path.parent?.createDirectories()
+        val temporary = path.resolveSibling(".${path.fileName}.tmp")
+        Files.copy(source.toPath(), temporary, StandardCopyOption.REPLACE_EXISTING)
+        Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        return path
+    }
+
 }

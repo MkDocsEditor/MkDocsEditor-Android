@@ -1,0 +1,232 @@
+package de.markusressel.mkdocseditor.feature.uploads
+
+import android.app.Application
+import android.net.Uri
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import de.markusressel.mkdocseditor.R
+import de.markusressel.mkdocseditor.feature.common.data.TransferProgress
+import de.markusressel.mkdocseditor.feature.editor.domain.UploadSource
+import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
+import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.feature.uploads.domain.LinkSource
+import de.markusressel.mkdocseditor.feature.uploads.domain.StageFilesUseCase
+import de.markusressel.mkdocseditor.feature.uploads.domain.StageTarget
+import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import java.io.IOException
+import java.io.InputStream
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+@RunWith(AndroidJUnit4::class)
+@Config(application = Application::class, sdk = [36])
+class StageFilesUseCaseTest {
+
+    private val owner = UploadOwner("wiki:443", "anna")
+    private val store = FakeStagedUploadStore()
+    private val cleanedUp = mutableListOf<Uri>()
+    private var failOn: String? = null
+    private var cancelOn: String? = null
+    private var reserved: Set<String>? = emptySet()
+    private var stagedCalls = 0
+    private var ids = 0
+
+    private val source = object : UploadSource {
+        override fun name(uri: Uri) = uri.lastPathSegment!!
+
+        override fun open(uri: Uri): InputStream {
+            val name = uri.lastPathSegment!!
+            if (name == failOn) throw IOException("disk full")
+            if (name == cancelOn) throw CancellationException("cancelled")
+            if (name.startsWith("empty")) return ByteArray(0).inputStream()
+            return name.toByteArray().inputStream()
+        }
+
+        override fun mimeType(uri: Uri): String? = null
+
+        override fun onStaged(uri: Uri) {
+            cleanedUp += uri
+        }
+    }
+
+    private fun useCase(widths: Map<String, Int> = emptyMap()) = StageFilesUseCase(
+        source = source,
+        store = store,
+        owner = { owner },
+        reservedPaths = { reserved },
+        onStaged = { stagedCalls++ },
+        imageWidth = { widths[String(it)] },
+        shrink = { _, bytes -> bytes },
+        // like UUIDs, whose first 4 characters are hex digits
+        newReservationId = { "3fa${ids++}0000-0000-4000-8000-000000000000" },
+    )
+
+    private val page = LinkSource("page-id", "garten/beete.md", CopyLineage("actor-1", "epoch-1"))
+    private val target = StageTarget("garten/bilder", namesInFolder = listOf("a.png"), page = page)
+
+    @After
+    fun cleanUp() {
+        store.close()
+    }
+
+    private fun uris(vararg names: String) = names.map { Uri.parse("content://files/$it") }
+
+    @Test
+    fun `an image becomes an image link relative to the page, with the alt text, and is staged`() = runTest {
+        val result = useCase()(target, uris("beet.png"), altText = " My photo ")
+
+        assertEquals(listOf("![My photo](bilder/beet.png)"), result.snippets)
+        assertNull(result.failure)
+        val staged = store.all.single()
+        assertEquals("garten/bilder/beet.png", staged.path)
+        assertEquals(StagedState.Staged, staged.state)
+        assertEquals(owner, staged.owner)
+        assertEquals("image/png", staged.mimeType)
+        assertEquals("beet.png".length.toLong(), staged.size)
+        assertTrue(store.bytesOf(staged).isFile)
+        assertEquals(1, stagedCalls)
+    }
+
+    @Test
+    fun `the link of the page is registered with the actor of its copy`() = runTest {
+        useCase()(target, uris("beet.png"))
+
+        assertEquals(
+            listOf(LinkingPage("page-id", "epoch-1", "actor-1", "garten/beete.md", "bilder/beet.png")),
+            store.all.single().documents,
+        )
+    }
+
+    @Test
+    fun `a page without a local copy registers no link, the file is staged anyway`() = runTest {
+        useCase()(target.copy(page = page.copy(lineage = null)), uris("beet.png"))
+
+        assertTrue(store.all.single().documents.isEmpty())
+    }
+
+    @Test
+    fun `offline, every name gets 4 hex digits of its reservation id`() = runTest {
+        reserved = null
+
+        val result = useCase()(target, uris("beet.png"))
+
+        assertEquals(listOf("![beet-3fa0](bilder/beet-3fa0.png)"), result.snippets)
+    }
+
+    @Test
+    fun `generic names and camera names get the digits online too`() = runTest {
+        val result = useCase()(target, uris("image.png", "IMG_20261221_101010.jpg", "PXL_1234.jpg", "Garten.jpg"))
+
+        assertEquals(
+            listOf("image-3fa0.png", "IMG_20261221_101010-3fa1.jpg", "PXL_1234-3fa2.jpg", "Garten.jpg"),
+            store.all.map { it.path.substringAfterLast('/') },
+        )
+    }
+
+    @Test
+    fun `a name taken in the tree, by an own staged file or by another upload gets the digits`() = runTest {
+        reserved = setOf("garten/bilder/theirs.png", "elsewhere/beet.png")
+        useCase()(target, uris("mine.png"))
+
+        useCase()(target, uris("a.png", "mine.png", "theirs.png", "beet.png"))
+
+        assertEquals(
+            listOf("mine.png", "a-3fa1.png", "mine-3fa2.png", "theirs-3fa3.png", "beet.png"),
+            store.all.map { it.path.substringAfterLast('/') },
+        )
+    }
+
+    @Test
+    fun `other files become plain links named after the file`() = runTest {
+        assertEquals(listOf("[Plan.pdf](bilder/Plan.pdf)"), useCase()(target, uris("Plan.pdf")).snippets)
+        assertEquals("application/pdf", store.all.single().mimeType)
+    }
+
+    @Test
+    fun `the same bytes staged twice are stored once`() = runTest {
+        useCase()(target, uris("Plan.pdf"))
+        useCase()(target.copy(folderPath = "other"), uris("Plan.pdf"))
+
+        assertEquals(2, store.all.size)
+        assertEquals(1, store.all.map { it.sha256 }.distinct().size)
+        assertEquals(1, store.directory.listFiles().orEmpty().size)
+    }
+
+    @Test
+    fun `the alt text only applies to a single file`() = runTest {
+        val result = useCase()(target, uris("Beet.png", "Rose.png"), "photo")
+        assertEquals(listOf("![Beet](bilder/Beet.png)", "![Rose](bilder/Rose.png)"), result.snippets)
+    }
+
+    @Test
+    fun `a failure keeps the files before it, and the failed file is not cleaned up`() = runTest {
+        failOn = "Rose.png"
+        val uris = uris("Beet.png", "Rose.png", "Tulpe.png")
+
+        val result = useCase()(target, uris, "")
+
+        assertEquals(listOf("![Beet](bilder/Beet.png)"), result.snippets)
+        assertEquals(R.string.unknown_error, result.failure)
+        assertEquals(listOf(uris[0]), cleanedUp)
+        assertEquals(1, store.all.size)
+    }
+
+    @Test
+    fun `cancelling ends staging, the files before it stay staged`() = runTest {
+        cancelOn = "Rose.png"
+        assertFailsWith<CancellationException> {
+            useCase()(target, uris("Beet.png", "Rose.png"), "")
+        }
+        assertEquals(listOf("garten/bilder/Beet.png"), store.all.map { it.path })
+        assertEquals(1, stagedCalls)
+    }
+
+    @Test
+    fun `each file reports how far copying it is`() = runTest {
+        val reported = mutableListOf<TransferProgress>()
+        useCase()(target, uris("Beet.png", "Plan.pdf"), "", onProgress = { reported += it })
+
+        assertEquals(listOf("Beet.png", "Plan.pdf"), reported.map { it.name }.distinct())
+        assertEquals(1f, reported.last().fraction)
+        assertTrue(reported.all { it.upload })
+    }
+
+    @Test
+    fun `an image wider than the limit gets the width, a smaller one or another file not`() = runTest {
+        // the content is the file name, and the widths of these images are known
+        val sized = useCase(widths = mapOf("wide.png" to 3000, "small.png" to 200))
+
+        val result = sized(target, uris("wide.png", "small.png", "unknown.svg", "c.pdf"), "", maxWidth = 640)
+
+        assertEquals(
+            listOf("![wide](bilder/wide.png){ width=\"640\" }", "![small](bilder/small.png)", "![unknown](bilder/unknown.svg){ width=\"640\" }", "[c.pdf](bilder/c.pdf)"),
+            result.snippets,
+        )
+    }
+
+    @Test
+    fun `an empty file is not staged, the server takes none`() = runTest {
+        val result = useCase()(target, uris("Beet.png", "empty.txt"))
+
+        assertEquals(R.string.upload_empty_file, result.failure)
+        assertEquals(listOf("garten/bilder/Beet.png"), store.all.map { it.path })
+        assertEquals(1, store.directory.listFiles().orEmpty().size)
+    }
+
+    @Test
+    fun `without a page the files are staged without links`() = runTest {
+        val result = useCase()(StageTarget("", emptyList()), uris("Plan.pdf"))
+
+        assertEquals("Plan.pdf", store.all.single().path)
+        assertTrue(store.all.single().documents.isEmpty())
+        assertNull(result.failure)
+    }
+}

@@ -1,0 +1,93 @@
+package de.markusressel.mkdocseditor.data.persistence
+
+import de.markusressel.mkdocseditor.data.persistence.base.PersistenceManagerBase
+import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
+import de.markusressel.mkdocseditor.data.persistence.entity.StagedUploadEntity
+import de.markusressel.mkdocseditor.data.persistence.entity.StagedUploadEntity_
+import io.objectbox.BoxStore
+import io.objectbox.kotlin.boxFor
+import io.objectbox.kotlin.toFlow
+import io.objectbox.query.QueryBuilder.StringOrder
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flatMapLatest
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * The files of the selected server scope that are on their way to the server, see [StagedUploadEntity]
+ */
+@Singleton
+class StagedUploadPersistenceManager @Inject constructor(
+    private val database: WikiDatabase,
+) : PersistenceManagerBase<StagedUploadEntity>(database, StagedUploadEntity::class) {
+
+    /** every staged file of the scope, oldest first, with a new list whenever one changes */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeAll(): Flow<List<StagedUploadEntity>> = database.current.flatMapLatest { store ->
+        store.boxFor<StagedUploadEntity>().query().order(StagedUploadEntity_.createdAt).build().subscribe().toFlow()
+    }
+
+    /** the files of one server and account, oldest first */
+    fun ofOwner(origin: String, account: String): List<StagedUploadEntity> =
+        standardOperation().query(
+            StagedUploadEntity_.origin.equal(origin, StringOrder.CASE_SENSITIVE)
+                .and(StagedUploadEntity_.account.equal(account, StringOrder.CASE_SENSITIVE))
+        ).order(StagedUploadEntity_.createdAt).build().use { it.find() }
+
+    fun byReservationId(reservationId: String): StagedUploadEntity? =
+        findUnique(StagedUploadEntity_.reservationId.equal(reservationId, StringOrder.CASE_SENSITIVE))
+
+    fun put(entity: StagedUploadEntity) {
+        standardOperation().put(entity)
+    }
+
+    /**
+     * Changes a file in one transaction, so a change made meanwhile is not lost
+     *
+     * @return the changed file, null if there is none with this id
+     */
+    fun update(reservationId: String, change: (StagedUploadEntity) -> Unit): StagedUploadEntity? =
+        boxStore.callInTx {
+            byReservationId(reservationId)?.also {
+                change(it)
+                standardOperation().put(it)
+            }
+        }
+
+    /** @return the removed file, null if there was none */
+    fun remove(reservationId: String): StagedUploadEntity? = boxStore.callInTx {
+        byReservationId(reservationId)?.also { standardOperation().remove(it) }
+    }
+
+    /** whether a file of the scope still needs the bytes with this sha256 */
+    fun isBlobReferenced(sha256: String): Boolean = referencesBlob(boxStore, sha256)
+
+    companion object {
+        /**
+         * The files waiting in a scope that may not be the selected one
+         *
+         * @param origin only those of this server, null for all
+         * @param account only those of this account, null for all
+         */
+        fun countIn(store: BoxStore, origin: String?, account: String?): Long =
+            store.boxFor<StagedUploadEntity>().all.count { (origin == null || it.origin == origin) && (account == null || it.account == account) }.toLong()
+
+        /**
+         * Deletes the files of a scope that may not be the selected one
+         *
+         * @param origin only those of this server, null for all
+         * @return the sha256 of the deleted files
+         */
+        fun deleteIn(store: BoxStore, origin: String?): Set<String> = store.callInTx {
+            val box = store.boxFor<StagedUploadEntity>()
+            val deleted = box.all.filter { origin == null || it.origin == origin }
+            box.remove(deleted)
+            deleted.mapTo(mutableSetOf()) { it.sha256 }
+        }
+
+        fun referencesBlob(store: BoxStore, sha256: String): Boolean =
+            store.boxFor<StagedUploadEntity>().query(StagedUploadEntity_.sha256.equal(sha256, StringOrder.CASE_SENSITIVE))
+                .build().use { it.count() > 0 }
+    }
+}

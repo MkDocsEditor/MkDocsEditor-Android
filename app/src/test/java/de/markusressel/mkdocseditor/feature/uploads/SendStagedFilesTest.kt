@@ -1,0 +1,227 @@
+package de.markusressel.mkdocseditor.feature.uploads
+
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
+import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.feature.uploads.domain.PendingRegistrations
+import de.markusressel.mkdocseditor.feature.uploads.domain.SendStagedFiles
+import de.markusressel.mkdocseditor.feature.uploads.domain.UploadCompletion
+import de.markusressel.mkdocsrestclient.reservation.ReservationContentAnswer
+import de.markusressel.mkdocsrestclient.resource.ResourceModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.AfterEach
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class SendStagedFilesTest {
+
+    private val owner = UploadOwner("wiki:443", "anna")
+    private val store = FakeStagedUploadStore()
+    private val api = FakeReservationApi()
+    private val completed = mutableListOf<Pair<String, ResourceModel?>>()
+    private var now = 0L
+
+    private val completion = UploadCompletion { upload, resource ->
+        completed += upload.reservationId to resource
+        store.remove(upload.reservationId)
+    }
+
+    @AfterEach
+    fun cleanUp() {
+        store.close()
+    }
+
+    private fun sender(scope: CoroutineScope, maxRunMs: Long = 60_000) = SendStagedFiles(
+        store = store,
+        api = api,
+        registrations = PendingRegistrations(store, api, completion, scope, device = { null }),
+        completion = completion,
+        clock = { now },
+        chunkBytes = 4,
+        maxRunMs = maxRunMs,
+    )
+
+    private fun stage(id: String, bytes: Int = 10, mimeType: String = "image/png", createdAt: Long = 0): StagedUpload =
+        store.add(
+            StagedUpload(reservationId = id, owner = owner, path = id, sha256 = "", size = 0, mimeType = mimeType, createdAt = createdAt),
+            content = ByteArray(bytes) { it.toByte() },
+        )
+
+    @Test
+    fun `a file is registered, sent in chunks, and dropped when the server has it`() = runTest {
+        stage("a")
+
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+
+        assertEquals(listOf(0L to 4L, 4L to 4L, 8L to 2L), api.chunks.map { it.second to it.third })
+        assertEquals("a", completed.single().first)
+        assertNull(store.get("a"))
+        assertTrue(store.directory.listFiles().orEmpty().isEmpty(), "the staged bytes are gone")
+    }
+
+    @Test
+    fun `sending resumes where the server is`() = runTest {
+        stage("a")
+        api.received["a"] = 8
+
+        sender(backgroundScope)(owner)
+
+        assertEquals(listOf(8L to 2L), api.chunks.map { it.second to it.third })
+    }
+
+    @Test
+    fun `images go first, then the oldest`() = runTest {
+        stage("old.pdf", mimeType = "application/pdf", createdAt = 1)
+        stage("new.png", createdAt = 3)
+        stage("old.png", createdAt = 2)
+
+        sender(backgroundScope)(owner)
+
+        assertEquals(listOf("old.png", "new.png", "old.pdf"), completed.map { it.first })
+    }
+
+    @Test
+    fun `without a connection the file stays, and the next run goes on where the server is`() = runTest {
+        stage("a")
+        api.onChunk = { _, offset, _ ->
+            if (offset == 4L) {
+                api.unreachable = true
+                null
+            } else null
+        }
+
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+        assertEquals(4, store.get("a")!!.received)
+
+        api.unreachable = false
+        api.onChunk = null
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+        assertNull(store.get("a"))
+    }
+
+    @Test
+    fun `a chunk at the wrong offset goes on from the server's`() = runTest {
+        stage("a")
+        // the server got a chunk whose answer was lost
+        store.update("a") { it.copy(state = StagedState.Registered, received = 0) }
+        api.received["a"] = 4
+
+        sender(backgroundScope)(owner)
+
+        assertEquals(listOf(0L, 4L, 8L), api.chunks.map { it.second })
+        assertEquals("a", completed.single().first)
+    }
+
+    @Test
+    fun `a hash mismatch starts again from zero, three times at most`() = runTest {
+        stage("a")
+        api.onChunk = { id, offset, length ->
+            if (offset + length >= 10) {
+                api.received[id] = 0
+                ReservationContentAnswer.HashMismatch
+            } else null
+        }
+
+        sender(backgroundScope)(owner)
+
+        assertEquals(4, api.chunks.count { it.second == 0L }, "the first try and three more")
+        val rejected = store.get("a")!!
+        assertEquals(StagedState.Rejected, rejected.state)
+        assertEquals("hash-mismatch", rejected.reason)
+        assertTrue(store.bytesOf(rejected).isFile, "a rejected file keeps its bytes")
+    }
+
+    @Test
+    fun `a reservation the server lost registers again with the same id`() = runTest {
+        stage("a")
+        var lost = true
+        api.onChunk = { _, _, _ ->
+            if (lost) {
+                lost = false
+                ReservationContentAnswer.Refused(404, "not-found", null, null)
+            } else null
+        }
+
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+
+        assertEquals(listOf("a", "a"), api.registrations.flatten().map { it.reservationId })
+        assertNull(store.get("a"))
+    }
+
+    @Test
+    fun `a registration the server rejected, expired or cancelled meanwhile registers again`() = runTest {
+        stage("a")
+        var expired = true
+        api.onChunk = { _, _, _ ->
+            if (expired) {
+                expired = false
+                ReservationContentAnswer.Refused(409, "conflict", "state", "the registration expired")
+            } else null
+        }
+
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+
+        assertEquals(2, api.registrations.size)
+        assertNull(store.get("a"))
+    }
+
+    @Test
+    fun `a folder that became a file rejects the upload`() = runTest {
+        stage("a")
+        api.onChunk = { _, _, _ -> ReservationContentAnswer.Refused(409, "conflict", "parent-is-file", "a folder is a file now") }
+
+        sender(backgroundScope)(owner)
+
+        assertEquals("parent-is-file", store.get("a")!!.reason)
+    }
+
+    @Test
+    fun `a file the server refuses for good is rejected and keeps its bytes`() = runTest {
+        stage("a")
+        api.onChunk = { _, _, _ -> ReservationContentAnswer.Refused(413, "too-large", null, "too large") }
+
+        sender(backgroundScope)(owner)
+
+        assertEquals("too-large", store.get("a")!!.reason)
+        assertEquals(StagedState.Rejected, store.get("a")!!.state)
+    }
+
+    @Test
+    fun `a run stops in time, and the next one resumes`() = runTest {
+        stage("a")
+        api.onChunk = { _, _, _ ->
+            now += 30_000
+            null
+        }
+
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope, maxRunMs = 60_000)(owner))
+        assertEquals(8, store.get("a")!!.received)
+
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope, maxRunMs = 60_000)(owner))
+        assertEquals(listOf(0L, 4L, 8L), api.chunks.map { it.second })
+    }
+
+    @Test
+    fun `a staged file is never dropped without the server's answer`() = runTest {
+        stage("a")
+        api.onChunk = { _, offset, _ -> if (offset == 8L) ReservationContentAnswer.Received(10) else null }
+
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+
+        assertTrue(completed.isEmpty())
+        assertTrue(store.bytesOf(store.get("a")!!).isFile)
+    }
+
+    @Test
+    fun `the files of another account are not sent`() = runTest {
+        stage("a")
+
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(UploadOwner("wiki:443", "bob")))
+
+        assertTrue(api.registrations.isEmpty())
+        assertTrue(api.chunks.isEmpty())
+    }
+}

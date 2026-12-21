@@ -13,6 +13,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 import java.net.SocketTimeoutException
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -53,13 +54,6 @@ class RequestTimeoutsTest {
     }
 
     @Test
-    fun `an upload waits like a transfer`() {
-        val options = requestManager.createUploadRequest("resource/root/a.png/").executionOptions
-        assertEquals(CONNECT_TIMEOUT_MS, options.timeoutInMillisecond)
-        assertEquals(RequestKind.Transfer.readTimeoutMs, options.timeoutReadInMillisecond)
-    }
-
-    @Test
     fun `a quick read waits for a server that needs a few seconds`() = runBlocking<Unit> {
         server.body = "{}"
         server.delayMs = 4_000L
@@ -85,29 +79,27 @@ class RequestTimeoutsTest {
     }
 
     @Test
-    fun `an upload reports its progress up to the whole size`() = runBlocking<Unit> {
+    fun `a chunk of an upload reports its progress up to its length, and sends only its bytes`() = runBlocking<Unit> {
         val content = ByteArray(3 * 1024 * 1024) { it.toByte() }
+        val file = File.createTempFile("staged", ".bin").apply { writeBytes(content) }
         val reported = mutableListOf<Pair<Long, Long>>()
+        server.status = 204
 
-        val result = client.uploadResource("root", "big.bin", content) { done, total ->
-            synchronized(reported) { reported += done to total }
+        try {
+            val result = client.sendReservationContent("r", file, offset = 1024, length = content.size - 2048L, totalSize = content.size.toLong()) { done, total ->
+                synchronized(reported) { reported += done to total }
+            }
+
+            // the test server sends no Reservation-Received, so the answer counts as broken
+            assertNotNull(result.component2())
+            val length = content.size - 2048L
+            assertEquals(length to length, reported.last())
+            assertTrue(reported.size > 10, "progress while the data moves")
+            assertEquals(reported.map { it.first }.sorted(), reported.map { it.first })
+            assertEquals(length.toInt(), server.receivedBodySizes.single())
+        } finally {
+            file.delete()
         }
-
-        assertNull(result.component2())
-        val total = reported.last().second
-        assertTrue(total >= content.size, "the size of the whole request")
-        assertEquals(total, reported.last().first)
-        assertTrue(reported.size > 10, "progress while the data moves")
-        assertEquals(reported.map { it.first }.sorted(), reported.map { it.first })
-        assertTrue(server.receivedBodySizes.single() >= content.size)
-    }
-
-    /** The bug: without a file name the backend read the part as a form value, and refused a large file with 400 */
-    @Test
-    fun `an upload sends the content as a file`() = runBlocking<Unit> {
-        client.uploadResource("root", "big.bin", ByteArray(10))
-
-        assertTrue("filename=\"big.bin\"" in server.receivedBodyStarts.single(), server.receivedBodyStarts.single())
     }
 
     private companion object {

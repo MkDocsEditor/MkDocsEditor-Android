@@ -18,7 +18,6 @@
 
 package de.markusressel.mkdocsrestclient
 
-import com.github.kittinunf.fuel.core.BlobDataPart
 import com.github.kittinunf.fuel.core.Deserializable
 import com.github.kittinunf.fuel.core.FoldableRequestInterceptor
 import com.github.kittinunf.fuel.core.FoldableResponseInterceptor
@@ -30,9 +29,6 @@ import com.github.kittinunf.fuel.core.Request
 import com.github.kittinunf.fuel.core.Response
 import com.github.kittinunf.fuel.core.awaitResponseResult
 import com.github.kittinunf.fuel.core.deserializers.ByteArrayDeserializer
-import com.github.kittinunf.fuel.core.deserializers.StringDeserializer
-import com.github.kittinunf.fuel.core.requests.UploadRequest
-import com.github.kittinunf.fuel.core.requests.upload
 import com.github.kittinunf.fuel.core.response
 import com.github.kittinunf.fuel.coroutines.awaitStringResult
 import com.github.kittinunf.result.Result
@@ -40,7 +36,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.RandomAccessFile
 
 /**
  * A request was made while no backend is configured
@@ -230,43 +229,48 @@ class RequestManager(
     }
 
     /**
-     * Creates an (authenticated) upload request
+     * Sends a part of a file as the body of a PUT, read from the file while it goes out, so a large file never has to
+     * fit into memory. Cancelling the coroutine ends the transfer.
      *
-     * @param url the url
-     * @param urlParameters query parameters
+     * @param offset the first byte of [file] to send
+     * @param length how many bytes to send from there
+     * @param headers more request headers, like `Content-Range`
+     * @param onProgress the bytes of this part sent so far and its length, on a network thread
+     * @return the answer, also when it is an HTTP error; only a request that got no answer fails
      */
-    fun createUploadRequest(
+    suspend fun putFileRange(
         url: String,
-        urlParameters: Parameters = emptyList(),
-    ): UploadRequest {
-        return getAuthenticatedRequest(
-            fuelManager.upload(
-                absoluteUrl(url),
-                method = Method.POST,
-                urlParameters
-            )
-        ).withTimeouts(RequestKind.Transfer).upload()
+        file: File,
+        offset: Long,
+        length: Long,
+        headers: Map<String, String> = emptyMap(),
+        onProgress: (doneBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    ): Result<Response, FuelError> {
+        val request = createRequest(url = url, method = Method.PUT, kind = RequestKind.Transfer)
+            .header("Content-Type" to "application/octet-stream")
+            .body({ FileRangeInputStream(file, offset, length) }, { length })
+        headers.forEach { (name, value) -> request.header(name to value) }
+        request.requestProgress(onProgress)
+        return awaitInterruptible { answerOf(request.response()) }
     }
 
     /**
-     * Uploads a file as the multipart field `file`. Cancelling the coroutine ends the upload.
+     * A request whose answer is read by its status code and headers
      *
-     * @param fileName makes the part a file: without one, the backend reads it as a form value, which it limits to a
-     * few megabytes
-     * @param onProgress the bytes sent so far and the size of the whole request body, on a network thread
+     * @return the answer, also when it is an HTTP error; only a request that got no answer fails
      */
-    suspend fun upload(
-        url: String,
-        blob: ByteArray,
-        fileName: String,
-        onProgress: (doneBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
-    ): Result<String, FuelError> {
-        val request = createUploadRequest(url = url)
-        request.add(
-            BlobDataPart(blob.inputStream().buffered(), name = "file", filename = fileName, contentLength = blob.size.toLong())
+    suspend fun answer(url: String, method: Method, kind: RequestKind = RequestKind.Quick): Result<Response, FuelError> {
+        val request = createRequest(url = url, method = method, kind = kind)
+        return awaitInterruptible { answerOf(request.response()) }
+    }
+
+    private fun answerOf(triple: Triple<Request, Response, Result<ByteArray, FuelError>>): Result<Response, FuelError> {
+        val (_, response, result) = triple
+        // Fuel reports an HTTP error as a failure that holds the answer, a request without one has no status code
+        return result.fold(
+            { Result.success(response) },
+            { error -> if (error.response.statusCode > 0) Result.success(error.response) else Result.error(error) },
         )
-        request.requestProgress(onProgress)
-        return awaitInterruptible { request.response(StringDeserializer()).third }
     }
 
     /**
@@ -356,6 +360,30 @@ const val CONNECT_TIMEOUT_MS = 3_000
 
 private fun Request.withTimeouts(kind: RequestKind): Request =
     timeout(timeout = CONNECT_TIMEOUT_MS).timeoutRead(timeout = kind.readTimeoutMs)
+
+/** [length] bytes of [file] from [offset] on, read as they are sent */
+internal class FileRangeInputStream(file: File, offset: Long, length: Long) : InputStream() {
+    private val access = RandomAccessFile(file, "r").apply { seek(offset) }
+    private var remaining = length
+
+    override fun read(): Int {
+        if (remaining <= 0) return -1
+        val value = access.read()
+        if (value >= 0) remaining--
+        return value
+    }
+
+    override fun read(buffer: ByteArray, off: Int, len: Int): Int {
+        if (remaining <= 0) return -1
+        val read = access.read(buffer, off, minOf(len.toLong(), remaining).toInt())
+        if (read > 0) remaining -= read
+        return read
+    }
+
+    override fun available(): Int = minOf(remaining, Int.MAX_VALUE.toLong()).toInt()
+
+    override fun close() = access.close()
+}
 
 /** `force=true` deletes an item also while clients are connected to it */
 internal fun forceParameter(force: Boolean): List<Pair<String, Any?>> = if (force) listOf("force" to "true") else emptyList()

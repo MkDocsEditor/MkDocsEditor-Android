@@ -38,6 +38,7 @@ import de.markusressel.mkdocseditor.feature.common.ui.compose.TabContentScaffold
 import de.markusressel.mkdocseditor.feature.common.ui.compose.topbar.MkDocsEditorTopAppBar
 import de.markusressel.mkdocseditor.feature.theme.MkDocsEditorTheme
 import de.markusressel.mkdocseditor.util.compose.CombinedPreview
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.SignOutDialog
 
 @Composable
 internal fun BackendConfigEditScreenContent(
@@ -69,6 +70,16 @@ internal fun BackendConfigEditScreenContent(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
+                    if (uiState.stagedFilesOnDelete > 0) {
+                        Text(
+                            text = pluralStringResource(
+                                R.plurals.server_delete_staged,
+                                uiState.stagedFilesOnDelete,
+                                uiState.stagedFilesOnDelete,
+                            ),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -81,6 +92,14 @@ internal fun BackendConfigEditScreenContent(
                     Text(stringResource(R.string.cancel))
                 }
             },
+        )
+    }
+
+    uiState.signOutWaiting?.let { waiting ->
+        SignOutDialog(
+            waiting = waiting,
+            onConfirm = { onUiEvent(UiEvent.SignOutConfirmed) },
+            onDismiss = { onUiEvent(UiEvent.SignOutDismissed) },
         )
     }
 

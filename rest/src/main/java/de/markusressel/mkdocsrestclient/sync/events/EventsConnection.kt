@@ -42,7 +42,7 @@ sealed interface ServerEvent {
     sealed class Change(internal val type: String) : ServerEvent {
         internal companion object {
             /** every change that can be read from a message */
-            val all: List<Change> get() = listOf(TreeChanged, PinsChanged, FeedChanged, SearchHistoryChanged, FeedAudiencesChanged)
+            val all: List<Change> get() = listOf(TreeChanged, PinsChanged, FeedChanged, SearchHistoryChanged, FeedAudiencesChanged, ReservationsChanged)
         }
     }
 
@@ -51,6 +51,9 @@ sealed interface ServerEvent {
     data object FeedChanged : Change("feed-changed")
     data object SearchHistoryChanged : Change("search-history-changed")
     data object FeedAudiencesChanged : Change("feed-audiences-changed")
+
+    /** files on their way to the server were registered, moved or finished, see docs/offline-resources.md */
+    data object ReservationsChanged : Change("reservations-changed")
 }
 
 /**

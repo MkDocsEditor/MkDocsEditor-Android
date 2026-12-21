@@ -27,6 +27,12 @@ class ScopeDirectories(private val table: ScopeTable) {
         return table[directoryKey(backendId, name)] ?: newDirectory().also { table[directoryKey(backendId, name)] = it }
     }
 
+    /** @return the account whose data was used last on a server, empty for none, null if the server was never used */
+    fun lastAccountOf(backendId: Long): String? = table[lastKey(backendId)]
+
+    /** @return the directory of a server and account, without choosing one; null if it has none */
+    fun existingDirectoryOf(backendId: Long, account: String): String? = table[directoryKey(backendId, account)]
+
     /** @return the directories of a server */
     fun directoriesOf(backendId: Long): List<String> = keysOf(backendId).mapNotNull { table[it] }
 

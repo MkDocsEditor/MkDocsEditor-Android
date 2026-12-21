@@ -189,6 +189,8 @@ data class MovedListModel(
 data class ApiErrorDetailsModel(
     val reason: String? = null,
     val path: String? = null,
+    /** the bytes of an upload the server has, when a chunk did not start there (docs/offline-resources.md) */
+    val received: Long? = null,
 )
 
 /**

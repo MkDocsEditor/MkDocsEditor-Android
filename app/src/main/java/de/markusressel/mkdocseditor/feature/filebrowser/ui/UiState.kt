@@ -316,6 +316,9 @@ internal sealed interface BrowserMessage {
     data object NotAvailableOffline : BrowserMessage
     data object RenamedWithoutLinks : BrowserMessage
     data object AudienceChangeFailed : BrowserMessage
+
+    /** a file was added, it goes to the server in the background */
+    data object FileStaged : BrowserMessage
     data class Moved(val newPath: String, val documents: Int) : BrowserMessage
 
     /** a move failed after its dialog was closed */

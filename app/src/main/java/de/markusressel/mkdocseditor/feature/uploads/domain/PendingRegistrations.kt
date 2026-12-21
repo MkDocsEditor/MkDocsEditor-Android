@@ -1,0 +1,225 @@
+package de.markusressel.mkdocseditor.feature.uploads.domain
+
+import com.github.ajalt.timberkt.Timber
+import com.github.kittinunf.fuel.core.FuelError
+import com.github.kittinunf.result.Result
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
+import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocsrestclient.reference.ApiErrorModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationApi
+import de.markusressel.mkdocsrestclient.reservation.ReservationDocumentModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationItemModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationReason
+import de.markusressel.mkdocsrestclient.reservation.ReservationRequestModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationResultModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationState
+import de.markusressel.mkdocsrestclient.resource.ResourceModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** how a registration ended */
+internal sealed interface RegistrationOutcome {
+    /** every file that waited for it got an answer (registered, done or rejected) */
+    data object Registered : RegistrationOutcome
+
+    /** the server refused the session; nothing is sent until the next sign-in */
+    data object SignedOut : RegistrationOutcome
+
+    /** no answer, or an error a later try can get past */
+    data class Failed(val error: Throwable) : RegistrationOutcome
+}
+
+/** what happens to a file the server has: its bytes go into the caches under the final id, then it is dropped */
+internal fun interface UploadCompletion {
+    suspend fun complete(upload: StagedUpload, resource: ResourceModel?)
+}
+
+/**
+ * The gate of section 10 in docs/offline-resources.md (backend): registers the staged files of a server and account
+ * with one `POST /reservations/`, before any document websocket connects. Whoever comes first runs it (a document
+ * session, the text upload, the file upload); the others wait for the same result.
+ *
+ * It opens at once when nothing is staged, which is the normal case. Otherwise it opens after the answer, after
+ * [timeoutMs] or after an error. After a failure or a timeout it stays open until the next successful registration,
+ * a network or session change, or new staging ([reset]), so text sync never depends on files. The registration
+ * itself goes on after a timeout, and its answer is applied when it comes.
+ */
+internal class PendingRegistrations(
+    private val store: StagedUploadStore,
+    private val api: ReservationApi,
+    private val completion: UploadCompletion,
+    private val scope: CoroutineScope,
+    /** sent with each registration, shown to others while the files are on their way */
+    private val device: () -> String?,
+    private val timeoutMs: Long = GATE_TIMEOUT_MS,
+) {
+    private val mutex = Mutex()
+    private val running = mutableMapOf<UploadOwner, Deferred<RegistrationOutcome>>()
+
+    /** owners whose gate stays open after a failure, see [reset] */
+    private val openAfterFailure = mutableSetOf<UploadOwner>()
+
+    /** Waits until the staged files of [owner] are registered, at most [timeoutMs]; opens at once with none */
+    suspend fun awaitRegistered(owner: UploadOwner) {
+        if (!hasStaged(owner)) return
+        val registration = mutex.withLock {
+            if (owner in openAfterFailure) return
+            start(owner)
+        }
+        val outcome = withTimeoutOrNull(timeoutMs) { registration.await() }
+        if (outcome !is RegistrationOutcome.Registered) {
+            Timber.w { "Connecting without the registration of the staged files: ${outcome ?: "no answer in time"}" }
+            mutex.withLock {
+                // an answer that came after the timeout opened the gate the regular way
+                if (!registration.isCompleted || registration.await() !is RegistrationOutcome.Registered) openAfterFailure += owner
+            }
+        }
+    }
+
+    /** Registers the staged files of [owner] and waits for the answer, however long it takes (the file upload) */
+    suspend fun registerNow(owner: UploadOwner): RegistrationOutcome {
+        if (!hasStaged(owner)) return RegistrationOutcome.Registered
+        return mutex.withLock { start(owner) }.await()
+    }
+
+    /** A network or session change, or new staging: the gate waits for the next registration again */
+    suspend fun reset() {
+        mutex.withLock { openAfterFailure.clear() }
+    }
+
+    private fun hasStaged(owner: UploadOwner) = store.ofOwner(owner).any { it.state == StagedState.Staged }
+
+    /** call with [mutex] held: joins a registration that runs, or starts one */
+    private fun start(owner: UploadOwner): Deferred<RegistrationOutcome> =
+        running[owner]?.takeIf { it.isActive } ?: scope.async {
+            val outcome = try {
+                register(owner)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.e(e) { "The registration of the staged files failed" }
+                RegistrationOutcome.Failed(e)
+            }
+            if (outcome is RegistrationOutcome.Registered) mutex.withLock { openAfterFailure -= owner }
+            outcome
+        }.also { running[owner] = it }
+
+    private suspend fun register(owner: UploadOwner): RegistrationOutcome {
+        // files that are staged while this runs wait for the next registration
+        val staged = store.ofOwner(owner).filter { it.state == StagedState.Staged }
+        for (batch in staged.chunked(ReservationApi.MAX_ITEMS_PER_REGISTRATION)) {
+            val outcome = registerBatch(batch)
+            if (outcome !is RegistrationOutcome.Registered) return outcome
+        }
+        return RegistrationOutcome.Registered
+    }
+
+    private suspend fun registerBatch(batch: List<StagedUpload>): RegistrationOutcome {
+        when (val answer = send(batch)) {
+            is Result.Success -> apply(batch, answer.value)
+            is Result.Failure -> {
+                val status = answer.error.response.statusCode
+                if (status == 401) return RegistrationOutcome.SignedOut
+                if (status !in REFUSED_CALL) return RegistrationOutcome.Failed(answer.error)
+                // the server refused the whole call: one file must not keep the others from the server
+                Timber.e(answer.error) { "The server refused a registration of ${batch.size} files" }
+                if (batch.size == 1) {
+                    refuse(batch.single(), answer.error)
+                } else {
+                    batch.forEach { upload ->
+                        val outcome = registerBatch(listOf(upload))
+                        if (outcome !is RegistrationOutcome.Registered) return outcome
+                    }
+                }
+            }
+        }
+        return RegistrationOutcome.Registered
+    }
+
+    private suspend fun send(batch: List<StagedUpload>): Result<List<ReservationResultModel>, FuelError> =
+        api.registerReservations(ReservationRequestModel(device(), batch.map { it.toItem() })).fold(
+            success = { Result.success(it.results) },
+            failure = { Result.error(it) },
+        )
+
+    private suspend fun apply(batch: List<StagedUpload>, results: List<ReservationResultModel>) {
+        val sent = batch.associateBy { it.reservationId }
+        if (results.size != batch.size) Timber.w { "${batch.size} files registered, ${results.size} results" }
+        results.forEach { result ->
+            val upload = sent[result.reservationId] ?: run {
+                Timber.w { "A result for a file that was not registered: ${result.reservationId}" }
+                return@forEach
+            }
+            applyResult(upload, result)
+        }
+    }
+
+    private suspend fun applyResult(sent: StagedUpload, result: ReservationResultModel) {
+        when (result.state) {
+            // the server has the file with this sha256: it never has to be sent
+            ReservationState.DONE -> completion.complete(store.get(sent.reservationId) ?: return, result.resource)
+
+            ReservationState.REGISTERED -> store.update(sent.reservationId) { current ->
+                val placed = current.copy(finalPath = result.path ?: current.finalPath, finalId = result.id ?: current.finalId)
+                // a change since the request (a new actor of a page) needs another registration
+                if (current.revision != sent.revision) placed
+                else placed.copy(state = StagedState.Registered, received = result.received ?: 0, reason = null, message = null)
+            }
+
+            ReservationState.REJECTED -> store.update(sent.reservationId) { current ->
+                when {
+                    current.revision != sent.revision -> current
+                    // it registers again with the page
+                    result.reason == ReservationReason.PAGE_REJECTED -> current
+                    else -> current.copy(state = StagedState.Rejected, reason = result.reason, message = result.message)
+                }
+            }
+
+            else -> Timber.w { "Unknown state of a registered file: ${result.state}" }
+        }
+    }
+
+    /** the server refused the registration of this one file; it stays until the user acts */
+    private fun refuse(upload: StagedUpload, error: FuelError) {
+        val body = ApiErrorModel.parse(error.response.data)
+        store.update(upload.reservationId) { current ->
+            if (current.revision != upload.revision) current
+            else current.copy(
+                state = StagedState.Rejected,
+                reason = body?.details?.reason ?: REASON_REFUSED,
+                message = body?.message ?: error.message,
+            )
+        }
+    }
+
+    companion object {
+        /** the gate opens after this long without an answer */
+        const val GATE_TIMEOUT_MS = 10_000L
+
+        /** set by this client: the server refused the registration as a whole (`400` or `409`) */
+        const val REASON_REFUSED = "refused"
+
+        /** `foreign-reservation` and `changed` (409) and a bad item (400) refuse the whole call, nothing was changed */
+        private val REFUSED_CALL = setOf(400, 409, 413, 422)
+    }
+}
+
+internal fun StagedUpload.toItem() = ReservationItemModel(
+    reservationId = reservationId,
+    type = ReservationItemModel.TYPE_RESOURCE,
+    path = path,
+    sha256 = sha256,
+    size = size,
+    mimeType = mimeType,
+    mode = ReservationItemModel.MODE_CREATE,
+    documents = documents.map {
+        ReservationDocumentModel(id = it.id, epoch = it.epoch, actorId = it.actorId, path = it.path, destination = it.destination)
+    },
+)

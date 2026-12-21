@@ -193,6 +193,7 @@ internal fun BrowserMessage.text(context: Context): String = when (this) {
     BrowserMessage.NotAvailableOffline -> context.getString(R.string.document_not_available_offline)
     BrowserMessage.RenamedWithoutLinks -> context.getString(R.string.renamed_without_links)
     BrowserMessage.AudienceChangeFailed -> context.getString(R.string.feed_audience_change_failed)
+    BrowserMessage.FileStaged -> context.getString(R.string.file_staged)
     is BrowserMessage.Moved -> context.resources.getQuantityString(R.plurals.moved_to, documents, newPath, documents)
     is BrowserMessage.MoveFailed -> context.getString(R.string.move_failed_later, name, context.getString(reason))
 }
