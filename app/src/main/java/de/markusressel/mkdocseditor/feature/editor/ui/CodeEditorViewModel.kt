@@ -82,6 +82,8 @@ import de.markusressel.mkdocseditor.feature.editor.domain.EditorFiles
 import de.markusressel.mkdocseditor.feature.editor.domain.EditorResources
 import de.markusressel.mkdocseditor.feature.editor.domain.ExternalLinkOpener
 import de.markusressel.mkdocseditor.feature.editor.domain.WikiTreeHolder
+import de.markusressel.mkdocseditor.feature.editor.data.ResourcePickerTabStore
+import de.markusressel.mkdocseditor.feature.editor.ui.compose.picker.ResourcePickerTab
 import de.markusressel.mkdocseditor.feature.editor.domain.FormatAction
 import de.markusressel.mkdocseditor.feature.editor.domain.PreviewLinkTarget
 import de.markusressel.mkdocseditor.feature.editor.domain.PreviewLinks
@@ -147,6 +149,7 @@ internal class CodeEditorViewModel @Inject constructor(
     private val wikiTreeHolder: WikiTreeHolder,
     private val editorResources: EditorResources,
     private val imageSizeStore: ImageSizeStore,
+    private val resourcePickerTabStore: ResourcePickerTabStore,
     private val context: Context,
     private val getAuthorshipUseCase: GetAuthorshipUseCase,
     private val createJoinLinkUseCase: CreateJoinLinkUseCase,
@@ -693,14 +696,22 @@ internal class CodeEditorViewModel @Inject constructor(
 
                 is UiEvent.FormatClicked -> editorText.applyFormat(event.action)
                 is UiEvent.InsertLinkClicked -> showPicker(DialogState.LinkPicker(editorText.selectedText, editorText.text), FormatAction.Link)
-                is UiEvent.InsertImageClicked -> showPicker(DialogState.ResourcePicker(editorText.selectedText, imagesOnly = true), FormatAction.Image)
-                is UiEvent.InsertFileReferenceClicked -> showPicker(DialogState.ResourcePicker(editorText.selectedText, imagesOnly = false), null)
+                is UiEvent.InsertImageClicked -> showPicker(
+                    DialogState.ResourcePicker(editorText.selectedText, imagesOnly = true, startTab = resourcePickerTabStore.load()),
+                    FormatAction.Image,
+                )
+                is UiEvent.InsertFileReferenceClicked -> showPicker(
+                    DialogState.ResourcePicker(editorText.selectedText, imagesOnly = false, startTab = resourcePickerTabStore.load()),
+                    null,
+                )
                 is UiEvent.InsertMarkdown -> {
                     dismissCurrentDialog()
                     editorText.insertAtSelection(event.markdown)
                 }
 
                 is UiEvent.UploadFiles -> uploadFiles(event.sectionId, event.uris, event.altText)
+                is UiEvent.AppendImagesPicked -> appendImages(event.uris)
+                is UiEvent.ResourcePickerTabChanged -> resourcePickerTabStore.save(event.tab)
                 is UiEvent.ImageSizeChanged -> {
                     _imageMaxWidth.value = event.maxWidth
                     imageSizeStore.save(event.maxWidth)
@@ -728,7 +739,9 @@ internal class CodeEditorViewModel @Inject constructor(
                     dismissCurrentDialog()
                     editorText.insertAfterSelection(event.markdown)
                 }
-                is UiEvent.PanelUploadClicked -> showDialog(DialogState.ResourcePicker(editorText.selectedText, imagesOnly = false, startOnUpload = true))
+                is UiEvent.PanelUploadClicked -> showDialog(
+                    DialogState.ResourcePicker(editorText.selectedText, imagesOnly = false, startTab = ResourcePickerTab.UPLOAD)
+                )
 
                 is UiEvent.SnackbarActionClicked -> onSnackbarAction(event.snackbar)
                 is UiEvent.StopFollowingClicked -> stopFollowing()
@@ -765,11 +778,28 @@ internal class CodeEditorViewModel @Inject constructor(
         }
     }
 
-    /** uploads files into a section, then inserts the Markdown for them */
-    private suspend fun uploadFiles(sectionId: String, uris: List<Uri>, altText: String) {
+    /** uploads files into the folder of the page, then adds them at its end, without a dialog */
+    private suspend fun appendImages(uris: List<Uri>) {
+        val documentId = session.documentId.value
+        val folder = documentId?.let { wikiTreeHolder.tree.value?.parentOfDocument(it) }
+        if (folder == null) {
+            showMessage(context.getString(R.string.append_images_offline))
+            return
+        }
+        uploadFiles(folder.id, uris, altText = "", append = true)
+    }
+
+    /**
+     * Uploads files into a section, then inserts the Markdown for them
+     *
+     * @param append adds them at the end of the page instead of at the cursor, and leaves an open dialog alone
+     */
+    private suspend fun uploadFiles(sectionId: String, uris: List<Uri>, altText: String, append: Boolean = false) {
         val tree = wikiTreeHolder.tree.value ?: return
         val document = tree.documentById(session.documentId.value ?: return) ?: return
         val section = tree.section(sectionId) ?: return
+        // one upload at a time: both ways share the progress
+        if (uiState.value.uploading) return
         _uiState.update { old -> old.copy(uploading = true) }
         // lazy: the job is known before it reports progress
         val job = viewModelScope.async(start = CoroutineStart.LAZY) {
@@ -791,10 +821,13 @@ internal class CodeEditorViewModel @Inject constructor(
         result.failure?.let { showMessage(context.getString(R.string.upload_failed, context.getString(it))) }
         if (result.snippets.isEmpty()) return
 
-        dismissCurrentDialog()
-        if (result.snippets.size == 1) {
+        if (append) {
+            editorText.appendParagraphs(result.snippets)
+        } else if (result.snippets.size == 1) {
+            dismissCurrentDialog()
             editorText.insertAtSelection(result.snippets.single())
         } else {
+            dismissCurrentDialog()
             editorText.insertSnippets(result.snippets)
         }
         // show the new files in the tree (pickers, preview)
@@ -1669,6 +1702,11 @@ internal class CodeEditorViewModel @Inject constructor(
 
         data class UploadFiles(val sectionId: String, val uris: List<Uri>, val altText: String) : UiEvent()
 
+        /** files picked to upload into the folder of the page and to add at its end */
+        data class AppendImagesPicked(val uris: List<Uri>) : UiEvent()
+
+        data class ResourcePickerTabChanged(val tab: ResourcePickerTab) : UiEvent()
+
         /** @param maxWidth the width limit of inserted images, null for their original size */
         data class ImageSizeChanged(val maxWidth: Int?) : UiEvent()
         data object CancelUploadClicked : UiEvent()
@@ -1733,9 +1771,13 @@ internal class CodeEditorViewModel @Inject constructor(
 
         /**
          * @param selection the selected text, which becomes the alt text
-         * @param startOnUpload open the upload tab first
+         * @param startTab the tab shown first
          */
-        data class ResourcePicker(val selection: String, val imagesOnly: Boolean, val startOnUpload: Boolean = false) : DialogState
+        data class ResourcePicker(
+            val selection: String,
+            val imagesOnly: Boolean,
+            val startTab: ResourcePickerTab = ResourcePickerTab.WIKI,
+        ) : DialogState
 
         /** the links and files of the page, and the pages that link to it */
         data class PageReferencesPanel(val data: PageReferences = PageReferences()) : DialogState

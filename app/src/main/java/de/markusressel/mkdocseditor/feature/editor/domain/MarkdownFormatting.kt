@@ -277,6 +277,18 @@ object MarkdownFormatting {
     }
 
     /**
+     * Appends snippets at the end of [text], each as a paragraph of its own, without moving the selection
+     */
+    fun appendParagraphs(text: String, selectionStart: Int, selectionEnd: Int, snippets: List<String>): FormatEdit {
+        val separator = when {
+            text.isEmpty() || text.endsWith("\n\n") -> ""
+            text.endsWith("\n") -> "\n"
+            else -> "\n\n"
+        }
+        return FormatEdit(text + separator + snippets.joinToString("\n\n") + "\n", selectionStart, selectionEnd)
+    }
+
+    /**
      * Makes a link target safe to put into `(...)`: spaces and parentheses would end it
      */
     fun escapeLinkTarget(target: String): String = buildString {

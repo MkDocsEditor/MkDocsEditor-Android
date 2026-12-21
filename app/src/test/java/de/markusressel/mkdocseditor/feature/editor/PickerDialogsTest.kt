@@ -13,6 +13,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.picker.LinkPickerDialog
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.picker.ResourcePickerDialog
+import de.markusressel.mkdocseditor.feature.editor.ui.compose.picker.ResourcePickerTab
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTreeTest.Companion.doc
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTreeTest.Companion.res
@@ -50,6 +51,7 @@ class PickerDialogsTest {
 
     private val inserted = mutableListOf<String>()
     private val uploads = mutableListOf<Triple<String, List<Uri>, String>>()
+    private val tabChanges = mutableListOf<ResourcePickerTab>()
 
     private fun linkPicker(selection: String = "", tree: WikiTree = this.tree) = composeRule.setContent {
         MkDocsEditorTheme {
@@ -73,6 +75,7 @@ class PickerDialogsTest {
         selection: String = "",
         maxWidth: Int? = null,
         imageWidths: Map<String, Int> = emptyMap(),
+        startTab: ResourcePickerTab = ResourcePickerTab.WIKI,
     ) = composeRule.setContent {
         MkDocsEditorTheme {
             ResourcePickerDialog(
@@ -89,8 +92,18 @@ class PickerDialogsTest {
                 imageMaxWidth = maxWidth,
                 onImageMaxWidthChange = { chosenWidth = it },
                 imageWidthLoader = { imageWidths[it.name] },
+                startTab = startTab,
+                onTabChange = { tabChanges += it },
             )
         }
+    }
+
+    @Test
+    fun `the image picker opens on the tab used last, and tells when the user switches`() {
+        resourcePicker(startTab = ResourcePickerTab.UPLOAD)
+        composeRule.onNodeWithTag("upload-choose").assertExists()
+        composeRule.onNodeWithText("In the wiki").performClick()
+        assertEquals(listOf(ResourcePickerTab.WIKI), tabChanges)
     }
 
     @Test

@@ -150,4 +150,16 @@ class MarkdownFormattingTest {
         assertEquals(FormatEdit("![a](a.png)", 11), MarkdownFormatting.insertSnippets("", 0, listOf("![a](a.png)")))
         assertEquals(FormatEdit("x\n![a](a.png)\n", 13), MarkdownFormatting.insertSnippets("x\n\n", 2, listOf("![a](a.png)")))
     }
+
+    @Test
+    fun `appended images are paragraphs of their own at the end, and the cursor stays`() {
+        val images = listOf("![a](a.png)", "![b](b.png)")
+        assertEquals(
+            FormatEdit("intro\n\n![a](a.png)\n\n![b](b.png)\n", 2, 4),
+            MarkdownFormatting.appendParagraphs("intro", 2, 4, images),
+        )
+        assertEquals(FormatEdit("intro\n\n![a](a.png)\n", 0), MarkdownFormatting.appendParagraphs("intro\n", 0, 0, images.take(1)))
+        assertEquals(FormatEdit("intro\n\n![a](a.png)\n", 0), MarkdownFormatting.appendParagraphs("intro\n\n", 0, 0, images.take(1)))
+        assertEquals(FormatEdit("![a](a.png)\n", 0), MarkdownFormatting.appendParagraphs("", 0, 0, images.take(1)))
+    }
 }
