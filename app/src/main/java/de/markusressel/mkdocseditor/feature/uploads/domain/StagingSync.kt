@@ -30,7 +30,7 @@ internal class StagingListener(
     /** the server and account of the page's copy */
     private val owner: () -> UploadOwner,
     private val store: StagedUploadStore,
-    /** files have to register again: the gate waits for it */
+    /** files have to register again: the gate waits for them, and a run sends them now */
     private val onRestaged: suspend () -> Unit,
     private val scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO,

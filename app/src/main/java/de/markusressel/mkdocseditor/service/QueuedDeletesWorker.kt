@@ -20,6 +20,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocseditor.feature.uploads.domain.QueuedDeletesOutcome
 import de.markusressel.mkdocseditor.feature.uploads.domain.SendQueuedDeletes
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -159,6 +160,7 @@ internal class QueuedDeletesScheduler(
     private val owner: suspend () -> UploadOwner?,
     private val work: DeleteWork,
     private val retriggers: Flow<Unit>,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     fun start(scope: CoroutineScope) {
         scope.launch {
@@ -179,6 +181,6 @@ internal class QueuedDeletesScheduler(
 
     private suspend fun hasQueued(): Boolean {
         val owner = owner() ?: return false
-        return withContext(Dispatchers.IO) { store.ofOwner(owner).any { it.isDue(Long.MAX_VALUE) } }
+        return withContext(io) { store.ofOwner(owner).any { it.isDue(Long.MAX_VALUE) } }
     }
 }

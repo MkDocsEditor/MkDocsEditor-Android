@@ -1,14 +1,20 @@
 package de.markusressel.mkdocseditor.service
 
-import androidx.work.ExistingWorkPolicy
 import com.github.kittinunf.fuel.core.FuelError
 import com.github.kittinunf.result.Result
+import de.markusressel.mkdocseditor.feature.uploads.FakeReservationApi
 import de.markusressel.mkdocseditor.feature.uploads.FakeStagedUploadStore
+import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.feature.uploads.domain.OwnStagedFiles
+import de.markusressel.mkdocseditor.feature.uploads.domain.StagingListener
 import de.markusressel.mkdocsrestclient.reservation.ReservationModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
+import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
+import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.TestScope
@@ -17,6 +23,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterEach
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -34,12 +41,16 @@ class StagedFilesSchedulerTest {
     private var resets = 0
 
     private class FakeUploadWork : UploadWork {
-        var running = false
-        val enqueued = mutableListOf<ExistingWorkPolicy>()
-        override suspend fun isRunning() = running
-        override fun enqueue(policy: ExistingWorkPolicy) {
-            enqueued += policy
-        }
+        val calls = mutableListOf<String>()
+        override suspend fun request() { calls += NOW }
+        override fun ensure() { calls += ENSURE }
+        override fun requestAfter(delayMs: Long) { calls += "after $delayMs" }
+        override suspend fun endRun(id: UUID) = error("only a run ends itself")
+    }
+
+    private companion object {
+        const val NOW = "now"
+        const val ENSURE = "ensure"
     }
 
     @AfterEach
@@ -58,43 +69,76 @@ class StagedFilesSchedulerTest {
             reservationsChanged = reservationsChanged,
             listReservations = { reservations },
             io = dispatcher,
-        ).also { it.start(kotlinx.coroutines.CoroutineScope(backgroundScope.coroutineContext + dispatcher)) }
+        ).also { it.start(CoroutineScope(backgroundScope.coroutineContext + dispatcher)) }
     }
 
     private fun stage(id: String, state: StagedState = StagedState.Staged, reason: String? = null): StagedUpload =
         store.add(StagedUpload(reservationId = id, owner = owner, path = id, sha256 = "", size = 0, mimeType = "image/png", state = state, reason = reason), content = id.toByteArray())
 
     @Test
-    fun `a new file starts a run at once, replacing one that waits for its next try`() = runTest {
+    fun `a new file asks for a run, also one after a run that is past it`() = runTest {
         scheduler()
 
         stage("a")
+        stage("b")
 
-        assertEquals(listOf(ExistingWorkPolicy.REPLACE), work.enqueued)
+        assertEquals(listOf(NOW, NOW), work.calls)
     }
 
     @Test
-    fun `a new file leaves a run that sends right now alone, it registers the file when it is through`() = runTest {
-        work.running = true
+    fun `files a run stages again do not ask for another run after it`() = runTest {
+        stage("full", StagedState.Rejected, reason = "quota")
+        stage("lost", StagedState.Registered)
         scheduler()
+        work.calls.clear()
 
-        stage("a")
+        store.update("full") { it.restaged() }
+        store.update("lost") { it.restaged() }
 
-        assertEquals(listOf(ExistingWorkPolicy.KEEP), work.enqueued)
+        assertEquals(setOf(ENSURE), work.calls.toSet())
     }
 
     @Test
-    fun `try now replaces a run that waits, never one that sends`() = runTest {
+    fun `a rejected file the user tries again asks for a run, also one after a run that is past it`() = runTest {
+        stage("a", StagedState.Rejected, reason = "invalid-name")
+        val scheduler = scheduler()
+        val files = OwnStagedFiles(store, { owner }, { scheduler.sendNow() }, FakeReservationApi())
+        work.calls.clear()
+
+        files.retry("a")
+
+        assertTrue(NOW in work.calls)
+        assertEquals(1, resets)
+    }
+
+    @Test
+    fun `files of a page with a new lineage ask for a run, also one after a run that is past them`() = runTest {
+        val linked = stage("a", StagedState.Registered)
+        store.update(linked.reservationId) { it.copy(documents = listOf(LinkingPage("page", "e1", "actor-1", "index.md", "a"))) }
+        val scheduler = scheduler()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val listener = StagingListener(
+            listener = object : AutomergeDocumentSyncManager.Listener {}, documentId = "page", owner = { owner }, store = store,
+            onRestaged = { scheduler.sendNow() }, scope = CoroutineScope(backgroundScope.coroutineContext + dispatcher), io = dispatcher,
+        )
+        work.calls.clear()
+
+        listener.onLineageChanged(CopyLineage("actor-2", "e2"))
+
+        assertTrue(NOW in work.calls)
+        assertEquals(1, resets)
+    }
+
+    @Test
+    fun `try now asks for a run at once`() = runTest {
         stage("a", StagedState.Registered)
         val scheduler = scheduler()
-        work.enqueued.clear()
+        work.calls.clear()
 
         scheduler.sendNow()
-        work.running = true
-        scheduler.sendNow()
 
-        assertEquals(listOf(ExistingWorkPolicy.REPLACE, ExistingWorkPolicy.KEEP), work.enqueued)
-        assertEquals(2, resets)
+        assertEquals(listOf(NOW), work.calls)
+        assertEquals(1, resets)
     }
 
     @Test
@@ -103,7 +147,7 @@ class StagedFilesSchedulerTest {
 
         scheduler()
 
-        assertEquals(listOf(ExistingWorkPolicy.KEEP), work.enqueued)
+        assertEquals(listOf(ENSURE), work.calls)
     }
 
     @Test
@@ -113,12 +157,12 @@ class StagedFilesSchedulerTest {
 
         retriggers.emit(Unit)
         assertEquals(1, resets)
-        assertTrue(work.enqueued.isEmpty(), "a file rejected for good does not wait for the server")
+        assertTrue(work.calls.isEmpty(), "a file rejected for good does not wait for the server")
 
         stage("full", StagedState.Rejected, reason = "quota")
-        work.enqueued.clear()
+        work.calls.clear()
         retriggers.emit(Unit)
-        assertEquals(listOf(ExistingWorkPolicy.REPLACE), work.enqueued)
+        assertEquals(listOf(NOW), work.calls)
     }
 
     @Test
@@ -127,7 +171,7 @@ class StagedFilesSchedulerTest {
         stage("expired", StagedState.Registered)
         stage("staged")
         scheduler()
-        work.enqueued.clear()
+        work.calls.clear()
         reservations = Result.success(
             listOf(
                 ReservationModel("moved", path = "neu/moved", id = "id-neu", state = ReservationState.REGISTERED),
@@ -143,7 +187,7 @@ class StagedFilesSchedulerTest {
         assertEquals(StagedState.Staged, store.get("expired")!!.state)
         assertEquals(1, store.get("expired")!!.revision)
         assertEquals(null, store.get("staged")!!.finalPath, "only registered files follow the list")
-        assertEquals(listOf(ExistingWorkPolicy.REPLACE), work.enqueued.distinct())
+        assertTrue(NOW in work.calls)
     }
 
     @Test
@@ -156,13 +200,6 @@ class StagedFilesSchedulerTest {
 
         assertEquals(null, store.get("a")!!.finalPath)
         assertEquals(StagedState.Registered, store.get("a")!!.state)
-    }
-
-    @Test
-    fun `a run out of time is followed by a fresh one, after it ended`() = runTest {
-        scheduler().continueLater()
-
-        assertEquals(listOf(ExistingWorkPolicy.APPEND_OR_REPLACE), work.enqueued)
     }
 
     @Test

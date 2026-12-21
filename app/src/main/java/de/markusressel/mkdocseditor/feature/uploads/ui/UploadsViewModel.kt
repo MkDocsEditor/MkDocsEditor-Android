@@ -16,7 +16,6 @@ import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
 import de.markusressel.mkdocseditor.feature.uploads.domain.OtherAccountFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.OtherAccountsFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.OwnStagedFiles
-import de.markusressel.mkdocseditor.service.StagedFilesScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -78,7 +77,6 @@ internal class UploadsViewModel(
         files: OwnStagedFiles,
         otherAccounts: OtherAccountsFiles,
         store: StagedUploadStore,
-        scheduler: StagedFilesScheduler,
         exporter: ContentResolverFileExporter,
         deleteActions: QueuedDeleteActions,
     ) : this(
@@ -87,10 +85,7 @@ internal class UploadsViewModel(
         queuedDeletes = deleteActions.deletes,
         actions = object : Actions {
             override suspend fun retry(reservationId: String) = files.retry(reservationId)
-            override suspend fun tryNow(reservationId: String) {
-                files.tryNow(reservationId)
-                scheduler.sendNow()
-            }
+            override suspend fun tryNow(reservationId: String) = files.tryNow(reservationId)
             override suspend fun discard(reservationId: String) = files.discard(reservationId)
             override suspend fun discardOtherAccount(files: OtherAccountFiles) = otherAccounts.discard(files)
             override suspend fun deleteAnyway(id: Long) = deleteActions.deleteAnyway(id)

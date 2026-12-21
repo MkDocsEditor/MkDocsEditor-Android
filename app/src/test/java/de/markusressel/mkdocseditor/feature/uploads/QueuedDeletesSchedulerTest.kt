@@ -5,13 +5,11 @@ import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteState
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocseditor.service.DeleteWork
 import de.markusressel.mkdocseditor.service.QueuedDeletesScheduler
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import java.util.Date
 import kotlin.test.Test
@@ -23,14 +21,18 @@ class QueuedDeletesSchedulerTest {
 
     private val anna = UploadOwner("wiki:443", "anna")
     private val store = FakeQueuedDeleteStore()
-    // the check for waiting deletes runs on Dispatchers.IO
-    private val enqueued = java.util.concurrent.CopyOnWriteArrayList<String>()
+    private val enqueued = mutableListOf<String>()
     private val retriggers = MutableSharedFlow<Unit>()
     private val work = object : DeleteWork {
         override suspend fun request() { enqueued += "now" }
         override fun requestAt(time: Long) { enqueued += "at $time" }
     }
-    private val scheduler = QueuedDeletesScheduler(store, owner = { anna }, work = work, retriggers = retriggers)
+
+    private fun TestScope.startScheduler() {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        QueuedDeletesScheduler(store, owner = { anna }, work = work, retriggers = retriggers, io = dispatcher)
+            .start(CoroutineScope(backgroundScope.coroutineContext + dispatcher))
+    }
 
     private fun delete(resourceId: String) = QueuedDelete(
         owner = anna, resourceId = resourceId, path = "$resourceId.jpg", name = "$resourceId.jpg", sha256 = null,
@@ -39,7 +41,7 @@ class QueuedDeletesSchedulerTest {
 
     @Test
     fun `a new delete starts the work, the worker's own changes do not`() = runTest {
-        scheduler.start(kotlinx.coroutines.CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler)))
+        startScheduler()
 
         val first = store.add(delete("r1"))
         assertEquals(1, enqueued.size)
@@ -58,14 +60,13 @@ class QueuedDeletesSchedulerTest {
 
     @Test
     fun `a new network starts the work only while deletes wait`() = runTest {
-        scheduler.start(kotlinx.coroutines.CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler)))
+        startScheduler()
 
         retriggers.emit(Unit)
         assertEquals(0, enqueued.size)
 
         store.add(delete("r1"))
         retriggers.emit(Unit)
-        withContext(Dispatchers.Default) { withTimeout(5_000) { while (enqueued.size < 2) delay(10) } }
         assertEquals(2, enqueued.size)
     }
 }

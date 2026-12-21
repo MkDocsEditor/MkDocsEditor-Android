@@ -87,6 +87,7 @@ internal object UploadsModule {
     ): SendStagedFiles = SendStagedFiles(store, restClient, registrations, completion)
 
     @Provides
+    @Singleton
     fun provideUploadWork(work: WorkManagerUploadWork): UploadWork = work
 
     @OptIn(ExperimentalCoroutinesApi::class)
