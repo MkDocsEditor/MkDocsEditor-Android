@@ -35,12 +35,12 @@ internal fun folderDocuments(tree: WikiTree, section: SectionData, recursive: Bo
  *
  * @param path the path in the wiki (`a/b/page.md`, `a/b` for a folder, empty for the whole wiki)
  * @param changed the last change, ISO 8601
- * @param url the published address
+ * @param id the page, or the folder for the head of the contents page: the header links to it in the web client
  */
-internal data class PrintHeader(val title: String, val path: String, val changed: String? = null, val url: String? = null) {
+internal data class PrintHeader(val title: String, val path: String, val changed: String? = null, val id: String? = null) {
     fun toJson(): JSONObject = JSONObject().put("title", title).put("path", path).apply {
         changed?.let { put("changed", it) }
-        url?.let { put("url", it) }
+        id?.let { put("id", it) }
     }
 }
 
@@ -66,7 +66,7 @@ internal data class UnavailablePage(val title: String, val reason: UnavailableRe
  * @param subfolders whether some of them are in subfolders
  * @param overPages whether [allPages] is above [FOLDER_PRINT_MAX_PAGES]; with [subfolders], only the first level was
  * collected then
- * @param wikiUrl the published address of the wiki: links to pages that are not printed point there
+ * @param links where the headers and links to pages and files that are not printed go
  * @param resourceLoader the images and stills of 3D models of all pages, by their path from the top of the wiki
  * @param resources closed when the print has ended
  */
@@ -79,7 +79,7 @@ internal class FolderPrint(
     val allPages: Int,
     val subfolders: Boolean,
     val overPages: Boolean,
-    val wikiUrl: String?,
+    val links: PrintLinks,
     val resourceLoader: PreviewResourceLoader,
     private val resources: AutoCloseable,
 ) : AutoCloseable {
@@ -96,7 +96,7 @@ internal class FolderPrint(
         val options = JSONObject()
             .put("folder", folder.toJson())
             .put("pages", list)
-        wikiUrl?.let { options.put("wikiUrl", it) }
+        links.putInto(options)
         return options.toString()
     }
 

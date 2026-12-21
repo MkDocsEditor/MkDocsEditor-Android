@@ -6,7 +6,6 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigUseCase
 import de.markusressel.mkdocseditor.feature.editor.domain.EditorResources
-import de.markusressel.mkdocseditor.feature.common.data.WebClientLinks
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
 import de.markusressel.mkdocseditor.feature.filebrowser.data.withPending
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.LoadWikiTreeUseCase
@@ -57,7 +56,6 @@ internal class PrintFolderUseCase @Inject constructor(
         progress(0, documents.size)
         val texts = textSource.loadFolder(documents, origin) { progress(it, documents.size) }
 
-        val pageUrl = { documentId: String -> backendConfig?.webClientUrl?.let { WebClientLinks.document(it, documentId) } }
         val pages = documents.mapNotNull { document ->
             val text = texts.texts[document.id] ?: return@mapNotNull null
             FolderPrintPage(
@@ -67,7 +65,7 @@ internal class PrintFolderUseCase @Inject constructor(
                     title = document.shownTitle,
                     path = tree.pathOf(WikiItem.Document(document)),
                     changed = document.modtime.time.takeIf { it > 0 }?.let { document.modtime.toInstant().toString() },
-                    url = pageUrl(document.id),
+                    id = document.id,
                 ),
                 firstLevel = document.id in firstLevelIds,
             )
@@ -82,7 +80,8 @@ internal class PrintFolderUseCase @Inject constructor(
                 folder = PrintHeader(
                     title = title,
                     path = tree.pathOf(section),
-                    url = tree.indexOf(section)?.let { pageUrl(it.id) },
+                    // the contents page links to <web client>/section/<id>
+                    id = section.id,
                 ),
                 pages = pages,
                 unavailable = texts.unavailable.map { (document, reason) ->
@@ -91,7 +90,7 @@ internal class PrintFolderUseCase @Inject constructor(
                 allPages = all.size,
                 subfolders = subfolders,
                 overPages = overPages,
-                wikiUrl = null,
+                links = PrintLinks.of(backendConfig?.webClientUrl, tree),
                 resourceLoader = resources.previewResourceLoader(
                     tree = MutableStateFlow(tree),
                     pending = pending,

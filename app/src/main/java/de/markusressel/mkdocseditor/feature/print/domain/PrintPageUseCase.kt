@@ -6,7 +6,6 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigUseCase
 import de.markusressel.mkdocseditor.feature.editor.domain.EditorResources
-import de.markusressel.mkdocseditor.feature.common.data.WebClientLinks
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.filebrowser.data.withPending
@@ -69,8 +68,7 @@ internal class PrintPageUseCase @Inject constructor(
                 fileName = document.name,
                 pagePath = fullTree.pathOf(WikiItem.Document(document)),
                 changed = document.modtime.time.takeIf { it > 0 }?.let { document.modtime.toInstant().toString() },
-                url = backendConfig?.webClientUrl?.let { WebClientLinks.document(it, document.id) },
-                wikiUrl = null,
+                links = PrintLinks.of(backendConfig?.webClientUrl, fullTree),
                 resourceLoader = resources.previewResourceLoader(
                     tree = MutableStateFlow(fullTree),
                     pending = pending,

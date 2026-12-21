@@ -60,13 +60,13 @@ class FolderPrintTest {
     ) = FolderPrint(
         sectionId = "s-kitchen",
         title = "Kitchen",
-        folder = PrintHeader("Kitchen", "Kitchen", url = "https://wiki.example/Kitchen/"),
+        folder = PrintHeader("Kitchen", "Kitchen", id = "s-kitchen"),
         pages = pages,
         unavailable = unavailable,
         allPages = allPages,
         subfolders = subfolders,
         overPages = overPages,
-        wikiUrl = "https://wiki.example/",
+        links = PrintLinks("https://wiki.example/", mapOf("Garden/Beans.md" to PrintLinkTarget("document", "d-beans"))),
         resourceLoader = PreviewResourceLoader { null },
         resources = AutoCloseable {},
     )
@@ -143,8 +143,9 @@ class FolderPrintTest {
         val options = JSONObject(print(listOf(page("a"), page("b"), page("c"))).optionsJson(listOf(0, 2)))
 
         assertEquals("Kitchen", options.getJSONObject("folder").getString("title"))
-        assertEquals("https://wiki.example/Kitchen/", options.getJSONObject("folder").getString("url"))
-        assertEquals("https://wiki.example/", options.getString("wikiUrl"))
+        assertEquals("s-kitchen", options.getJSONObject("folder").getString("id"))
+        assertEquals("https://wiki.example/", options.getString("webClientUrl"))
+        assertEquals("d-beans", options.getJSONObject("linkTargets").getJSONObject("Garden/Beans.md").getString("id"))
         val pages = options.getJSONArray("pages")
         assertEquals(2, pages.length())
         assertEquals(2, pages.getJSONObject(1).getInt("index"))

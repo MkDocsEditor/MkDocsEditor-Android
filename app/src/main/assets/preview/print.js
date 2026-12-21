@@ -17,10 +17,24 @@
     return String((error && error.stack) || error)
   }
 
+  /**
+   * The link options of the renderer (PrintLinks): a function can't come in as JSON, so linkTarget answers from the
+   * linkTargets the app sends, {type, id} by the path from the top of the wiki.
+   */
+  function links(options) {
+    var targets = options.linkTargets || {}
+    return {
+      webClientUrl: options.webClientUrl || undefined,
+      linkTarget: function (path) {
+        return Object.prototype.hasOwnProperty.call(targets, path) ? targets[path] : null
+      },
+    }
+  }
+
   window.MkDocsPrint = {
     /**
      * @param source the markdown of the page
-     * @param options header ({title, path, changed, url}), wikiUrl and pagePath of prepareForPrint
+     * @param options header ({title, path, changed, id}) and pagePath of prepareForPrint, webClientUrl and linkTargets
      */
     start: function (source, options) {
       var root = document.getElementById('content')
@@ -30,12 +44,14 @@
         bridge.failed(describe(e))
         return
       }
+      var link = links(options)
       MkDocsRenderer.prepareForPrint(root, {
         resolveImage: samePath,
         modelStill: samePath,
         header: options.header,
-        wikiUrl: options.wikiUrl || undefined,
         pagePath: options.pagePath,
+        webClientUrl: link.webClientUrl,
+        linkTarget: link.linkTarget,
       }).then(ready, fail)
     },
 
@@ -61,8 +77,8 @@
     /**
      * Prints the pages of addPage that the options list, in their order, behind a contents page.
      *
-     * @param options folder ({title, path, url}), pages ([{index, header}], index the place in the order of addPage)
-     * and wikiUrl
+     * @param options folder ({title, path, id}), pages ([{index, header}], index the place in the order of addPage),
+     * webClientUrl and linkTargets
      */
     printFolder: function (options) {
       var printed = options.pages.map(function (page) {
@@ -77,12 +93,14 @@
       var single = document.getElementById('content')
       if (single) single.remove()
       stop = new AbortController()
+      var link = links(options)
       MkDocsRenderer.prepareFolderForPrint({
         resolveImage: samePath,
         modelStill: samePath,
         folder: options.folder,
         pages: printed,
-        wikiUrl: options.wikiUrl || undefined,
+        webClientUrl: link.webClientUrl,
+        linkTarget: link.linkTarget,
         onProgress: function (done, total) {
           bridge.progress(done, total)
         },
