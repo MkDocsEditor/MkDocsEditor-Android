@@ -102,6 +102,25 @@ class WikiScope @Inject constructor(
         return WaitingForSync(pages, files)
     }
 
+    /**
+     * The files other accounts staged on a server, which this account only sees as a count (section 16 of
+     * docs/offline-resources.md in the backend). Reads their scopes without selecting them.
+     *
+     * @return the number of files by account, only accounts with some
+     */
+    @Synchronized
+    fun otherAccountsFiles(backendId: Long, origin: String, account: String): Map<String, Int> =
+        directories.accountsOf(backendId).filterKeys { it != account }
+            .mapValues { (other, directory) -> ScopeStagedFiles.of(storeOf(directory), origin, other) }
+            .filterValues { it > 0 }
+
+    /** Deletes the staged files of another account on a server, after the user was warned that they are lost for it */
+    @Synchronized
+    fun discardOtherAccountFiles(backendId: Long, origin: String, account: String) {
+        val directory = directories.existingDirectoryOf(backendId, account) ?: return
+        ScopeStagedFiles.forgetAccount(storeOf(directory), stagingDirectoryOf(directory), origin, account)
+    }
+
     /** @return how many files on their way to the server removing this server would lose */
     @Synchronized
     fun stagedFiles(backendId: Long, origin: String?): Int {
@@ -205,6 +224,17 @@ internal object ScopeStagedFiles {
         val own = ownStores.sumOf { StagedUploadPersistenceManager.countIn(it, origin = null, account = null) }
         val shared = origin?.let { StagedUploadPersistenceManager.countIn(existing, it, account = null) } ?: 0
         return (own + shared).toInt()
+    }
+
+    /** all files of [account] on [origin], also those rejected for good */
+    fun of(store: BoxStore, origin: String, account: String): Int =
+        StagedUploadPersistenceManager.countIn(store, origin, account).toInt()
+
+    /** the files of one account on one server, and only bytes no other file has */
+    fun forgetAccount(store: BoxStore, stagingDirectory: File, origin: String, account: String) {
+        StagedUploadPersistenceManager.deleteIn(store, origin, account)
+            .filterNot { StagedUploadPersistenceManager.referencesBlob(store, it) }
+            .forEach { File(stagingDirectory, it).delete() }
     }
 
     /** a scope of its own: all of its files and bytes */

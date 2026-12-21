@@ -211,6 +211,17 @@
     <string name="uploads_saved">File saved</string>
     <string name="uploads_save_failed">The file could not be saved</string>
     <string name="uploads_open_page">Open %1$s</string>
+    <plurals name="uploads_other_account">
+        <item quantity="one">%1$d file of another account (%2$s) is waiting.</item>
+        <item quantity="other">%1$d files of another account (%2$s) are waiting.</item>
+    </plurals>
+    <string name="uploads_other_account_hint">They go to the server when %1$s signs in on this device again.</string>
+    <string name="uploads_other_account_discard_title">Discard the files of %1$s?</string>
+    <plurals name="uploads_other_account_discard_message">
+        <item quantity="one">%1$d file is not uploaded and will be lost for %2$s. This cannot be undone.</item>
+        <item quantity="other">%1$d files are not uploaded and will be lost for %2$s. This cannot be undone.</item>
+    </plurals>
+    <string name="uploads_other_account_discard_confirm">Discard for good</string>
     <string name="file_staged">Added. The file goes to the server in the background, also when it can only be reached later.</string>
     <string name="transfer_uploading">Uploading %1$s</string>
     <string name="transfer_downloading">Downloading %1$s</string>
@@ -518,6 +529,7 @@
     <string name="move_preview_config">mkdocs.yml</string>
     <string name="move_preview_line">Line %1$d</string>
     <string name="move_error_exists">An item with this name already exists there.</string>
+    <string name="move_error_reserved">%1$s is reserved for a file that is still uploading.</string>
     <string name="move_error_invalid_name">This name is not allowed. Use a plain file name without "/" or a leading dot.</string>
     <string name="move_error_blacklisted">The server hides items with this name.</string>
     <string name="move_error_into_itself">A folder cannot be moved into itself.</string>

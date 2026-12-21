@@ -17,7 +17,7 @@ import de.markusressel.mkdocseditor.feature.theme.MkDocsEditorTheme
 import de.markusressel.mkdocseditor.feature.uploads.domain.UploadsBadge
 import de.markusressel.mkdocseditor.util.compose.CombinedPreview
 
-/** opens the uploads screen; the badge counts the files on their way, red while one of them needs the user */
+/** opens the uploads screen; the badge counts the own files on their way, red while one of them needs the user */
 @Composable
 internal fun UploadsAction(
     modifier: Modifier = Modifier,
@@ -38,7 +38,8 @@ internal fun UploadsAction(
 /** [content] with the count of [badge] on it, nothing without one */
 @Composable
 internal fun UploadsBadgeBox(badge: UploadsBadge?, content: @Composable () -> Unit) {
-    if (badge == null) {
+    // files of other accounts alone show the button, but no number: they are not this account's
+    if (badge == null || badge.count == 0) {
         content()
         return
     }

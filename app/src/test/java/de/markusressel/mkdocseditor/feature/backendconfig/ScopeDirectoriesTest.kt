@@ -28,6 +28,15 @@ class ScopeDirectoriesTest {
     }
 
     @Test
+    fun `the accounts of a server are listed with their data, those of other servers not`() {
+        val markus = directories.directoryOf(1, "markus")
+        val anna = directories.directoryOf(1, "anna")
+        directories.directoryOf(2, "ben")
+
+        assertEquals(mapOf("markus" to markus, "anna" to anna), directories.accountsOf(1))
+    }
+
+    @Test
     fun `each server has its own data, and going back finds it again`() {
         val first = directories.directoryOf(1, "markus")
         val second = directories.directoryOf(2, "markus")

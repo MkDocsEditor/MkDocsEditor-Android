@@ -689,7 +689,7 @@ internal fun MoreAction(
 @Composable
 private fun menuText(entry: TopAppBarAction.CodeEditor, uploads: UploadsBadge?): String? = when (entry) {
     TopAppBarAction.CodeEditor.UploadsAction ->
-        uploads?.let { stringResource(R.string.uploads_action_count, it.count) } ?: stringResource(R.string.uploads_action)
+        uploads?.count?.takeIf { it > 0 }?.let { stringResource(R.string.uploads_action_count, it) } ?: stringResource(R.string.uploads_action)
     TopAppBarAction.CodeEditor.ViewSettingsAction -> stringResource(R.string.editor_view_settings)
     TopAppBarAction.CodeEditor.PageReferencesAction -> stringResource(R.string.page_references_action)
     TopAppBarAction.CodeEditor.ShareLinkAction -> stringResource(R.string.share_document_link)

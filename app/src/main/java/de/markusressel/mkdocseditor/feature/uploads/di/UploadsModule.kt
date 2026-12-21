@@ -17,14 +17,13 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.WaitingForSyncCounter
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingRegistrations
 import de.markusressel.mkdocseditor.feature.uploads.domain.SendStagedFiles
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
-import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ServerEvents
 import de.markusressel.mkdocseditor.feature.uploads.domain.UploadOwners
 import de.markusressel.mkdocseditor.network.NetworkManager
 import de.markusressel.mkdocseditor.network.newValues
 import de.markusressel.mkdocseditor.service.StagedFilesScheduler
+import de.markusressel.mkdocseditor.feature.uploads.domain.ServerReservations
 import de.markusressel.mkdocseditor.service.UploadWork
 import de.markusressel.mkdocseditor.service.WorkManagerUploadWork
-import de.markusressel.mkdocsrestclient.sync.events.ServerEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.map
@@ -81,15 +80,15 @@ internal object UploadsModule {
         registrations: PendingRegistrations,
         networkManager: NetworkManager,
         authRepository: AuthRepository,
-        serverEvents: ServerEvents,
-        restClient: IMkDocsRestClient,
+        reservations: ServerReservations,
     ): StagedFilesScheduler = StagedFilesScheduler(
         store = store,
         owner = { owners.current()?.owner },
         work = work,
         resetGate = { registrations.reset() },
         retriggers = merge(networkManager.defaultNetwork.newValues().map { }, authRepository.sessionChanges.map { }),
-        reservationsChanged = serverEvents.resyncOn(ServerEvent.ReservationsChanged::class),
-        listReservations = { restClient.listReservations() },
+        // the same list the screens show: one request for both
+        reservationsChanged = reservations.changes,
+        listReservations = { reservations.read().result },
     )
 }

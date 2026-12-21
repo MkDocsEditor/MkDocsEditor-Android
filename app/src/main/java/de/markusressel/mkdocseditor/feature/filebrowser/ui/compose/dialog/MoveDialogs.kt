@@ -239,7 +239,8 @@ private fun MoveTargetContent(
 @Composable
 private fun MoveErrorText(error: MoveOutcome.Failed) {
     val text = when (error.reason) {
-        "exists" -> stringResource(R.string.move_error_exists)
+        MoveOutcome.Failed.EXISTS -> stringResource(R.string.move_error_exists)
+        MoveOutcome.Failed.RESERVED -> stringResource(R.string.move_error_reserved, error.path.orEmpty())
         "invalid-name" -> stringResource(R.string.move_error_invalid_name)
         "blacklisted" -> stringResource(R.string.move_error_blacklisted)
         "into-itself" -> stringResource(R.string.move_error_into_itself)

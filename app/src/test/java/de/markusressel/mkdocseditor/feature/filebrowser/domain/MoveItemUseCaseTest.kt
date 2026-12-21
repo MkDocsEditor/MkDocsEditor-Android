@@ -16,6 +16,8 @@ import de.markusressel.mkdocsrestclient.reference.ItemType
 import de.markusressel.mkdocsrestclient.reference.MoveRequestModel
 import de.markusressel.mkdocsrestclient.reference.MoveResultModel
 import de.markusressel.mkdocsrestclient.reference.MovedItemModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import de.markusressel.mkdocsrestclient.sync.automerge.StoredDocument
 import kotlinx.coroutines.test.runTest
@@ -119,7 +121,27 @@ class MoveItemUseCaseTest {
 
         val outcome = useCase(item, parentId = "s-b", name = null, dryRun = true)
 
-        assertEquals(MoveOutcome.Failed(409, "exists", "b/a exists"), outcome)
+        assertEquals(MoveOutcome.Failed(409, "exists", "b/a exists", path = "b/a"), outcome)
+    }
+
+    @Test
+    fun `a path a file on its way holds is told apart from a taken one`() = runTest {
+        val error = fuelError(409, """{"code":"conflict","message":"b/a is reserved","details":{"reason":"exists","path":"b/a"}}""")
+        fun useCase(reservations: List<ReservationModel>) = MoveItemUseCase(
+            object : IMkDocsRestClient by client({ Result.error(error) }, mutableListOf()) {
+                override suspend fun listReservations(): Result<List<ReservationModel>, FuelError> = Result.success(reservations)
+            },
+            RecordingStore(),
+        )
+        fun reservation(path: String, state: String = ReservationState.RECEIVING) =
+            ReservationModel(reservationId = path, type = "resource", path = path, state = state)
+
+        // the folder a pending file needs, or the path itself
+        assertEquals(MoveOutcome.Failed.RESERVED, (useCase(listOf(reservation("b/a/x.jpg")))(item, "s-b", null, true) as MoveOutcome.Failed).reason)
+        assertEquals(MoveOutcome.Failed.RESERVED, (useCase(listOf(reservation("b/a")))(item, "s-b", null, true) as MoveOutcome.Failed).reason)
+        // a finished upload or a similar name holds nothing
+        assertEquals("exists", (useCase(listOf(reservation("b/a/x.jpg", ReservationState.DONE)))(item, "s-b", null, true) as MoveOutcome.Failed).reason)
+        assertEquals("exists", (useCase(listOf(reservation("b/ab.jpg")))(item, "s-b", null, true) as MoveOutcome.Failed).reason)
     }
 
     @Test

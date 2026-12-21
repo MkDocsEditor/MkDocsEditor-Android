@@ -49,6 +49,19 @@ class WikiTreePendingTest {
     }
 
     @Test
+    fun `an own file the server put elsewhere shows at both paths, where the tree has nothing`() {
+        val renamed = pending("garten/rose-1.jpg", id = "r1", own = true).copy(requestedPath = "garten/rose.jpg")
+        val merged = tree.withPending(listOf(renamed))
+
+        assertEquals("r1", (merged.resolve(merged.root, "garten/rose.jpg") as WikiItem.Resource).resource.pending?.reservationId)
+        assertEquals("r1", (merged.resolve(merged.root, "garten/rose-1.jpg") as WikiItem.Resource).resource.pending?.reservationId)
+
+        // the tree wins at the requested path
+        val taken = tree.withPending(listOf(renamed.copy(requestedPath = "garten/Beet.jpg")))
+        assertNull((taken.resolve(taken.root, "garten/Beet.jpg") as WikiItem.Resource).resource.pending)
+    }
+
+    @Test
     fun `without files on their way the tree stays as it is`() {
         assertSame(tree, tree.withPending(emptyList()))
     }

@@ -11,6 +11,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
+import de.markusressel.mkdocseditor.feature.uploads.domain.OtherAccountFiles
+import de.markusressel.mkdocseditor.feature.uploads.domain.OtherAccountsFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.OwnStagedFiles
 import de.markusressel.mkdocseditor.service.StagedFilesScheduler
 import kotlinx.coroutines.CancellationException
@@ -52,6 +54,7 @@ internal class ContentResolverFileExporter @Inject constructor(
 @HiltViewModel
 internal class UploadsViewModel(
     own: Flow<List<StagedUpload>>,
+    others: Flow<List<OtherAccountFiles>>,
     private val actions: Actions,
     private val bytesOf: (StagedUpload) -> File,
     private val exporter: FileExporter,
@@ -62,16 +65,19 @@ internal class UploadsViewModel(
         suspend fun retry(reservationId: String)
         suspend fun tryNow(reservationId: String)
         suspend fun discard(reservationId: String)
+        suspend fun discardOtherAccount(account: String)
     }
 
     @Inject
     constructor(
         files: OwnStagedFiles,
+        otherAccounts: OtherAccountsFiles,
         store: StagedUploadStore,
         scheduler: StagedFilesScheduler,
         exporter: ContentResolverFileExporter,
     ) : this(
         own = files.files,
+        others = otherAccounts.waiting,
         actions = object : Actions {
             override suspend fun retry(reservationId: String) = files.retry(reservationId)
             override suspend fun tryNow(reservationId: String) {
@@ -79,6 +85,7 @@ internal class UploadsViewModel(
                 scheduler.sendNow()
             }
             override suspend fun discard(reservationId: String) = files.discard(reservationId)
+            override suspend fun discardOtherAccount(account: String) = otherAccounts.discard(account)
         },
         bytesOf = store::bytesOf,
         exporter = exporter,
@@ -89,16 +96,23 @@ internal class UploadsViewModel(
         .map { list -> list.sortedWith(compareBy<StagedUpload> { !it.needsUser }.thenBy { it.createdAt }) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    /** files other accounts staged here: only a count, see [OtherAccountsFiles] */
+    val otherAccounts: StateFlow<List<OtherAccountFiles>> = others
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     private val _messages = Channel<Int>(Channel.BUFFERED)
 
     /** short confirmations and errors, as string resources */
     val messages: Flow<Int> = _messages.receiveAsFlow()
 
-    fun retry(reservationId: String) = act("try again") { actions.retry(reservationId) }
+    fun retry(reservationId: String) = act("try a staged file again") { actions.retry(reservationId) }
 
-    fun tryNow(reservationId: String) = act("send now") { actions.tryNow(reservationId) }
+    fun tryNow(reservationId: String) = act("send a staged file now") { actions.tryNow(reservationId) }
 
-    fun discard(reservationId: String) = act("discard") { actions.discard(reservationId) }
+    fun discard(reservationId: String) = act("discard a staged file") { actions.discard(reservationId) }
+
+    /** after the warning that the files are lost for that account */
+    fun discardOtherAccount(account: String) = act("discard the files of another account") { actions.discardOtherAccount(account) }
 
     /** keeps a copy outside the app, e.g. before discarding a file no page uses any more */
     fun saveElsewhere(reservationId: String, target: Uri) {
@@ -128,7 +142,7 @@ internal class UploadsViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Timber.e(e) { "Could not $what a staged file" }
+                Timber.e(e) { "Could not $what" }
             }
         }
     }

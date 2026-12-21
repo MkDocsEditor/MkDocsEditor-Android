@@ -28,7 +28,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import de.markusressel.mkdocseditor.feature.uploads.domain.OtherAccountFiles
 import androidx.compose.ui.unit.dp
 import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.feature.common.ui.compose.TabContentScaffold
@@ -48,6 +50,8 @@ import java.util.Date
  * here deletes a file without asking, and a file can always be saved elsewhere first.
  *
  * @param uploads null while not known yet
+ * @param otherAccounts files other accounts staged here: this account sees only how many, and may discard them only
+ * behind a warning (section 16 of docs/offline-resources.md in the backend)
  */
 @Composable
 internal fun UploadsScreenContent(
@@ -59,8 +63,11 @@ internal fun UploadsScreenContent(
     onSaveElsewhere: (StagedUpload) -> Unit,
     onOpenPage: (documentId: String) -> Unit,
     now: Long = System.currentTimeMillis(),
+    otherAccounts: List<OtherAccountFiles> = emptyList(),
+    onDiscardOtherAccount: (account: String) -> Unit = {},
 ) {
     var confirmDiscard by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmDiscardAccount by rememberSaveable { mutableStateOf<String?>(null) }
     TabContentScaffold(
         topBar = { MkDocsEditorTopAppBar(title = stringResource(R.string.uploads_title), canGoBack = true, onBackClicked = onBack) },
     ) { paddingValues ->
@@ -71,7 +78,7 @@ internal fun UploadsScreenContent(
         ) {
             when {
                 uploads == null -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                uploads.isEmpty() -> Text(
+                uploads.isEmpty() && otherAccounts.isEmpty() -> Text(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .padding(24.dp),
@@ -81,6 +88,9 @@ internal fun UploadsScreenContent(
                 else -> {
                     val (failed, waiting) = uploads.partition { it.needsUser }
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        items(otherAccounts, key = { "account-${it.account}" }) { other ->
+                            OtherAccountCard(other) { confirmDiscardAccount = other.account }
+                        }
                         if (failed.isNotEmpty()) {
                             item(key = "failed-headline") { Headline(R.string.uploads_failed_headline) }
                             items(failed, key = { it.reservationId }) { upload ->
@@ -97,6 +107,33 @@ internal fun UploadsScreenContent(
                 }
             }
         }
+    }
+    val discardingAccount = confirmDiscardAccount?.let { account -> otherAccounts.firstOrNull { it.account == account } }
+    if (discardingAccount != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscardAccount = null },
+            title = { Text(stringResource(R.string.uploads_other_account_discard_title, discardingAccount.account)) },
+            text = {
+                Text(
+                    pluralStringResource(
+                        R.plurals.uploads_other_account_discard_message, discardingAccount.count, discardingAccount.count,
+                        discardingAccount.account,
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    modifier = Modifier.testTag("uploads-other-account-discard-confirm"),
+                    onClick = {
+                        confirmDiscardAccount = null
+                        onDiscardOtherAccount(discardingAccount.account)
+                    },
+                ) { Text(stringResource(R.string.uploads_other_account_discard_confirm), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDiscardAccount = null }) { Text(stringResource(android.R.string.cancel)) }
+            },
+        )
     }
     val discarding = confirmDiscard?.let { id -> uploads?.firstOrNull { it.reservationId == id } }
     if (discarding != null) {
@@ -133,6 +170,34 @@ private fun Headline(text: Int) {
         style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.primary,
     )
+}
+
+/** "2 files of another account (anna) are waiting", with a way to give them up */
+@Composable
+private fun OtherAccountCard(other: OtherAccountFiles, onDiscard: () -> Unit) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .testTag("uploads-other-account-${other.account}"),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = pluralStringResource(R.plurals.uploads_other_account, other.count, other.count, other.account),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+                text = stringResource(R.string.uploads_other_account_hint, other.account),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onDiscard) { Text(stringResource(R.string.upload_discard)) }
+            }
+        }
+    }
 }
 
 @Composable
@@ -248,6 +313,7 @@ private fun UploadsScreenContentPreview() {
             onDiscard = {},
             onSaveElsewhere = {},
             onOpenPage = {},
+            otherAccounts = listOf(OtherAccountFiles("ben", 2)),
         )
     }
 }

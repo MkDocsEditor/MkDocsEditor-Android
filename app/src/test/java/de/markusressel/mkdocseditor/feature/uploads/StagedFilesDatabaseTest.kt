@@ -122,6 +122,22 @@ class StagedFilesDatabaseTest {
     }
 
     @Test
+    fun `the files of another account are counted and discarded alone, shared bytes stay`() {
+        stage("a", content = "shared")
+        val bobs = stage("bob", content = "shared", owner = UploadOwner("wiki:443", "bob"))
+        stage("bob2", content = "only-bob", owner = UploadOwner("wiki:443", "bob"))
+        stage("bob-other", content = "other", owner = UploadOwner("other:443", "bob"))
+
+        assertEquals(2, ScopeStagedFiles.of(boxStore, "wiki:443", "bob"))
+
+        ScopeStagedFiles.forgetAccount(boxStore, staging, "wiki:443", "bob")
+
+        assertEquals(setOf("a", "bob-other"), boxStore.boxFor<StagedUploadEntity>().all.mapTo(HashSet()) { it.reservationId })
+        assertTrue(store.bytesOf(bobs).isFile, "anna's file has the same bytes")
+        assertEquals(2, staging.listFiles().orEmpty().size)
+    }
+
+    @Test
     fun `the existing storage counts and forgets only the files of one server`() {
         stage("a", content = "shared")
         stage("b", content = "own")

@@ -87,10 +87,12 @@ internal class EditorResources @Inject constructor(
      * docs/offline-resources.md in the backend).
      *
      * @param tree the tree with the files on their way to the server
+     * @param pending those files as they are now: the tree is not built again for each chunk that arrives
      * @param pendingLabel the text of the placeholder of someone else's file, and of the mark of an own rejected one
      */
     fun previewResourceLoader(
         tree: StateFlow<WikiTree?>,
+        pending: StateFlow<List<PendingFile>> = MutableStateFlow(emptyList()),
         pendingLabel: (PendingFile) -> String = { "" },
     ) = object : PreviewResourceLoader {
         override val modelGeneration = tree.map { modelVersionsOf(it) }.distinctUntilChanged().withIndex().map { it.index }
@@ -99,7 +101,7 @@ internal class EditorResources @Inject constructor(
         // it shows until the tree changes, instead of showing it as missing for a moment
         override val imageGeneration = combine(
             imageGenerationOf(tree),
-            tree.map { pendingKeysOf(it) }.scan(emptySet<String>()) { seen, keys -> seen + keys },
+            pending.map { pendingKeysOf(it) }.scan(emptySet<String>()) { seen, keys -> seen + keys },
         ) { files, pendingKeys ->
             if (pendingKeys.isEmpty()) files else files + "-" + imageGenerationOf(pendingKeys)
         }.distinctUntilChanged()
@@ -113,7 +115,9 @@ internal class EditorResources @Inject constructor(
         override fun load(encodedPath: String): WebResourceResponse? {
             val current = tree.value ?: return null
             val resource = (current.resolve(current.root, encodedPath) as? WikiItem.Resource)?.resource ?: return null
-            resource.pending?.let { return loadPending(it) }
+            resource.pending?.let { inTree ->
+                return loadPending(pending.value.firstOrNull { it.reservationId == inTree.reservationId } ?: inTree)
+            }
             if (isModel(resource.name)) {
                 // a PNG rendered by the server; without one the preview shows a tile, and a tap opens the model on its page
                 val still = runBlocking { modelStills.get(resource) } ?: return null
@@ -177,9 +181,5 @@ internal fun resourceVersionsOf(tree: WikiTree?): Set<String> {
 }
 
 /** the files on their way to the server as the preview shows them: a new key when one shows differently */
-private fun pendingKeysOf(tree: WikiTree?): Set<String> {
-    if (tree == null) return emptySet()
-    return tree.allItems().filterIsInstance<WikiItem.Resource>().mapNotNullTo(HashSet()) { item ->
-        item.resource.pending?.let { "${tree.pathOf(item)} ${it.own} ${it.state} ${((it.progress ?: 0f) * 10).toInt()}" }
-    }
-}
+private fun pendingKeysOf(pending: List<PendingFile>): Set<String> =
+    pending.mapTo(HashSet()) { "${it.path} ${it.own} ${it.state} ${((it.progress ?: 0f) * 10).toInt()}" }

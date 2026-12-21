@@ -1,9 +1,8 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui
 
-import de.markusressel.mkdocseditor.feature.uploads.domain.OwnStagedFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFile
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFiles
-import de.markusressel.mkdocseditor.feature.uploads.domain.uploadsBadgeOf
+import de.markusressel.mkdocseditor.feature.uploads.domain.ObserveUploadsBadgeUseCase
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.filterNotNull
 import de.markusressel.mkdocseditor.feature.main.data.MainNavigationRequests
@@ -103,7 +102,7 @@ internal class FileBrowserViewModel @Inject constructor(
     private val mainNavigationRequests: MainNavigationRequests,
     private val observeProfileBadgeUseCase: ObserveProfileBadgeUseCase,
     private val pendingFiles: PendingFiles,
-    private val ownStagedFiles: OwnStagedFiles,
+    private val observeUploadsBadge: ObserveUploadsBadgeUseCase,
 ) : ViewModel() {
 
     /** the open folder; the path to it can be computed again from the database */
@@ -170,7 +169,7 @@ internal class FileBrowserViewModel @Inject constructor(
         }
 
         launch {
-            ownStagedFiles.files.collect { files -> _uiState.update { it.copy(uploads = uploadsBadgeOf(files)) } }
+            observeUploadsBadge().collect { badge -> _uiState.update { it.copy(uploads = badge) } }
         }
 
         launch {

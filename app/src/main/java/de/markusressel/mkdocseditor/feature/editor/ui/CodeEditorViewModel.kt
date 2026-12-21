@@ -90,7 +90,7 @@ import de.markusressel.mkdocseditor.feature.editor.domain.PreviewLinks
 import de.markusressel.mkdocseditor.feature.editor.domain.PageReferencesLoader
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.UploadsBadge
-import de.markusressel.mkdocseditor.feature.uploads.domain.uploadsBadgeOf
+import de.markusressel.mkdocseditor.feature.uploads.domain.ObserveUploadsBadgeUseCase
 import de.markusressel.mkdocseditor.feature.uploads.ui.pendingLabel
 import de.markusressel.mkdocseditor.feature.filebrowser.data.withPending
 import kotlinx.coroutines.flow.SharingStarted
@@ -124,6 +124,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -184,6 +185,7 @@ internal class CodeEditorViewModel @Inject constructor(
     private val feedAudienceActions: FeedAudienceActions,
     private val serverEvents: ServerEvents,
     pendingFiles: PendingFiles,
+    private val observeUploadsBadge: ObserveUploadsBadgeUseCase,
 ) : ViewModel() {
 
     /** whether the server has settings for single pages, known after the first answer */
@@ -256,9 +258,16 @@ internal class CodeEditorViewModel @Inject constructor(
      * the wiki tree with the files on their way to the server, own and others' (section 11 of
      * docs/offline-resources.md in the backend): they can be linked and shown before they arrive
      */
-    private val treeWithPending: StateFlow<WikiTree?> = combine(wikiTreeHolder.tree, pendingFiles.files) { tree, pending ->
+    private val treeWithPending: StateFlow<WikiTree?> = combine(
+        wikiTreeHolder.tree,
+        // the bytes that arrived move only the progress bars, which read the files below; the tree stays
+        pendingFiles.files.distinctUntilChangedBy { files -> files.map { it.copy(received = 0) } },
+    ) { tree, pending ->
         tree?.withPending(pending)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, wikiTreeHolder.tree.value)
+
+    /** the files on their way as they are now, for the progress of their placeholders */
+    private val pendingNow = pendingFiles.files
 
     /** the wiki tree, for the link and image pickers */
     internal val pickerTree = treeWithPending
@@ -281,7 +290,9 @@ internal class CodeEditorViewModel @Inject constructor(
     internal val photoUriFactory = editorFiles.photoUriFactory
 
     /** loads the images of the preview */
-    val previewResourceLoader = editorResources.previewResourceLoader(treeWithPending) { pendingLabel(context.resources, it) }
+    val previewResourceLoader = editorResources.previewResourceLoader(treeWithPending, pendingNow) {
+        pendingLabel(context.resources, it)
+    }
 
     init {
         addCloseable(editorResources)
@@ -370,7 +381,7 @@ internal class CodeEditorViewModel @Inject constructor(
 
     init {
         launch {
-            ownStagedFiles.files.collect { files -> _uiState.update { it.copy(uploads = uploadsBadgeOf(files)) } }
+            observeUploadsBadge().collect { badge -> _uiState.update { it.copy(uploads = badge) } }
         }
 
         launch {

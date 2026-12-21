@@ -4,6 +4,10 @@ import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFiles
+import de.markusressel.mkdocseditor.feature.uploads.domain.ReservationsRead
+import com.github.kittinunf.fuel.core.FuelError
+import com.github.kittinunf.result.Result
+import kotlinx.coroutines.test.TestScope
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingState
 import de.markusressel.mkdocseditor.feature.uploads.domain.toPendingFile
 import de.markusressel.mkdocsrestclient.reservation.ReservationModel
@@ -66,10 +70,27 @@ class PendingFilesTest {
         assertEquals(PendingState.Failed, staged("a", StagedState.Rejected, ReservationReason.TOO_LARGE).toPendingFile(bytes).state)
         // the server holds too many right now: the file waits, it registers again on its own
         assertEquals(PendingState.Waiting, staged("a", StagedState.Rejected, ReservationReason.QUOTA).toPendingFile(bytes).state)
+        // the page links to the requested path until the server's rewrite of the link syncs
+        assertEquals("garten/rose.jpg", staged("rose", StagedState.Registered, finalPath = "garten/rose-1.jpg").toPendingFile(bytes).requestedPath)
+        assertNull(staged("rose", StagedState.Registered, finalPath = "garten/rose.jpg").toPendingFile(bytes).requestedPath)
         // bytes of an earlier registration don't count before the new one
         assertEquals(0, staged("a", StagedState.Staged, received = 40).toPendingFile(bytes).received)
         assertEquals(40, staged("a", StagedState.Registered, received = 40).toPendingFile(bytes).received)
     }
+
+    private fun TestScope.pendingFiles(
+        own: MutableStateFlow<List<StagedUpload>> = MutableStateFlow(emptyList()),
+        owners: MutableStateFlow<UploadOwner?> = MutableStateFlow(owner),
+        refreshes: MutableSharedFlow<Unit>,
+        read: suspend () -> ReservationsRead,
+    ) = PendingFiles(
+        own = own,
+        bytesOf = { File(it.reservationId) },
+        owners = owners,
+        refreshes = refreshes,
+        read = read,
+        scope = backgroundScope,
+    ).also { pending -> backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { pending.files.collect {} } }
 
     @Test
     fun `own files come first and once, the server's list is read again on its events`() = runTest {
@@ -77,14 +98,7 @@ class PendingFilesTest {
         val refreshes = MutableSharedFlow<Unit>()
         var listed = listOf(reservation("mine", ReservationState.RECEIVING), reservation("bens", ReservationState.REGISTERED))
         var reads = 0
-        val pending = PendingFiles(
-            own = own,
-            bytesOf = { File(it.reservationId) },
-            refreshes = refreshes,
-            listReservations = { reads++; listed },
-            scope = backgroundScope,
-        )
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { pending.files.collect {} }
+        val pending = pendingFiles(own = own, refreshes = refreshes, read = { reads++; ReservationsRead(owner, Result.success(listed)) })
 
         val first = pending.files.first { it.size == 2 }
         assertEquals(listOf("mine" to true, "bens" to false), first.map { it.reservationId to it.own })
@@ -98,20 +112,46 @@ class PendingFilesTest {
     @Test
     fun `when the list can't be read the last one stays`() = runTest {
         val refreshes = MutableSharedFlow<Unit>()
-        var answer: List<ReservationModel>? = listOf(reservation("bens", ReservationState.REGISTERED))
-        val pending = PendingFiles(
-            own = MutableStateFlow(emptyList()),
-            bytesOf = { File(it.reservationId) },
-            refreshes = refreshes,
-            listReservations = { answer },
-            scope = backgroundScope,
-        )
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { pending.files.collect {} }
+        var answer: Result<List<ReservationModel>, FuelError> = Result.success(listOf(reservation("bens", ReservationState.REGISTERED)))
+        val pending = pendingFiles(refreshes = refreshes, read = { ReservationsRead(owner, answer) })
         pending.files.first { it.size == 1 }
 
-        answer = null
+        answer = Result.error(FuelError.wrap(java.io.IOException("offline")))
         refreshes.emit(Unit)
 
         assertEquals(listOf("bens"), pending.files.value.map { it.reservationId })
+    }
+
+    @Test
+    fun `another server or account starts without the last one's list, also when its list can't be read`() = runTest {
+        val refreshes = MutableSharedFlow<Unit>()
+        val owners = MutableStateFlow<UploadOwner?>(owner)
+        val other = UploadOwner("other:443", "anna")
+        val pending = pendingFiles(owners = owners, refreshes = refreshes, read = {
+            val current = owners.value
+            if (current == owner) ReservationsRead(current, Result.success(listOf(reservation("bens", ReservationState.REGISTERED))))
+            else ReservationsRead(current, Result.error(FuelError.wrap(java.io.IOException("offline"))))
+        })
+        pending.files.first { it.size == 1 }
+
+        owners.value = other
+        testScheduler.runCurrent()
+
+        assertEquals(emptyList(), pending.files.value)
+    }
+
+    @Test
+    fun `a list read for the server selected before is not shown for the new one`() = runTest {
+        val refreshes = MutableSharedFlow<Unit>()
+        val owners = MutableStateFlow<UploadOwner?>(UploadOwner("other:443", "anna"))
+        // the read started for the previous server
+        val pending = pendingFiles(owners = owners, refreshes = refreshes, read = {
+            ReservationsRead(owner, Result.success(listOf(reservation("bens", ReservationState.REGISTERED))))
+        })
+
+        refreshes.emit(Unit)
+        testScheduler.runCurrent()
+
+        assertEquals(emptyList(), pending.files.value)
     }
 }

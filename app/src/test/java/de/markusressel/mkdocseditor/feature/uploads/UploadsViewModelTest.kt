@@ -53,13 +53,14 @@ class UploadsViewModelTest {
         override suspend fun retry(reservationId: String) { calls += "retry $reservationId" }
         override suspend fun tryNow(reservationId: String) { calls += "now $reservationId" }
         override suspend fun discard(reservationId: String) { calls += "discard $reservationId" }
+        override suspend fun discardOtherAccount(account: String) { calls += "discard all of $account" }
     }
 
     private fun viewModel(
         files: List<StagedUpload>,
         actions: UploadsViewModel.Actions = RecordingActions(),
         exporter: FileExporter = FileExporter { _, _ -> },
-    ) = UploadsViewModel(MutableStateFlow(files), actions, { File(it.sha256) }, exporter)
+    ) = UploadsViewModel(MutableStateFlow(files), MutableStateFlow(emptyList()), actions, { File(it.sha256) }, exporter)
 
     @Test
     fun `files that need a decision come first, each group the oldest first`() = runTest {
@@ -86,8 +87,9 @@ class UploadsViewModelTest {
         viewModel.retry("a")
         viewModel.tryNow("a")
         viewModel.discard("a")
+        viewModel.discardOtherAccount("ben")
 
-        assertEquals(listOf("retry a", "now a", "discard a"), actions.calls)
+        assertEquals(listOf("retry a", "now a", "discard a", "discard all of ben"), actions.calls)
     }
 
     @Test

@@ -214,24 +214,35 @@ class WikiTree(val root: SectionData) {
 /** the id of a file the server does not have yet, see [WikiTree.withPending] */
 internal const val PENDING_ID_PREFIX = "pending:"
 
+/** the id of an own file at the path it was staged for, when the server put it elsewhere */
+private const val REQUESTED_ID_SUFFIX = ":requested"
+
 /**
  * The tree with the files that are on their way to the server added to their folders, so links to them resolve and
  * the pickers offer them (section 19 of docs/offline-resources.md in the backend). A path the tree has already wins;
- * a file whose folder is not in the tree yet is left out.
+ * a file whose folder is not in the tree yet is left out. An own file the server put elsewhere shows at both paths:
+ * the page links to the requested one until the server's rewrite of the link has synced.
  */
 internal fun WikiTree.withPending(pending: List<PendingFile>): WikiTree {
     if (pending.isEmpty()) return this
-    val byFolder = pending.filter { itemAt(it.path) == null }.groupBy { it.path.substringBeforeLast('/', "") }
+    val entries = pending.flatMap { file ->
+        listOfNotNull(
+            Triple(file.path, PENDING_ID_PREFIX + file.reservationId, file),
+            file.requestedPath?.takeIf { it != file.path }
+                ?.let { Triple(it, PENDING_ID_PREFIX + file.reservationId + REQUESTED_ID_SUFFIX, file) },
+        )
+    }
+    val byFolder = entries.filter { (path) -> itemAt(path) == null }.groupBy { (path) -> path.substringBeforeLast('/', "") }
     if (byFolder.isEmpty()) return this
     fun withFiles(section: SectionData): SectionData {
         val files = byFolder[pathOf(section)].orEmpty()
-            .distinctBy { it.name.lowercase() }
-            .filter { file -> section.resources.none { it.name.equals(file.name, ignoreCase = true) } }
-            .map { file ->
+            .distinctBy { (path) -> path.substringAfterLast('/').lowercase() }
+            .filter { (path) -> section.resources.none { it.name.equals(path.substringAfterLast('/'), ignoreCase = true) } }
+            .map { (path, id, file) ->
                 ResourceData(
                     entityId = 0,
-                    id = PENDING_ID_PREFIX + file.reservationId,
-                    name = file.name,
+                    id = id,
+                    name = path.substringAfterLast('/'),
                     filesize = file.size,
                     modtime = java.util.Date(0),
                     isOfflineAvailable = file.own,

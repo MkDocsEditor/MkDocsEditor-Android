@@ -2,21 +2,29 @@ package de.markusressel.mkdocseditor.feature.uploads.domain
 
 import com.github.ajalt.timberkt.Timber
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.AppScope
-import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ServerEvents
+import de.markusressel.mkdocseditor.auth.domain.AuthRepository
+import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigFlowUseCase
+import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.scan
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
-import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocsrestclient.reservation.ReservationModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
-import de.markusressel.mkdocsrestclient.sync.events.ServerEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import java.io.File
@@ -44,6 +52,7 @@ enum class PendingState {
  * @param device the device it comes from, as its uploader named it
  * @param received the bytes the server has
  * @param file the staged bytes of an own file
+ * @param requestedPath where an own file was staged for, when the server put it at [path] instead
  */
 data class PendingFile(
     val reservationId: String,
@@ -57,6 +66,7 @@ data class PendingFile(
     val device: String? = null,
     val reason: String? = null,
     val file: File? = null,
+    val requestedPath: String? = null,
 ) {
     val name: String get() = path.substringAfterLast('/')
 
@@ -75,6 +85,7 @@ internal fun StagedUpload.toPendingFile(bytes: File?) = PendingFile(
     mimeType = mimeType,
     reason = reason.takeIf { needsUser },
     file = bytes,
+    requestedPath = path.takeIf { finalPath != null && finalPath != path },
 )
 
 /**
@@ -105,46 +116,60 @@ internal fun ReservationModel.toPendingFile(): PendingFile? {
 
 /**
  * The files on their way to the selected server: the own staged ones and those others registered. The server's list
- * is read again on connect, on `reservations-changed` and on `tree-changed` (section 11), while someone watches.
+ * is read again on connect, on `reservations-changed` and on `tree-changed` (section 11), while someone watches. It
+ * belongs to one server and account: another one starts without it, and a failed read keeps the last list only for
+ * the same one.
  */
 @Singleton
 internal class PendingFiles(
     own: Flow<List<StagedUpload>>,
     bytesOf: (StagedUpload) -> File,
+    /** the selected server and account */
+    owners: Flow<UploadOwner?>,
     /** a new list from the server is due */
     refreshes: Flow<Unit>,
-    listReservations: suspend () -> List<ReservationModel>?,
+    read: suspend () -> ReservationsRead,
     scope: CoroutineScope,
 ) {
     @Inject
     constructor(
         ownFiles: OwnStagedFiles,
         store: StagedUploadStore,
-        serverEvents: ServerEvents,
-        restClient: IMkDocsRestClient,
+        reservations: ServerReservations,
+        owners: UploadOwners,
+        selectedBackend: GetCurrentBackendConfigFlowUseCase,
+        authRepository: AuthRepository,
         @AppScope scope: CoroutineScope,
     ) : this(
         own = ownFiles.files,
         bytesOf = store::bytesOf,
-        refreshes = serverEvents.resyncOn(ServerEvent.ReservationsChanged::class, ServerEvent.TreeChanged::class),
-        listReservations = {
-            restClient.listReservations().fold(
-                success = { it },
-                failure = { error ->
-                    Timber.w(error) { "Could not read the files others upload" }
-                    null
-                },
-            )
-        },
+        owners = merge(flow { emitAll(selectedBackend()) }.map { }, authRepository.sessionChanges.map { })
+            .onStart { emit(Unit) }
+            .map { owners.current()?.owner },
+        refreshes = reservations.changes,
+        read = reservations::read,
         scope = scope,
     )
 
-    /** the registrations of the server, the last list that could be read */
-    private val reservations: StateFlow<List<ReservationModel>> = refreshes
-        .onStart { emit(Unit) }
-        .conflate()
-        .mapNotNull { listReservations() }
-        .stateIn(scope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+    /** the registrations of the server, for the selected server and account only */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val reservations: Flow<List<ReservationModel>> = owners.distinctUntilChanged().flatMapLatest { owner ->
+        refreshes
+            .onStart { emit(Unit) }
+            .conflate()
+            .map { read() }
+            // a list read while the selection changed belongs to the other one
+            .filter { it.owner == owner }
+            .scan(emptyList<ReservationModel>()) { last, read ->
+                read.result.fold(
+                    success = { it },
+                    failure = { error ->
+                        Timber.w(error) { "Could not read the files others upload" }
+                        last
+                    },
+                )
+            }
+    }
 
     /** own files first, then those of others; an own file the server lists too is shown once, as the own one */
     val files: StateFlow<List<PendingFile>> = combine(own, reservations) { staged, listed ->

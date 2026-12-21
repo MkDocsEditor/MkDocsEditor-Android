@@ -85,11 +85,12 @@ class StagedUploadPersistenceManager @Inject constructor(
          * Deletes the files of a scope that may not be the selected one
          *
          * @param origin only those of this server, null for all
+         * @param account only those of this account, null for all
          * @return the sha256 of the deleted files
          */
-        fun deleteIn(store: BoxStore, origin: String?): Set<String> = store.callInTx {
+        fun deleteIn(store: BoxStore, origin: String?, account: String? = null): Set<String> = store.callInTx {
             val box = store.boxFor<StagedUploadEntity>()
-            val deleted = box.all.filter { origin == null || it.origin == origin }
+            val deleted = box.all.filter { (origin == null || it.origin == origin) && (account == null || it.account == account) }
             box.remove(deleted)
             deleted.mapTo(mutableSetOf()) { it.sha256 }
         }

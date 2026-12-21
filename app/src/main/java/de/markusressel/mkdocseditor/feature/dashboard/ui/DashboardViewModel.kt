@@ -1,5 +1,7 @@
 package de.markusressel.mkdocseditor.feature.dashboard.ui
 
+import de.markusressel.mkdocseditor.feature.uploads.domain.UploadsBadge
+import de.markusressel.mkdocseditor.feature.uploads.domain.ObserveUploadsBadgeUseCase
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.Flow
@@ -94,6 +96,7 @@ internal class DashboardViewModel @Inject constructor(
     private val preferencesHolder: KutePreferencesHolder,
     private val observeProfileBadgeUseCase: ObserveProfileBadgeUseCase,
     editorResources: EditorResources,
+    private val observeUploadsBadge: ObserveUploadsBadgeUseCase,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(UiState(feedFilters = feedFilterStore.load()))
@@ -115,6 +118,9 @@ internal class DashboardViewModel @Inject constructor(
             observeProfileBadgeUseCase().collect { badge -> _uiState.update { it.copy(profileBadge = badge) } }
         }
         launch {
+            observeUploadsBadge().collect { badge -> _uiState.update { it.copy(uploads = badge) } }
+        }
+        launch {
             if (notificationPermission.takeDashboardRequest(preferencesHolder.wikiChangeNotificationsPreference.persistedValue.value)) {
                 _events.send(DashboardEvent.AskForNotifications)
             }
@@ -125,8 +131,9 @@ internal class DashboardViewModel @Inject constructor(
                 _uiState.value = UiState(
                     lastSync = config?.let { syncStatusStore.lastSync(it.id) },
                     feedFilters = uiState.value.feedFilters,
-                    // has its own flow, which follows the backend too
+                    // have their own flows, which follow the backend too
                     profileBadge = uiState.value.profileBadge,
+                    uploads = uiState.value.uploads,
                 )
                 config ?: return@collect
                 showStored(config)
@@ -168,8 +175,7 @@ internal class DashboardViewModel @Inject constructor(
                     TopAppBarAction.FileBrowser.Search -> _events.send(DashboardEvent.OpenSearch)
                     // the account screen sends the user to the login when there is no session
                     is TopAppBarAction.FileBrowser.Profile -> currentConfig()?.let { _events.send(DashboardEvent.OpenAccount(it.id)) }
-                    // the dashboard shows no uploads button, its users get there through the file browser
-                    is TopAppBarAction.FileBrowser.Uploads -> Unit
+                    is TopAppBarAction.FileBrowser.Uploads -> _events.send(DashboardEvent.OpenUploads)
                 }
             }
         }
@@ -399,6 +405,8 @@ internal class DashboardViewModel @Inject constructor(
     data class UiState(
         /** the own account for the profile button */
         val profileBadge: ProfileBadge? = null,
+        /** the own files that are not on the server yet, null while there are none */
+        val uploads: UploadsBadge? = null,
         val homePage: HomePageState? = null,
         val familyPins: List<PinModel> = emptyList(),
         val personalPins: List<PinModel> = emptyList(),
@@ -454,6 +462,7 @@ internal sealed interface DashboardEvent {
     data class OpenAccount(val backendId: Long) : DashboardEvent
     data class OpenResource(val resourceId: String) : DashboardEvent
     data object OpenSearch : DashboardEvent
+    data object OpenUploads : DashboardEvent
     data object OpenActivity : DashboardEvent
     data class Toast(val text: String) : DashboardEvent
 
