@@ -253,3 +253,32 @@ data class AuthorshipRunModel(
     val actorId: String,
     val username: String = "",
 )
+
+/**
+ * A file at least one page links to, from `GET /references/resources/` (docs/offline-resources.md section 18)
+ *
+ * @param kind `image`, `video`, `audio`, `pdf`, `text`, `archive` or `other`
+ * @param thumbnail whether `GET /resource/{id}/thumbnail/` works for it
+ * @param model whether it is a 3D model the server renders
+ * @param pages how many pages link to it
+ * @param lastPageModtime the newest modification time of these pages
+ */
+@JsonClass(generateAdapter = true)
+data class LinkedResourceModel(
+    val id: String,
+    val name: String,
+    val path: String? = null,
+    val filesize: Long,
+    val modtime: Date,
+    val kind: String? = null,
+    val thumbnail: Boolean = false,
+    val model: Boolean = false,
+    val pages: Int = 0,
+    val lastPageModtime: Date? = null,
+)
+
+/** the answer of `GET /references/resources/`: the most recently changed pages' files first */
+@JsonClass(generateAdapter = true)
+data class LinkedResourcesModel(
+    val resources: List<LinkedResourceModel> = emptyList(),
+)

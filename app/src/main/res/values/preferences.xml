@@ -72,7 +72,7 @@
     <string name="editor_text_size_key" translatable="false">editor_text_size</string>
     <string name="editor_text_size_title">Text size</string>
     <string name="clear_offline_cache_title">Clear offline cache</string>
-    <string name="clear_offline_cache_description">Removes all locally cached documents.</string>
+    <string name="clear_offline_cache_description">Removes all locally cached documents and the files kept on this device.</string>
 
     <string name="last_offline_cache_update_key" translatable="false">last_offline_cache_update_key</string>
     <string name="last_offline_cache_update_title">Last offline cache update</string>
@@ -130,5 +130,24 @@
     <string name="log_network_requests_key" translatable="false">log_network_requests_key</string>
     <string name="log_network_requests_title">Log network requests</string>
 
-
+    <string name="section_offline_files_key" translatable="false">section_offline_files_key</string>
+    <string name="section_offline_files_title">Files on this device</string>
+    <string name="offline_files_budget_key" translatable="false">offline_files_budget</string>
+    <string name="offline_files_budget_title">Space for files</string>
+    <string name="offline_files_budget_250_value" translatable="false">250</string>
+    <string name="offline_files_budget_250_name">250 MB</string>
+    <string name="offline_files_budget_1000_value" translatable="false">1000</string>
+    <string name="offline_files_budget_1000_name">1 GB</string>
+    <string name="offline_files_budget_5000_value" translatable="false">5000</string>
+    <string name="offline_files_budget_5000_name">5 GB</string>
+    <string name="offline_files_budget_unlimited_value" translatable="false">unlimited</string>
+    <string name="offline_files_budget_unlimited_name">Unlimited</string>
+    <string name="offline_files_budget_off_value" translatable="false">off</string>
+    <string name="offline_files_budget_off_name">Off: only files you opened, up to 250 MB</string>
+    <string name="offline_files_mobile_data_key" translatable="false">offline_files_mobile_data</string>
+    <string name="offline_files_mobile_data_title">Also on mobile data</string>
+    <string name="offline_files_mobile_data_description">Downloads the files of pages in advance also without Wi-Fi.</string>
+    <string name="offline_files_all_kinds_key" translatable="false">offline_files_all_kinds</string>
+    <string name="offline_files_all_kinds_title">Keep all files offline</string>
+    <string name="offline_files_all_kinds_description">Not only images and stills of 3D models, but also PDFs, videos and other files pages link to.</string>
 </resources>

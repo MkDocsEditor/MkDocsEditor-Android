@@ -46,6 +46,12 @@ class ResourceApiImpl(
         return requestManager.download("/resource/$id/content/", onProgress)
     }
 
+    override suspend fun downloadResourceTo(
+        id: String,
+        target: java.io.File,
+        onProgress: (doneBytes: Long, totalBytes: Long) -> Unit,
+    ): Result<java.io.File, FuelError> = requestManager.downloadTo("/resource/$id/content/", target, onProgress)
+
     override suspend fun getResourceThumbnail(id: String, size: Int, cached: CachedDownload?, maxBytes: Long): Result<CachedDownload, FuelError> =
         requestManager.downloadRevalidated("/resource/$id/thumbnail/", cached, maxBytes, urlParameters = listOf("size" to size))
 

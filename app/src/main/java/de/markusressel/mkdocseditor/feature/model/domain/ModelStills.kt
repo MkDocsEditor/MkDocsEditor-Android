@@ -3,6 +3,9 @@ package de.markusressel.mkdocseditor.feature.model.domain
 import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceData
 import de.markusressel.mkdocseditor.feature.model.data.ModelCache
 import de.markusressel.mkdocseditor.feature.resource.domain.version
+import de.markusressel.mkdocseditor.storage.ResourceStore
+import de.markusressel.mkdocseditor.storage.ResourceVariant
+import de.markusressel.mkdocsrestclient.CachedDownload
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -17,7 +20,7 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
 /** the edge of the still of a 3D model in the preview, as in the web client */
-private const val MODEL_STILL_SIZE_PX = 256
+private const val MODEL_STILL_SIZE_PX = ResourceVariant.STILL_PX
 
 /** how long the preview waits for a still before it shows the tile; the still shows with the next render */
 internal const val MODEL_STILL_TIMEOUT_MS = 4_000L
@@ -30,16 +33,34 @@ internal const val MODEL_STILL_RETRY_MS = 60_000L
  * every render, so a still is loaded once at a time, and a failure waits [MODEL_STILL_RETRY_MS]. A still is loaded
  * again for a new revision of the model; from a server without revisions, the still of an OpenSCAD file is checked
  * with the server once per screen. [close] ends the loads when the screen goes away.
+ *
+ * Stills are also kept on the device ([ResourceStore]), where prefetch puts them too. The still of an .stl file kept
+ * for its version is used without asking the server; that of an OpenSCAD file only offline, because the files it
+ * includes can change it.
  */
 internal class ModelStills(
     private val restClient: IMkDocsRestClient,
     private val cache: ModelCache,
     private val scope: CoroutineScope,
     private val now: () -> Long,
+    /** the still kept on the device for this version of the file */
+    private val readKept: (ResourceData) -> ByteArray? = { null },
+    /** keeps a still on the device */
+    private val keep: (ResourceData, ByteArray) -> Unit = { _, _ -> },
 ) {
     @Inject
-    constructor(restClient: IMkDocsRestClient, cache: ModelCache) :
-        this(restClient, cache, CoroutineScope(SupervisorJob() + Dispatchers.IO), System::currentTimeMillis)
+    constructor(restClient: IMkDocsRestClient, cache: ModelCache, resourceStore: ResourceStore) :
+        this(
+            restClient, cache, CoroutineScope(SupervisorJob() + Dispatchers.IO), System::currentTimeMillis,
+            readKept = { resource ->
+                val files = resourceStore.current()
+                files.file(resource.id, resource.modtime, STILL).takeIf { it.isFile }?.readBytes()
+                    ?.also { files.markShown(resource.id, resource.modtime) }
+            },
+            keep = { resource, bytes ->
+                resourceStore.current().write(resource.id, resource.modtime, STILL, bytes, shown = System.currentTimeMillis())
+            },
+        )
 
     /** the OpenSCAD files whose still the server confirmed on this screen */
     private val checked = ConcurrentHashMap.newKeySet<String>()
@@ -57,6 +78,12 @@ internal class ModelStills(
         val key = "${resource.id}@${resource.version()}"
         val cached = cache.stills[key]
         if (cached != null && (!checkWithServer || key in checked)) return cached.bytes
+        if (cached == null && !isOpenScad(resource.name)) {
+            keptStill(resource)?.let { kept ->
+                cache.stills[key] = CachedDownload(kept, etag = null)
+                return kept
+            }
+        }
         failedAt[key]?.let { if (now() - it < MODEL_STILL_RETRY_MS) return cached?.bytes }
 
         val load = loading.computeIfAbsent(key) {
@@ -74,6 +101,7 @@ internal class ModelStills(
         val cached = cache.stills[key]
         return restClient.getResourceThumbnail(resource.id, MODEL_STILL_SIZE_PX, cached).fold(
             success = { still ->
+                if (cache.stills[key]?.bytes?.contentEquals(still.bytes) != true) keepStill(resource, still.bytes)
                 cache.stills[key] = still
                 checked += key
                 failedAt.remove(key)
@@ -84,10 +112,27 @@ internal class ModelStills(
                 // right after signing in the still is there, without the wait
                 if (e.response.statusCode != 401 && e.response.statusCode != 403) failedAt[key] = now()
                 // offline the last still is better than none; an answer of the server replaces it
-                if (e.response.statusCode == -1) cached?.bytes else null.also { cache.stills.remove(key) }
+                if (e.response.statusCode == -1) cached?.bytes ?: keptStill(resource) else null.also { cache.stills.remove(key) }
             },
         )
     }
 
+    private fun keptStill(resource: ResourceData): ByteArray? = try {
+        readKept(resource)
+    } catch (e: Exception) {
+        Timber.w(e, "Could not read the kept still of a model")
+        null
+    }
+
+    private fun keepStill(resource: ResourceData, bytes: ByteArray) = try {
+        keep(resource, bytes)
+    } catch (e: Exception) {
+        Timber.w(e, "Could not keep the still of a model")
+    }
+
     fun close() = scope.cancel()
+
+    private companion object {
+        val STILL = ResourceVariant.Still(MODEL_STILL_SIZE_PX)
+    }
 }

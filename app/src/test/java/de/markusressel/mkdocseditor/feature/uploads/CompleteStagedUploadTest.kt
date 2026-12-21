@@ -21,7 +21,7 @@ class CompleteStagedUploadTest {
 
     private val completion = CompleteStagedUpload(
         store = store,
-        keepFile = { id, _, file ->
+        keepFile = { id, _, _, file ->
             if (failKeeping) throw java.io.IOException("disk full")
             keptFiles += id
             assertTrue(file.isFile, "the bytes are still there while they are kept")

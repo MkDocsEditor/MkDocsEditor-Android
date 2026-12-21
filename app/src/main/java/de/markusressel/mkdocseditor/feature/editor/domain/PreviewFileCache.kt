@@ -5,19 +5,35 @@ import com.github.ajalt.timberkt.Timber
 import kotlinx.coroutines.CancellationException
 import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceData
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DownloadResourceUseCase
+import de.markusressel.mkdocseditor.storage.ResourceFiles
+import de.markusressel.mkdocseditor.storage.ResourceStore
+import de.markusressel.mkdocseditor.storage.ResourceVariant
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.nio.file.Files
+import java.nio.file.Path
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * The resources (images) shown by the preview. The preview renders again while the user types,
  * so files are kept in memory and downloaded only once per version. Downloads use the session
- * and also land in the offline file cache, which is used when the server is not reachable.
+ * and also land in the files kept on the device ([ResourceStore]), which are used without a download. A large image
+ * prefetched only as a still shows as that still.
  */
 @Singleton
-class PreviewFileCache @Inject constructor(
-    private val downloadResourceUseCase: DownloadResourceUseCase,
+class PreviewFileCache internal constructor(
+    /** the original, kept or downloaded */
+    private val download: suspend (ResourceData) -> Path,
+    /** the files kept for the selected server and account */
+    private val currentFiles: () -> ResourceFiles,
 ) {
+    @Inject
+    constructor(downloadResourceUseCase: DownloadResourceUseCase, resourceStore: ResourceStore) : this(
+        download = { resource -> downloadResourceUseCase(resource.id, resource.name, resource.modtime) },
+        currentFiles = resourceStore::current,
+    )
+
     private val cache = object : LruCache<String, ByteArray>(MAX_BYTES) {
         override fun sizeOf(key: String, value: ByteArray) = value.size
     }
@@ -29,7 +45,7 @@ class PreviewFileCache @Inject constructor(
         val key = "${resource.id}@${resource.modtime.time}"
         cache.get(key)?.let { return it }
         return try {
-            val path = downloadResourceUseCase(resource.id, resource.name)
+            val path = keptStill(resource) ?: download(resource)
             Files.readAllBytes(path).also {
                 if (it.size <= MAX_BYTES / 4) cache.put(key, it)
             }
@@ -39,6 +55,14 @@ class PreviewFileCache @Inject constructor(
             Timber.w(ex) { "Could not load resource ${resource.id} for the preview" }
             null
         }
+    }
+
+    /** the still of a large image that was prefetched without its original */
+    private suspend fun keptStill(resource: ResourceData): Path? = withContext(Dispatchers.IO) {
+        val files = currentFiles()
+        if (files.has(resource.id, resource.modtime, ResourceVariant.Original(resource.name))) return@withContext null
+        val still = ResourceVariant.Still(ResourceVariant.THUMBNAIL_PX)
+        files.file(resource.id, resource.modtime, still).takeIf { it.isFile }?.also { files.markShown(resource.id, resource.modtime) }?.toPath()
     }
 
     /** the content of the resource if it is in memory already, without a download */

@@ -4,7 +4,8 @@ import com.github.ajalt.timberkt.Timber
 import de.markusressel.mkdocseditor.feature.editor.domain.PreviewFileCache
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
-import de.markusressel.mkdocseditor.storage.AppStorageManager
+import de.markusressel.mkdocseditor.storage.ResourceStore
+import de.markusressel.mkdocseditor.storage.ResourceVariant
 import de.markusressel.mkdocsrestclient.resource.ResourceModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -20,7 +21,7 @@ import javax.inject.Inject
 internal class CompleteStagedUpload(
     private val store: StagedUploadStore,
     /** keeps a copy of the file under the resource's id, as if it was downloaded */
-    private val keepFile: (id: String, name: String, file: File) -> Unit,
+    private val keepFile: (id: String, modtime: Date, name: String, file: File) -> Unit,
     /** keeps the bytes for the preview */
     private val keepPreview: (id: String, modtime: Date, bytes: ByteArray) -> Unit,
 ) : UploadCompletion {
@@ -29,10 +30,13 @@ internal class CompleteStagedUpload(
     constructor(
         store: StagedUploadStore,
         previewFileCache: PreviewFileCache,
-        appStorageManager: AppStorageManager,
+        resourceStore: ResourceStore,
     ) : this(
         store = store,
-        keepFile = { id, name, file -> appStorageManager.copyToFile(id, name, file) },
+        keepFile = { id, modtime, name, file ->
+            // the page shows it right away
+            resourceStore.current().copy(id, modtime, ResourceVariant.Original(name), file, shown = System.currentTimeMillis())
+        },
         keepPreview = { id, modtime, bytes -> previewFileCache.put(id, modtime, bytes) },
     )
 
@@ -44,12 +48,12 @@ internal class CompleteStagedUpload(
     }
 
     private fun seedCaches(upload: StagedUpload, resource: ResourceModel) {
-        // only images the page shows: the file cache has no budget yet, a video would stay in it for good
+        // only images the page shows: a large video would push files the user looked at out of the budget
         if (!upload.isImage || upload.size > MAX_PREVIEW_SEED_BYTES) return
         try {
             val file = store.bytesOf(upload)
             if (!file.isFile) return
-            keepFile(resource.id, resource.name, file)
+            keepFile(resource.id, resource.modtime, resource.name, file)
             keepPreview(resource.id, resource.modtime, file.readBytes())
         } catch (e: CancellationException) {
             throw e

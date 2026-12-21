@@ -16,6 +16,7 @@ import de.markusressel.mkdocsrestclient.dashboard.PinsModel
 import de.markusressel.mkdocsrestclient.reference.AuthorshipModel
 import com.github.kittinunf.fuel.core.FuelError
 import com.github.kittinunf.result.Result
+import com.github.kittinunf.result.map
 import de.markusressel.mkdocsrestclient.document.DocumentModel
 import de.markusressel.mkdocsrestclient.mkdocs.MkDocsConfigModel
 import de.markusressel.mkdocsrestclient.qr.QrCodeModel
@@ -24,6 +25,7 @@ import de.markusressel.mkdocsrestclient.mkdocs.MkDocsConfigThemePalette
 import de.markusressel.mkdocsrestclient.reference.BacklinksModel
 import de.markusressel.mkdocsrestclient.reference.DocumentReferencesModel
 import de.markusressel.mkdocsrestclient.reference.LinkResultModel
+import de.markusressel.mkdocsrestclient.reference.LinkedResourcesModel
 import de.markusressel.mkdocsrestclient.reference.MoveRequestModel
 import de.markusressel.mkdocsrestclient.reference.MoveResultModel
 import de.markusressel.mkdocsrestclient.reference.MovedListModel
@@ -247,6 +249,13 @@ class DummyMkDocsRestClient : IMkDocsRestClient {
         } ?: Result.error(FuelError.wrap(Exception("Resource not found")))
     }
 
+    override suspend fun downloadResourceTo(
+        id: String,
+        target: java.io.File,
+        onProgress: (doneBytes: Long, totalBytes: Long) -> Unit,
+    ): Result<java.io.File, FuelError> =
+        downloadResource(id, onProgress).map { bytes -> target.also { it.writeBytes(bytes) } }
+
     override suspend fun renameResource(
         id: String,
         name: String
@@ -286,6 +295,8 @@ class DummyMkDocsRestClient : IMkDocsRestClient {
 
     override suspend fun getMoved(oldIds: List<String>): Result<MovedListModel, FuelError> =
         Result.error(FuelError.wrap(UnsupportedOperationException("not in the demo")))
+
+    override suspend fun getLinkedResources(): Result<LinkedResourcesModel, FuelError> = Result.success(LinkedResourcesModel())
 
     override suspend fun getPins(): Result<PinsModel, FuelError> = Result.success(PinsModel())
 

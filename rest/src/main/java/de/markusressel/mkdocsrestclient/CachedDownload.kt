@@ -15,6 +15,14 @@ class CachedDownload(val bytes: ByteArray, val etag: String?)
 class ResponseTooLargeException(val maxBytes: Long) : IOException("The response is larger than $maxBytes bytes")
 
 /** reads the body up to [maxBytes], so a huge answer fails before it fills the memory */
+/** writes the body into [target] as it arrives, so a file of any size never has to fit into memory */
+internal class FileDeserializer(private val target: java.io.File) : Deserializable<java.io.File> {
+    override fun deserialize(response: Response): java.io.File {
+        response.body().toStream().use { input -> target.outputStream().use { input.copyTo(it, 64 * 1024) } }
+        return target
+    }
+}
+
 internal class LimitedByteArrayDeserializer(private val maxBytes: Long) : Deserializable<ByteArray> {
     override fun deserialize(response: Response): ByteArray {
         if (response.contentLength > maxBytes) throw ResponseTooLargeException(maxBytes)

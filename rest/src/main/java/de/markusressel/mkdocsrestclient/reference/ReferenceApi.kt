@@ -35,4 +35,10 @@ interface ReferenceApi {
      * @param oldIds at most 200 ids, the server refuses more
      */
     suspend fun getMoved(oldIds: List<String>): Result<MovedListModel, FuelError>
+
+    /**
+     * The files pages link to, those of the most recently changed pages first, for keeping them offline. A server
+     * without it answers `404`.
+     */
+    suspend fun getLinkedResources(): Result<LinkedResourcesModel, FuelError>
 }
