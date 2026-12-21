@@ -88,8 +88,11 @@ import de.markusressel.mkdocseditor.feature.editor.domain.FormatAction
 import de.markusressel.mkdocseditor.feature.editor.domain.PreviewLinkTarget
 import de.markusressel.mkdocseditor.feature.editor.domain.PreviewLinks
 import de.markusressel.mkdocseditor.feature.editor.domain.PageReferencesLoader
-import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
-import de.markusressel.mkdocseditor.feature.editor.domain.StagedFile
+import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFiles
+import de.markusressel.mkdocseditor.feature.uploads.domain.UploadsBadge
+import de.markusressel.mkdocseditor.feature.uploads.domain.ObserveUploadsBadgeUseCase
+import de.markusressel.mkdocseditor.feature.uploads.ui.pendingLabel
+import de.markusressel.mkdocseditor.feature.filebrowser.data.withPending
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import de.markusressel.mkdocseditor.feature.uploads.domain.LinkSource
@@ -120,6 +123,8 @@ import de.markusressel.mkdocsrestclient.sync.automerge.RemotePeer
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -150,7 +155,6 @@ internal class CodeEditorViewModel @Inject constructor(
     private val preferencesHolder: KutePreferencesHolder,
     private val openDocumentInBrowserUseCase: OpenDocumentInBrowserUseCase,
     private val stageFilesUseCase: StageFilesUseCase,
-    private val stagedUploads: StagedUploadStore,
     private val ownStagedFiles: OwnStagedFiles,
     private val pageReferencesLoader: PageReferencesLoader,
     private val editorFiles: EditorFiles,
@@ -180,6 +184,8 @@ internal class CodeEditorViewModel @Inject constructor(
     pinActions: PinActions,
     private val feedAudienceActions: FeedAudienceActions,
     private val serverEvents: ServerEvents,
+    pendingFiles: PendingFiles,
+    private val observeUploadsBadge: ObserveUploadsBadgeUseCase,
 ) : ViewModel() {
 
     /** whether the server has settings for single pages, known after the first answer */
@@ -248,8 +254,23 @@ internal class CodeEditorViewModel @Inject constructor(
         audiences = feedAudienceActions,
     )
 
+    /**
+     * the wiki tree with the files on their way to the server, own and others' (section 11 of
+     * docs/offline-resources.md in the backend): they can be linked and shown before they arrive
+     */
+    private val treeWithPending: StateFlow<WikiTree?> = combine(
+        wikiTreeHolder.tree,
+        // the bytes that arrived move only the progress bars, which read the files below; the tree stays
+        pendingFiles.files.distinctUntilChangedBy { files -> files.map { it.copy(received = 0) } },
+    ) { tree, pending ->
+        tree?.withPending(pending)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, wikiTreeHolder.tree.value)
+
+    /** the files on their way as they are now, for the progress of their placeholders */
+    private val pendingNow = pendingFiles.files
+
     /** the wiki tree, for the link and image pickers */
-    internal val pickerTree = wikiTreeHolder.tree
+    internal val pickerTree = treeWithPending
 
     /** the text of other documents, for their headings in the link picker */
     internal val documentTextLoader = editorResources.documentTextLoader
@@ -269,16 +290,9 @@ internal class CodeEditorViewModel @Inject constructor(
     internal val photoUriFactory = editorFiles.photoUriFactory
 
     /** loads the images of the preview */
-    val previewResourceLoader = editorResources.previewResourceLoader(
-        wikiTreeHolder.tree,
-        // only the files of this server and account: page paths are the same on every server
-        ownStagedFiles.files
-            .map { list ->
-                val failed = context.getString(R.string.upload_failed_badge)
-                list.map { StagedFile(it.path, it.finalPath, stagedUploads.bytesOf(it), failedLabel = failed.takeIf { _ -> it.needsUser }) }
-            }
-            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList()),
-    )
+    val previewResourceLoader = editorResources.previewResourceLoader(treeWithPending, pendingNow) {
+        pendingLabel(context.resources, it)
+    }
 
     init {
         addCloseable(editorResources)
@@ -366,6 +380,10 @@ internal class CodeEditorViewModel @Inject constructor(
     )
 
     init {
+        launch {
+            observeUploadsBadge().collect { badge -> _uiState.update { it.copy(uploads = badge) } }
+        }
+
         launch {
             session.showsLoading.collect { loading -> _uiState.update { old -> old.copy(loading = loading) } }
         }
@@ -883,6 +901,7 @@ internal class CodeEditorViewModel @Inject constructor(
             is TopAppBarAction.CodeEditor.PageReferencesAction -> showPageReferences()
             is TopAppBarAction.CodeEditor.QrCodesAction -> showQrCodes()
             is TopAppBarAction.CodeEditor.HistoryAction -> openHistory()
+            is TopAppBarAction.CodeEditor.UploadsAction -> _navigationEvents.send(NavigationRequest.OpenUploads)
         }
     }
 
@@ -1622,6 +1641,8 @@ internal class CodeEditorViewModel @Inject constructor(
 
         /** whether the server has the revision history, see [ServerFeatures] */
         val historyAvailable: Boolean = false,
+        /** the own files that are not on the server yet, null while there are none */
+        val uploads: UploadsBadge? = null,
         /** the page has a setting for "What's going on" that may be changed here */
         val feedAudienceAvailable: Boolean = false,
         /** who sees the activity of the page, in the bar; null when that is not worth a mark */
@@ -1774,6 +1795,8 @@ internal class CodeEditorViewModel @Inject constructor(
             val canRestoreSection: Boolean,
             val canCheckRevert: Boolean,
         ) : NavigationRequest
+        /** the own files that are not on the server yet */
+        data object OpenUploads : NavigationRequest
         /** leave the editor, e.g. when the document is gone */
         data object Close : NavigationRequest
 

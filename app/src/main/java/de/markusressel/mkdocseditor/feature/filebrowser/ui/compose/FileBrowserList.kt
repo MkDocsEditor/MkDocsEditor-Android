@@ -1,5 +1,7 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui.compose
 
+import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.listentry.PendingListEntry
+import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFile
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudience
 import de.markusressel.mkdocsrestclient.dashboard.FeedAuthorModel
 import androidx.annotation.StringRes
@@ -51,6 +53,7 @@ import java.util.Date
  * @param ownPageFeedAudience the same for a page
  * @param folderFeedAudience the setting of the open folder itself, null when it has none: inherited ones are not marked
  * @param onFolderFeedAudienceClicked opens the audience sheet of the open folder, read-only for a reader
+ * @param pending the files on their way into the folder, own and others'
  */
 @Composable
 internal fun FileBrowserList(
@@ -69,6 +72,8 @@ internal fun FileBrowserList(
     feedAccounts: List<FeedAuthorModel> = emptyList(),
     folderFeedAudience: FeedAudience? = null,
     onFolderFeedAudienceClicked: () -> Unit = {},
+    pending: List<PendingFile> = emptyList(),
+    onPendingClicked: (PendingFile) -> Unit = {},
     state: LazyListState = rememberLazyListState(),
 ) {
     LazyColumn(
@@ -84,8 +89,17 @@ internal fun FileBrowserList(
             }
         }
 
+        if (pending.isNotEmpty()) {
+            item(key = "pending") { ListHeadline(R.string.file_browser_pending_headline, Modifier.animateItem()) }
+            items(pending, key = { "pending-${it.reservationId}" }) { file ->
+                Box(Modifier.animateItem()) {
+                    PendingListEntry(file = file, onClick = onPendingClicked)
+                }
+            }
+        }
+
         if (content == null || content.isEmpty) {
-            if (content != null || !isLoading) {
+            if (pending.isEmpty() && (content != null || !isLoading)) {
                 item(key = "empty") {
                     EmptyPathView(
                         modifier = Modifier

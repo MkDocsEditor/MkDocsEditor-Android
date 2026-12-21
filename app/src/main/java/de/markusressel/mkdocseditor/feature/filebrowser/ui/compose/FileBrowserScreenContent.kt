@@ -102,8 +102,9 @@ internal fun FileBrowserScreenContent(
                     canGoBack = false,
                     title = stringResource(id = R.string.screen_files_title),
                     subtitle = syncStatusText(uiState.lastSync, uiState.lastSyncFailed),
-                    actions = listOf(
+                    actions = listOfNotNull(
                         TopAppBarAction.FileBrowser.Search,
+                        uiState.uploads?.let { TopAppBarAction.FileBrowser.Uploads(it) },
                         TopAppBarAction.FileBrowser.Profile(uiState.profileBadge),
                     ),
                     onActionClicked = { action ->
@@ -183,6 +184,8 @@ internal fun FileBrowserScreenContent(
                                 modifier = Modifier.fillMaxSize(),
                                 state = rememberLazyListState(),
                                 content = folder,
+                                pending = uiState.pendingIn(folder),
+                                onPendingClicked = { onUiEvent(UiEvent.PendingClicked(it)) },
                                 isLoading = uiState.isLoading,
                                 unsyncedDocumentIds = uiState.unsyncedDocumentIds,
                                 ownFeedAudience = { uiState.ownFeedAudience(it) },

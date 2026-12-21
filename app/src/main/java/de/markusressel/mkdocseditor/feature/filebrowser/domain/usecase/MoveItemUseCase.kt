@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase
 
+import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import androidx.annotation.StringRes
 import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.feature.common.ui.userMessage
@@ -27,7 +28,7 @@ sealed interface MoveOutcome {
     /**
      * @param reason `details.reason` of the backend: `exists`, `invalid-name`, `blacklisted`,
      * `into-itself`, `root`, `no-change`; [UNSUPPORTED] when the backend is too old for
-     * `POST /move/`; null for other errors
+     * `POST /move/`; [RESERVED] when a file on its way to the server takes the path; null for other errors
      */
     data class Failed(
         val status: Int?,
@@ -35,10 +36,15 @@ sealed interface MoveOutcome {
         val message: String,
         /** shows when the backend sent no message */
         @param:StringRes val fallback: Int = R.string.unknown_error,
+        /** `details.path` of the backend: the path that is taken */
+        val path: String? = null,
     ) : MoveOutcome {
         companion object {
+            const val EXISTS = "exists"
             const val UNSUPPORTED = "unsupported"
             const val FOLDERS_UNAVAILABLE = "folders-unavailable"
+            /** an `exists` for a path a pending upload holds, see docs/offline-resources.md section 9 */
+            const val RESERVED = "reserved"
         }
     }
 }
@@ -49,10 +55,16 @@ sealed interface MoveOutcome {
  * right away (docs/references.md section 7 of the backend).
  */
 @Singleton
-internal class MoveItemUseCase @Inject constructor(
+internal class MoveItemUseCase(
     private val restClient: IMkDocsRestClient,
     private val localDocumentStore: LocalDocumentStore,
+    /** whether the wiki has an item at a path; null when that is not known */
+    private val treeHas: suspend (path: String) -> Boolean? = { null },
 ) {
+    @Inject
+    constructor(restClient: IMkDocsRestClient, localDocumentStore: LocalDocumentStore, loadWikiTree: LoadWikiTreeUseCase) :
+        this(restClient, localDocumentStore, { path -> loadWikiTree()?.let { it.itemAt(path) != null } })
+
     /**
      * @param parentId the target section, null to rename in place
      * @param name the new name (documents without `.md`), null to keep it
@@ -70,8 +82,32 @@ internal class MoveItemUseCase @Inject constructor(
                 if (!result.dryRun) followWithLocalCopies(result)
                 MoveOutcome.Done(result)
             },
-            failure = { error -> failure(error) },
+            failure = { error -> reservedOrTaken(failure(error)) },
         )
+    }
+
+    /**
+     * The backend answers `exists` both for a path that is taken and for one a file on its way holds (or the folder
+     * such a file needs). Its list of reservations tells them apart, so the user learns why the path is not free.
+     */
+    private suspend fun reservedOrTaken(failed: MoveOutcome.Failed): MoveOutcome.Failed {
+        val path = failed.path?.takeIf { failed.reason == MoveOutcome.Failed.EXISTS } ?: return failed
+        // the backend checks for an item on disk first: a folder that is there and holds a pending file is taken
+        // TODO use `details.reserved` of the backend once B3 is deployed, and drop this guess and the request below
+        if (treeHas(path) == true) return failed
+        val reservations = restClient.listReservations().fold(
+            success = { it },
+            failure = { error ->
+                Timber.w(error, "Could not read the reservations to explain a taken path")
+                return failed
+            },
+        )
+        val reserved = reservations.any { reservation ->
+            val reservedPath = reservation.path
+            reservation.state in PENDING_STATES && reservedPath != null &&
+                (reservedPath == path || reservedPath.startsWith("$path/"))
+        }
+        return if (reserved) failed.copy(reason = MoveOutcome.Failed.RESERVED) else failed
     }
 
     /**
@@ -109,8 +145,12 @@ internal class MoveItemUseCase @Inject constructor(
                 reason = if (error.isUnsupportedEndpoint()) MoveOutcome.Failed.UNSUPPORTED else body?.details?.reason?.takeIf { it.isNotEmpty() },
                 message = body?.message.orEmpty(),
                 fallback = error.userMessage(),
+                path = body?.details?.path?.takeIf { it.isNotEmpty() },
             )
         }
+
+        /** the states in which a reservation holds its path on the server */
+        private val PENDING_STATES = setOf(ReservationState.REGISTERED, ReservationState.RECEIVING)
     }
 }
 

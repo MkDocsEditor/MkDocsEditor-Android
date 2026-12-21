@@ -33,8 +33,10 @@ class GetDocumentUrlUseCaseTest {
     }
 
     @Test
-    fun `the index page links to the site itself`() {
-        assertEquals("https://wiki.example.com/view/", urlOf("wiki.example.com/view", page = "index/"))
+    fun `the index page links to the site itself, and the index page of a folder to the folder`() {
+        // the backend gives these urls since it follows MkDocs (backend #147)
+        assertEquals("https://wiki.example.com/view/", urlOf("wiki.example.com/view", page = ""))
+        assertEquals("https://wiki.example.com/view/garten/", urlOf("wiki.example.com/view", page = "garten/"))
     }
 
     @Test

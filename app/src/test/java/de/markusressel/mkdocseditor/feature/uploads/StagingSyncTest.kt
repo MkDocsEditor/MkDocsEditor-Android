@@ -133,6 +133,22 @@ class StagingSyncTest {
     }
 
     @Test
+    fun `try now makes a file due after an error, without registering it anew`() = runTest {
+        stage("waiting", state = StagedState.Registered)
+        store.update("waiting") { it.copy(failures = 2, retryAt = Long.MAX_VALUE, received = 4) }
+        var restaged = 0
+
+        OwnStagedFiles(store, { anna }, { restaged++ }, api).tryNow("waiting")
+
+        val due = store.get("waiting")!!
+        assertEquals(StagedState.Registered, due.state)
+        assertEquals(0, due.failures)
+        assertTrue(due.isDue(0))
+        assertEquals(4, due.received)
+        assertEquals(1, restaged)
+    }
+
+    @Test
     fun `a discard offline drops the file all the same`() = runTest {
         stage("rejected", state = StagedState.Rejected)
         api.cancelUnreachable = true

@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.dashboard.ui.compose
 
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.UploadsScreen
 import de.markusressel.mkdocseditor.feature.resource.ui.compose.ResourceScreen
 import android.Manifest
 import android.widget.Toast
@@ -56,6 +57,7 @@ internal object DashboardScreen : Screen {
                     is DashboardEvent.OpenAccount -> navigator.push(AccountScreen(backendId = event.backendId, showServers = true))
                     is DashboardEvent.OpenResource -> navigator.push(ResourceScreen(event.resourceId))
                     DashboardEvent.OpenSearch -> navigator.push(SearchScreen)
+                    DashboardEvent.OpenUploads -> navigator.push(UploadsScreen)
                     DashboardEvent.OpenActivity -> navigator.push(ActivityScreen)
                     is DashboardEvent.Toast -> Toast.makeText(context, event.text, Toast.LENGTH_SHORT).show()
                     DashboardEvent.AskForNotifications -> askForNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)

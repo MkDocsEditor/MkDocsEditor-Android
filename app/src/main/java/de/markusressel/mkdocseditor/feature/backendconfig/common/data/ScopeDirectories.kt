@@ -33,6 +33,10 @@ class ScopeDirectories(private val table: ScopeTable) {
     /** @return the directory of a server and account, without choosing one; null if it has none */
     fun existingDirectoryOf(backendId: Long, account: String): String? = table[directoryKey(backendId, account)]
 
+    /** @return the accounts of a server that have data on this device, with their directories */
+    fun accountsOf(backendId: Long): Map<String, String> =
+        keysOf(backendId).mapNotNull { key -> table[key]?.let { key.removePrefix(directoryKey(backendId, "")) to it } }.toMap()
+
     /** @return the directories of a server */
     fun directoriesOf(backendId: Long): List<String> = keysOf(backendId).mapNotNull { table[it] }
 

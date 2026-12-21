@@ -57,6 +57,12 @@ internal class OwnStagedFiles(
         onRestaged()
     }
 
+    /** the user does not want to wait for the next try after an error: the file is due again right away */
+    suspend fun tryNow(reservationId: String) {
+        withContext(Dispatchers.IO) { store.update(reservationId) { it.recovered() } } ?: return
+        onRestaged()
+    }
+
     /**
      * The user gives a rejected file up: its link in the page stays, as the server never removes link text. The server
      * is told too, so the registration no longer counts towards its limits and no longer shows as failed to others.

@@ -25,8 +25,7 @@ import de.markusressel.mkdocseditor.feature.theme.MkDocsEditorTheme
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
-import de.markusressel.mkdocseditor.feature.uploads.domain.PendingRegistrations
-import de.markusressel.mkdocseditor.feature.uploads.domain.SendStagedFiles
+import de.markusressel.mkdocseditor.feature.uploads.ui.rejectionTextRes
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import de.markusressel.mkdocseditor.util.compose.CombinedPreview
 
@@ -57,7 +56,7 @@ internal fun RejectedUploadNotice(
                 text = stringResource(R.string.upload_rejected_title, upload.name),
                 style = MaterialTheme.typography.titleSmall,
             )
-            Text(text = rejectionText(upload.reason), style = MaterialTheme.typography.bodyMedium)
+            Text(text = stringResource(rejectionTextRes(upload.reason)), style = MaterialTheme.typography.bodyMedium)
             if (rejected.size > 1) {
                 Text(
                     text = pluralStringResource(R.plurals.upload_rejected_more, rejected.size - 1, rejected.size - 1),
@@ -92,24 +91,6 @@ internal fun RejectedUploadNotice(
         )
     }
 }
-
-/** why the server rejected a file, see docs/offline-resources.md section 13 in the backend */
-@Composable
-private fun rejectionText(reason: String?): String = stringResource(
-    when (reason) {
-        ReservationReason.TOO_LARGE -> R.string.upload_reason_too_large
-        ReservationReason.INVALID_NAME, ReservationReason.BLOCKED -> R.string.upload_reason_invalid_name
-        ReservationReason.PAGE_DELETED -> R.string.upload_reason_page_deleted
-        ReservationReason.PARENT_IS_FILE -> R.string.upload_reason_parent_is_file
-        ReservationReason.FORBIDDEN -> R.string.upload_reason_forbidden
-        ReservationReason.HASH_MISMATCH -> R.string.upload_reason_hash_mismatch
-        SendStagedFiles.REASON_MISSING -> R.string.upload_reason_missing
-        ReservationReason.CHANGED, ReservationReason.FOREIGN_RESERVATION, ReservationReason.FOREIGN_ACTOR ->
-            R.string.upload_reason_conflict
-        PendingRegistrations.REASON_REFUSED -> R.string.upload_reason_other
-        else -> R.string.upload_reason_other
-    }
-)
 
 @CombinedPreview
 @Composable

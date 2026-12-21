@@ -42,6 +42,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import de.markusressel.mkdocseditor.feature.common.ui.compose.TransferProgressBar
+import de.markusressel.mkdocseditor.feature.common.ui.compose.topbar.UploadsBadgeBox
+import de.markusressel.mkdocseditor.feature.uploads.domain.UploadsBadge
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Text
@@ -507,6 +509,7 @@ internal fun editorTopBarActions(
             viewSettings.takeIf { !viewInBar },
             TopAppBarAction.CodeEditor.PageReferencesAction.takeIf { !wide },
             TopAppBarAction.CodeEditor.HistoryAction.takeIf { uiState.historyAvailable },
+            TopAppBarAction.CodeEditor.UploadsAction.takeIf { uiState.uploads != null },
             TopAppBarAction.CodeEditor.MenuDivider,
             TopAppBarAction.CodeEditor.ShareLinkAction,
             TopAppBarAction.CodeEditor.ShowInBrowserAction,
@@ -527,7 +530,7 @@ internal fun editorTopBarActions(
         viewSettings.takeIf { viewInBar },
         references,
         mode,
-        TopAppBarAction.CodeEditor.MoreAction(menu),
+        TopAppBarAction.CodeEditor.MoreAction(menu, uploads = uiState.uploads),
     )
 }
 
@@ -650,15 +653,18 @@ internal fun MoreAction(
     modifier: Modifier,
     entries: List<TopAppBarAction.CodeEditor>,
     onEntryClicked: (TopAppBarAction.CodeEditor) -> Unit,
+    uploads: UploadsBadge? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
         IconButton(onClick = { expanded = true }) {
-            Image(
-                asset = MaterialDesignIconic.Icon.gmi_more_vert,
-                contentDescription = stringResource(R.string.more_actions),
-                colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onSurfaceVariant)
-            )
+            UploadsBadgeBox(uploads) {
+                Image(
+                    asset = MaterialDesignIconic.Icon.gmi_more_vert,
+                    contentDescription = stringResource(R.string.more_actions),
+                    colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onSurfaceVariant)
+                )
+            }
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             entries.forEach { entry ->
@@ -666,7 +672,7 @@ internal fun MoreAction(
                     HorizontalDivider()
                     return@forEach
                 }
-                val text = menuText(entry) ?: return@forEach
+                val text = menuText(entry, uploads) ?: return@forEach
                 DropdownMenuItem(
                     modifier = Modifier.testTag("menu-${entry::class.simpleName}"),
                     text = { Text(text) },
@@ -681,7 +687,9 @@ internal fun MoreAction(
 }
 
 @Composable
-private fun menuText(entry: TopAppBarAction.CodeEditor): String? = when (entry) {
+private fun menuText(entry: TopAppBarAction.CodeEditor, uploads: UploadsBadge?): String? = when (entry) {
+    TopAppBarAction.CodeEditor.UploadsAction ->
+        uploads?.count?.takeIf { it > 0 }?.let { stringResource(R.string.uploads_action_count, it) } ?: stringResource(R.string.uploads_action)
     TopAppBarAction.CodeEditor.ViewSettingsAction -> stringResource(R.string.editor_view_settings)
     TopAppBarAction.CodeEditor.PageReferencesAction -> stringResource(R.string.page_references_action)
     TopAppBarAction.CodeEditor.ShareLinkAction -> stringResource(R.string.share_document_link)

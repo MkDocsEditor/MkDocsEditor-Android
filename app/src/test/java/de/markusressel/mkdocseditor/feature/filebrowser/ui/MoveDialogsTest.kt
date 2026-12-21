@@ -150,6 +150,13 @@ class MoveDialogsTest {
     }
 
     @Test
+    fun `a path held for a file on its way is named`() {
+        val error = MoveOutcome.Failed(409, MoveOutcome.Failed.RESERVED, "guide reserved", path = "guide/bilder")
+        moveDialog(DialogState.Move(item = setup, renameOnly = true, error = error))
+        composeRule.onNodeWithTag("move-error").assert(hasText("guide/bilder is reserved for a file that is still uploading."))
+    }
+
+    @Test
     fun `the preview lists every changed line and applies`() {
         val result = MoveResultModel(
             dryRun = true,

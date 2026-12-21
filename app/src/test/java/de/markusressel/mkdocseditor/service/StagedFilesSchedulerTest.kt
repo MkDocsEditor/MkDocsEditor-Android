@@ -84,6 +84,20 @@ class StagedFilesSchedulerTest {
     }
 
     @Test
+    fun `try now replaces a run that waits, never one that sends`() = runTest {
+        stage("a", StagedState.Registered)
+        val scheduler = scheduler()
+        work.enqueued.clear()
+
+        scheduler.sendNow()
+        work.running = true
+        scheduler.sendNow()
+
+        assertEquals(listOf(ExistingWorkPolicy.REPLACE, ExistingWorkPolicy.KEEP), work.enqueued)
+        assertEquals(2, resets)
+    }
+
+    @Test
     fun `registered files keep a run that waits`() = runTest {
         stage("a", StagedState.Registered)
 

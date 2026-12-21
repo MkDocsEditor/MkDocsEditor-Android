@@ -1,5 +1,7 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.tree
 
+import androidx.compose.ui.platform.LocalContext
+import de.markusressel.mkdocseditor.feature.uploads.ui.pendingLabel
 import de.markusressel.mkdocseditor.feature.resource.domain.version
 import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
@@ -199,7 +201,7 @@ fun WikiTreeBrowser(
                 items(entries, key = { it.id }) { item ->
                     BrowserEntry(
                         item = item,
-                        subtitle = (item as? WikiItem.Resource)?.resource?.filesize?.let(::formatSize) ?: item.secondaryName,
+                        subtitle = (item as? WikiItem.Resource)?.resource?.let { resourceSubtitle(it) } ?: item.secondaryName,
                         disabled = item.id in disabledIds,
                         pickSection = pickSections && item is WikiItem.Section,
                         pickable = item.id !in unpickableIds,
@@ -336,4 +338,11 @@ fun formatSize(bytes: Long): String = when {
     bytes < 1024 -> "$bytes B"
     bytes < 1024 * 1024 -> "${bytes / 1024} KB"
     else -> "%.1f MB".format(java.util.Locale.ENGLISH, bytes / (1024.0 * 1024.0))
+}
+
+/** the size of a file; for one on its way to the server, whose upload it waits for, see [WikiTree.withPending] */
+@Composable
+private fun resourceSubtitle(resource: ResourceData): String? {
+    val pending = resource.pending ?: return resource.filesize.let(::formatSize)
+    return pendingLabel(LocalContext.current.resources, pending)
 }

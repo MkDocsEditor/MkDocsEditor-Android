@@ -1,5 +1,8 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui
 
+import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFile
+import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFiles
+import de.markusressel.mkdocseditor.feature.uploads.domain.ObserveUploadsBadgeUseCase
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.filterNotNull
 import de.markusressel.mkdocseditor.feature.main.data.MainNavigationRequests
@@ -98,6 +101,8 @@ internal class FileBrowserViewModel @Inject constructor(
     private val localDocumentStore: LocalDocumentStore,
     private val mainNavigationRequests: MainNavigationRequests,
     private val observeProfileBadgeUseCase: ObserveProfileBadgeUseCase,
+    private val pendingFiles: PendingFiles,
+    private val observeUploadsBadge: ObserveUploadsBadgeUseCase,
 ) : ViewModel() {
 
     /** the open folder; the path to it can be computed again from the database */
@@ -157,6 +162,14 @@ internal class FileBrowserViewModel @Inject constructor(
 
         launch {
             observeProfileBadgeUseCase().collect { badge -> _uiState.update { it.copy(profileBadge = badge) } }
+        }
+
+        launch {
+            pendingFiles.files.collect { files -> _uiState.update { it.copy(pendingFiles = files) } }
+        }
+
+        launch {
+            observeUploadsBadge().collect { badge -> _uiState.update { it.copy(uploads = badge) } }
         }
 
         launch {
@@ -292,6 +305,7 @@ internal class FileBrowserViewModel @Inject constructor(
                 is UiEvent.SectionClicked -> navigator.open(event.item.id)
                 is UiEvent.DocumentLongClicked -> showItemActions(WikiItem.Document(event.item))
                 is UiEvent.ResourceLongClicked -> showItemActions(WikiItem.Resource(event.item))
+                is UiEvent.PendingClicked -> if (event.file.own) _events.send(FileBrowserEvent.OpenUploads)
                 is UiEvent.SectionLongClicked -> showItemActions(WikiItem.Section(event.item))
                 is UiEvent.PathItemClicked -> navigator.open(event.section.id)
                 is UiEvent.NavigateUp -> navigator.goUp()
@@ -395,6 +409,7 @@ internal class FileBrowserViewModel @Inject constructor(
     private suspend fun onTopAppBarActionClicked(action: TopAppBarAction.FileBrowser) {
         when (action) {
             is TopAppBarAction.FileBrowser.Search -> _events.send(FileBrowserEvent.OpenSearch)
+            is TopAppBarAction.FileBrowser.Uploads -> _events.send(FileBrowserEvent.OpenUploads)
 
             is TopAppBarAction.FileBrowser.Profile -> {
                 // the account screen sends the user to the login when there is no session
@@ -535,6 +550,9 @@ internal sealed class UiEvent {
     data class DocumentLongClicked(val item: DocumentData) : UiEvent()
     data class ResourceClicked(val item: ResourceData) : UiEvent()
     data class ResourceLongClicked(val item: ResourceData) : UiEvent()
+
+    /** a file on its way to the server; only an own one can be acted on, on the uploads screen */
+    data class PendingClicked(val file: PendingFile) : UiEvent()
     data class SectionClicked(val item: SectionData) : UiEvent()
     data class SectionLongClicked(val item: SectionData) : UiEvent()
 
@@ -576,6 +594,7 @@ internal enum class ItemAction { Rename, Move, UsedBy, Pin, FeedAudience, Delete
 
 internal sealed class FileBrowserEvent {
     data object OpenSearch : FileBrowserEvent()
+    data object OpenUploads : FileBrowserEvent()
     data class OpenDocumentEditor(val documentId: String, val created: Boolean = false) : FileBrowserEvent()
     data class OpenResource(val resourceId: String) : FileBrowserEvent()
     data class Toast(val message: BrowserMessage) : FileBrowserEvent()
