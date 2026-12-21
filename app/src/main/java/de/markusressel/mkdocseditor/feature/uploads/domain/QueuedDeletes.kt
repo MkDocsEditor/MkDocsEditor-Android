@@ -35,7 +35,7 @@ internal fun sha256Of(input: InputStream): String {
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
-/** the pages a file is linked from, without references from inside the file's own folder deleted with it */
+/** the pages an item is linked from; references the backend marks as internal (from inside a folder) are left out */
 internal fun List<BacklinkModel>.linkingPages(): List<LinkingSource> =
     filterNot { it.internal }.map { LinkingSource(it.source.id, it.source.path) }.distinctBy { it.id }
 
@@ -142,9 +142,9 @@ internal class SendQueuedDeletes(
             }
             if (outcome == Step.Unreachable) return QueuedDeletesOutcome.Unreachable
         }
-        // those that wait after an error, and those queued during this run
+        // those that wait after an error; one queued during this run started a run of its own already
         val nextDueAt = withContext(Dispatchers.IO) { store.ofOwner(current) }
-            .filter { it.state == QueuedDeleteState.Queued }
+            .filter { it.state == QueuedDeleteState.Queued && it.retryAt > now() }
             .minOfOrNull { it.retryAt }
         return QueuedDeletesOutcome.Done(nextDueAt)
     }

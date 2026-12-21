@@ -8,6 +8,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.github.ajalt.timberkt.Timber
@@ -26,6 +27,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
@@ -41,8 +44,9 @@ internal class QueuedDeletesWorker @AssistedInject constructor(
     override suspend fun doWork(): Result = try {
         when (val outcome = send.run()) {
             is QueuedDeletesOutcome.Done -> {
-                // a delete that waits after an error: a run when it is due, after this one
-                outcome.nextDueAt?.let { work.enqueue(ExistingWorkPolicy.APPEND_OR_REPLACE, delayUntil(it)) }
+                // a delete that waits after an error: a run when it is due. Never appended to this work itself, where
+                // the waiting runs would pile up while the delete keeps failing.
+                outcome.nextDueAt?.let { work.requestAt(it) }
                 Result.success()
             }
             QueuedDeletesOutcome.Unreachable -> Result.retry()
@@ -55,30 +59,84 @@ internal class QueuedDeletesWorker @AssistedInject constructor(
     }
 }
 
-/** The unique work of the [QueuedDeletesWorker] */
-internal fun interface DeleteWork {
-    /** @param delayMs how long the run waits before it starts */
-    fun enqueue(policy: ExistingWorkPolicy, delayMs: Long)
+/** Waits until a delete that failed is due again, then starts the [QueuedDeletesWorker] */
+@HiltWorker
+internal class QueuedDeletesRetryWorker @AssistedInject constructor(
+    @Assisted appContext: Context,
+    @Assisted workerParams: WorkerParameters,
+    private val work: DeleteWork,
+) : CoroutineWorker(appContext, workerParams) {
+
+    override suspend fun doWork(): Result {
+        work.request()
+        return Result.success()
+    }
 }
 
-/** how long until [time], not less than nothing */
-internal fun delayUntil(time: Long, now: Long = System.currentTimeMillis()): Long = (time - now).coerceAtLeast(0)
+/** The runs of the [QueuedDeletesWorker] */
+internal interface DeleteWork {
+    /** a run now; while one runs, exactly one more after it, because it may have read the deletes before the change */
+    suspend fun request()
 
-internal class WorkManagerDeleteWork @Inject constructor(
-    @ApplicationContext private val context: Context,
+    /** a run at [time], replacing an earlier such time */
+    fun requestAt(time: Long)
+}
+
+/**
+ * How a run is requested, from the states of the unique work: at once (replacing one that waits, also in the backoff
+ * after no connection), unless one runs; then one follow-up after it, or none when it has one already.
+ *
+ * @return null when nothing needs to be enqueued
+ */
+internal fun policyForRequest(states: List<WorkInfo.State>): ExistingWorkPolicy? {
+    val running = WorkInfo.State.RUNNING in states
+    val waiting = states.any { it == WorkInfo.State.ENQUEUED || it == WorkInfo.State.BLOCKED }
+    return when {
+        running && waiting -> null
+        running -> ExistingWorkPolicy.APPEND_OR_REPLACE
+        else -> ExistingWorkPolicy.REPLACE
+    }
+}
+
+internal class WorkManagerDeleteWork(
+    private val workManager: () -> WorkManager,
+    private val now: () -> Long = System::currentTimeMillis,
 ) : DeleteWork {
-    override fun enqueue(policy: ExistingWorkPolicy, delayMs: Long) {
+    @Inject
+    constructor(@ApplicationContext context: Context) : this({ WorkManager.getInstance(context) })
+
+    /** the read of the states and the enqueue go together */
+    private val requests = Mutex()
+
+    override suspend fun request() = requests.withLock {
+        val states = try {
+            withContext(Dispatchers.IO) { workManager().getWorkInfosForUniqueWork(WORK_NAME).get() }.map { it.state }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e) { "Could not read the state of the queued deletes" }
+            emptyList()
+        }
+        val policy = policyForRequest(states) ?: return@withLock
         val request = OneTimeWorkRequestBuilder<QueuedDeletesWorker>()
-            .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.LINEAR, RETRY_DELAY_MINUTES, TimeUnit.MINUTES)
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, policy, request)
+        workManager().enqueueUniqueWork(WORK_NAME, policy, request)
+        Unit
     }
 
-    private companion object {
+    override fun requestAt(time: Long) {
+        val request = OneTimeWorkRequestBuilder<QueuedDeletesRetryWorker>()
+            .setInitialDelay((time - now()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
+            .build()
+        workManager().enqueueUniqueWork(RETRY_WORK_NAME, ExistingWorkPolicy.REPLACE, request)
+    }
+
+    internal companion object {
         const val WORK_NAME = "delete-queued-files"
-        const val RETRY_DELAY_MINUTES = 1L
+        const val RETRY_WORK_NAME = "delete-queued-files-retry"
+        private const val RETRY_DELAY_MINUTES = 1L
     }
 }
 
@@ -101,12 +159,12 @@ internal class QueuedDeletesScheduler(
             store.changes.map { list -> list.filter { it.isDue(Long.MAX_VALUE) }.mapTo(mutableSetOf()) { it.id } }
                 .distinctUntilChanged()
                 .collect { queued ->
-                    if ((queued - known).isNotEmpty()) work.enqueue(ExistingWorkPolicy.APPEND_OR_REPLACE, 0)
+                    if ((queued - known).isNotEmpty()) work.request()
                     known = queued
                 }
         }
         scope.launch {
-            retriggers.collect { if (hasQueued()) work.enqueue(ExistingWorkPolicy.APPEND_OR_REPLACE, 0) }
+            retriggers.collect { if (hasQueued()) work.request() }
         }
     }
 

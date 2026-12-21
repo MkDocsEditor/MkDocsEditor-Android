@@ -1,9 +1,9 @@
 package de.markusressel.mkdocseditor.feature.uploads
 
-import androidx.work.ExistingWorkPolicy
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteState
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.service.DeleteWork
 import de.markusressel.mkdocseditor.service.QueuedDeletesScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -24,9 +24,13 @@ class QueuedDeletesSchedulerTest {
     private val anna = UploadOwner("wiki:443", "anna")
     private val store = FakeQueuedDeleteStore()
     // the check for waiting deletes runs on Dispatchers.IO
-    private val enqueued = java.util.concurrent.CopyOnWriteArrayList<ExistingWorkPolicy>()
+    private val enqueued = java.util.concurrent.CopyOnWriteArrayList<String>()
     private val retriggers = MutableSharedFlow<Unit>()
-    private val scheduler = QueuedDeletesScheduler(store, owner = { anna }, work = { policy, delay -> enqueued += policy.also { assertEquals(0, delay) } }, retriggers = retriggers)
+    private val work = object : DeleteWork {
+        override suspend fun request() { enqueued += "now" }
+        override fun requestAt(time: Long) { enqueued += "at $time" }
+    }
+    private val scheduler = QueuedDeletesScheduler(store, owner = { anna }, work = work, retriggers = retriggers)
 
     private fun delete(resourceId: String) = QueuedDelete(
         owner = anna, resourceId = resourceId, path = "$resourceId.jpg", name = "$resourceId.jpg", sha256 = null,
@@ -46,7 +50,6 @@ class QueuedDeletesSchedulerTest {
 
         store.add(delete("r2"))
         assertEquals(2, enqueued.size)
-        assertTrue(enqueued.all { it == ExistingWorkPolicy.APPEND_OR_REPLACE }, "a new trigger must not cancel a running run")
 
         // the user deletes it anyway: due again
         store.update(first) { it.deletedAnyway() }

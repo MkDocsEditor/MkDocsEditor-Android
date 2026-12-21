@@ -154,6 +154,7 @@ internal object UploadsModule {
     )
 
     @Provides
+    @Singleton
     fun provideDeleteWork(work: WorkManagerDeleteWork): DeleteWork = work
 
     @OptIn(ExperimentalCoroutinesApi::class)

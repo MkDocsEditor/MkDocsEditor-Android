@@ -88,7 +88,7 @@ class PrefetchResources(
                 files.moveIn(
                     resource.id, resource.modtime, variant, incoming,
                     shown = null, keep = keep, linkedAt = resource.lastPageModtime?.time,
-                ) ?: return PrefetchOutcome.Skipped
+                ) ?: if (files.isRemoved) return PrefetchOutcome.Skipped else continue
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
