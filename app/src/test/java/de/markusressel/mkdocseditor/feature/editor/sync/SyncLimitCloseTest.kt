@@ -6,6 +6,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.markusressel.mkdocsrestclient.AuthorizationProvider
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import de.markusressel.mkdocsrestclient.sync.automerge.InMemoryDocumentStore
+import de.markusressel.mkdocsrestclient.sync.automerge.RateLimitDeadlines
 import de.markusressel.mkdocsrestclient.sync.automerge.protocol.CloseCode
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -31,12 +32,13 @@ import kotlin.test.assertNull
 class SyncLimitCloseTest {
 
     private val server = MockWebServer()
-    private var manager: AutomergeDocumentSyncManager? = null
+    private val managers = mutableListOf<AutomergeDocumentSyncManager>()
     private val closeCodes = mutableListOf<Int?>()
+    private val rateLimits = RateLimitDeadlines()
 
     @After
     fun stop() {
-        manager?.shutdown()
+        managers.forEach { it.shutdown() }
         server.close()
     }
 
@@ -54,9 +56,7 @@ class SyncLimitCloseTest {
 
     private fun idleMain(forMs: Long = 0) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(forMs))
 
-    /** connects and waits until the server closed the connection with [code] */
-    private fun connectUntilClosed(code: Int): AutomergeDocumentSyncManager {
-        val manager = AutomergeDocumentSyncManager(
+    private fun newManager() = AutomergeDocumentSyncManager(
             websocketBaseUrl = server.url("/").toString().replace("http://", "ws://"),
             origin = "${server.hostName}:${server.port}",
             authorizationProvider = AuthorizationProvider.NONE,
@@ -67,7 +67,12 @@ class SyncLimitCloseTest {
                     if (!connected) closeCodes += closeCode
                 }
             },
-        ).also { manager = it }
+            rateLimits = rateLimits,
+        ).also { managers += it }
+
+    /** connects and waits until the server closed the connection with [code] */
+    private fun connectUntilClosed(code: Int): AutomergeDocumentSyncManager {
+        val manager = newManager()
         manager.connect()
         assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
 
@@ -95,10 +100,13 @@ class SyncLimitCloseTest {
     }
 
     @Test
-    fun `a close with 1013 reconnects, but not before 10 seconds`() {
+    fun `a close with 1013 reconnects, but not before 10 seconds, also when asked to connect meanwhile`() {
         startServer(CloseCode.RATE_LIMITED)
-        connectUntilClosed(CloseCode.RATE_LIMITED)
+        val manager = connectUntilClosed(CloseCode.RATE_LIMITED)
 
+        // a retry of the user, a network change or a new manager of the same page (the background upload)
+        manager.connect()
+        newManager().connect()
         idleMain(forMs = AutomergeDocumentSyncManager.RATE_LIMITED_MIN_DELAY_MS - 1_000)
         assertNull(server.takeRequest(500, TimeUnit.MILLISECONDS), "still waiting")
 

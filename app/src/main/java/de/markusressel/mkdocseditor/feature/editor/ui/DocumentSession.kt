@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -81,7 +82,14 @@ internal data class ConnectionStatus(
 }
 
 /** what the small icon of the editor shows */
-enum class ConnectionIndicator { Connected, NotConnected, UnsyncedChanges }
+enum class ConnectionIndicator {
+    Connected,
+    NotConnected,
+    UnsyncedChanges,
+
+    /** the server refused the changes as too large, see [DocumentSession.State.tooLargeForServer] */
+    TooLarge,
+}
 
 /**
  * What a [DocumentSession] needs from the rest of the app
@@ -205,14 +213,16 @@ internal class DocumentSession(
     val connectionIndicator: StateFlow<ConnectionIndicator?> = combine(
         _connectionStatus,
         unsyncedChanges,
-    ) { status, unsyncedChanges ->
+        _state.map { it.tooLargeForServer }.distinctUntilChanged(),
+    ) { status, unsyncedChanges, tooLarge ->
         when {
+            tooLarge -> ConnectionIndicator.TooLarge
             unsyncedChanges -> ConnectionIndicator.UnsyncedChanges
             status?.connected == true -> ConnectionIndicator.Connected
             else -> ConnectionIndicator.NotConnected
         }
     }.distinctUntilChanged().mapLatest { indicator ->
-        if (indicator != ConnectionIndicator.Connected) {
+        if (indicator != ConnectionIndicator.Connected && indicator != ConnectionIndicator.TooLarge) {
             delay(INDICATOR_DELAY_MS)
         }
         indicator

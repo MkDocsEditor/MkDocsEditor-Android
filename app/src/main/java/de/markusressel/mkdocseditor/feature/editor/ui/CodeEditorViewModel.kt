@@ -952,6 +952,12 @@ internal class CodeEditorViewModel @Inject constructor(
 
     /** says what the state means, and does not wait for the next try to connect */
     private fun onConnectionIconClicked(indicator: ConnectionIndicator) {
+        if (indicator == ConnectionIndicator.TooLarge) {
+            // only the user tries again: another connection sends the same changes
+            showMessage(context.getString(R.string.document_changes_too_large))
+            session.retry()
+            return
+        }
         showMessage(
             context.getString(
                 when {

@@ -598,18 +598,23 @@ internal fun ConnectionAction(
                 ConnectionIndicator.Connected -> MaterialDesignIconic.Icon.gmi_cloud_done
                 ConnectionIndicator.UnsyncedChanges -> MaterialDesignIconic.Icon.gmi_cloud_upload
                 ConnectionIndicator.NotConnected -> MaterialDesignIconic.Icon.gmi_cloud_off
+                ConnectionIndicator.TooLarge -> MaterialDesignIconic.Icon.gmi_alert_circle
             },
             contentDescription = stringResource(
                 when (indicator) {
                     ConnectionIndicator.Connected -> R.string.connection_connected
                     ConnectionIndicator.UnsyncedChanges -> R.string.unsynced_changes
                     ConnectionIndicator.NotConnected -> R.string.connection_not_connected
+                    ConnectionIndicator.TooLarge -> R.string.connection_too_large
                 }
             ),
             // the one state the user may want to know about
             colorFilter = ColorFilter.tint(
-                if (indicator == ConnectionIndicator.UnsyncedChanges) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant
+                when (indicator) {
+                    ConnectionIndicator.UnsyncedChanges -> MaterialTheme.colorScheme.primary
+                    ConnectionIndicator.TooLarge -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
             ),
         )
     }

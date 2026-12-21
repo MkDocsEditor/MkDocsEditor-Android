@@ -118,17 +118,36 @@ class WebsocketConnectionHandler(
         return true
     }
 
+    /** how [send] went */
+    enum class SendResult {
+        SENT,
+
+        /** there is no open connection */
+        NOT_CONNECTED,
+
+        /** the message alone is above what OkHttp queues: it can never be sent */
+        TOO_LARGE,
+
+        /** the message fits, but not on top of what OkHttp still has to send: try again later */
+        QUEUE_FULL,
+
+        /** OkHttp did not take it although the socket counted as open: it is closing */
+        REFUSED,
+    }
+
     /**
-     * Send a message over the websocket.
-     *
-     * @return false if there is no open connection
+     * Send a message over the websocket. OkHttp closes the socket instead of queueing more than
+     * [MAX_QUEUE_BYTES], so a message that does not fit is not handed to it.
      */
-    fun send(message: String): Boolean {
+    fun send(message: String): SendResult {
         val socket = webSocket
         if (!isConnected || socket == null) {
-            return false
+            return SendResult.NOT_CONNECTED
         }
-        return socket.send(message)
+        val size = utf8Size(message)
+        if (size > MAX_QUEUE_BYTES) return SendResult.TOO_LARGE
+        if (socket.queueSize() + size > MAX_QUEUE_BYTES) return SendResult.QUEUE_FULL
+        return if (socket.send(message)) SendResult.SENT else SendResult.REFUSED
     }
 
     /**
@@ -144,6 +163,29 @@ class WebsocketConnectionHandler(
 
     companion object {
         private const val UPGRADE_TIMEOUT_MS = 15_000L
+
+        /** what OkHttp queues for sending at most (`RealWebSocket.MAX_QUEUE_SIZE`) */
+        const val MAX_QUEUE_BYTES = 16L * 1024 * 1024
+
+        /** the size of [text] in UTF-8, as OkHttp sends it; sync messages are ASCII, where it is the length */
+        internal fun utf8Size(text: String): Long {
+            var size = 0L
+            var i = 0
+            while (i < text.length) {
+                val c = text[i]
+                size += when {
+                    c.code < 0x80 -> 1
+                    c.code < 0x800 -> 2
+                    Character.isHighSurrogate(c) && i + 1 < text.length && Character.isLowSurrogate(text[i + 1]) -> {
+                        i++
+                        4
+                    }
+                    else -> 3
+                }
+                i++
+            }
+            return size
+        }
 
         private val defaultClient: OkHttpClient by lazy { newDefaultClient() }
 

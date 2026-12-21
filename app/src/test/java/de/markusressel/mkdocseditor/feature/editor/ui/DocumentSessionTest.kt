@@ -660,6 +660,17 @@ class DocumentSessionTest {
     }
 
     @Test
+    fun `the icon shows changes refused as too large at once, until the user tries again`() = test { f ->
+        f.open()
+        f.document.listener.onConnectionStatusChanged(false, CloseCode.TOO_LARGE)
+        assertEquals(ConnectionIndicator.TooLarge, f.session.connectionIndicator.value)
+
+        f.session.retry()
+        advanceTimeBy(3_000)
+        assertEquals(ConnectionIndicator.NotConnected, f.session.connectionIndicator.value)
+    }
+
+    @Test
     fun `changes the server takes after all end the too large state`() = test { f ->
         f.open()
         f.document.listener.onConnectionStatusChanged(false, CloseCode.TOO_LARGE)
