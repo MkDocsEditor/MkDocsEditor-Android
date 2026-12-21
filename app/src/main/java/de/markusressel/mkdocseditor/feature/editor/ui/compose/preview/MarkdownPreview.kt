@@ -3,6 +3,7 @@ package de.markusressel.mkdocseditor.feature.editor.ui.compose.preview
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.ScrollToTop
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -176,21 +177,8 @@ internal fun MarkdownPreview(
                 isHorizontalScrollBarEnabled = false
             }
             webViewClient = object : WebViewClient() {
-                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                    val url = request.url
-                    PreviewPage.assetOf(url.host, url.encodedPath)?.let { asset ->
-                        return WebResourceResponse(
-                            if (asset.endsWith(".css")) "text/css" else "application/javascript",
-                            "utf-8",
-                            view.context.assets.open(asset),
-                        )
-                    }
-                    PreviewPage.wikiPathOf(url.host, url.encodedPath)?.let { path ->
-                        return currentLoader.load(path) ?: notFound()
-                    }
-                    // images from the internet load as usual
-                    return null
-                }
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                    interceptPreviewRequest(view.context, request.url, currentLoader)
 
                 // links are handled by the page script; nothing navigates the page away
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
@@ -333,6 +321,26 @@ internal fun MarkdownPreview(
     }
 
     AndroidView(modifier = modifier, factory = { webView })
+}
+
+/**
+ * Answers a request of a page of [PreviewPage]: its scripts and styles from the assets, the files of the wiki from
+ * [loader]. Called on a background thread.
+ *
+ * @return null for a request the WebView loads itself (images from the internet)
+ */
+internal fun interceptPreviewRequest(context: Context, url: Uri, loader: PreviewResourceLoader): WebResourceResponse? {
+    PreviewPage.assetOf(url.host, url.encodedPath)?.let { asset ->
+        return WebResourceResponse(
+            if (asset.endsWith(".css")) "text/css" else "application/javascript",
+            "utf-8",
+            context.assets.open(asset),
+        )
+    }
+    PreviewPage.wikiPathOf(url.host, url.encodedPath)?.let { path ->
+        return loader.load(path) ?: notFound()
+    }
+    return null
 }
 
 /**

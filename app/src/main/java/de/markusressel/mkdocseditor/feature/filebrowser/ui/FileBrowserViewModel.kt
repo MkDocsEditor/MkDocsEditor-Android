@@ -1,6 +1,8 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui
 
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFile
+import de.markusressel.mkdocseditor.feature.print.domain.PrintPage
+import de.markusressel.mkdocseditor.feature.print.domain.PrintPageUseCase
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.ObserveUploadsBadgeUseCase
 import kotlinx.coroutines.flow.conflate
@@ -103,6 +105,7 @@ internal class FileBrowserViewModel @Inject constructor(
     private val observeProfileBadgeUseCase: ObserveProfileBadgeUseCase,
     private val pendingFiles: PendingFiles,
     private val observeUploadsBadge: ObserveUploadsBadgeUseCase,
+    private val printPage: PrintPageUseCase,
 ) : ViewModel() {
 
     /** the open folder; the path to it can be computed again from the database */
@@ -330,7 +333,10 @@ internal class FileBrowserViewModel @Inject constructor(
                     createItem(event.dialog, event.name.trim())
                 }
 
-                is UiEvent.ItemActionClicked -> itemActions.onActionClicked(event.item, event.action)
+                is UiEvent.ItemActionClicked -> when {
+                    event.action == ItemAction.Print && event.item is WikiItem.Document -> printDocument(event.item)
+                    else -> itemActions.onActionClicked(event.item, event.action)
+                }
                 is UiEvent.MovePreviewRequested -> itemActions.previewMove(event.parentId, event.name)
                 is UiEvent.MoveBackClicked -> itemActions.backToTarget()
                 is UiEvent.MoveApplyClicked -> itemActions.applyMove()
@@ -433,6 +439,15 @@ internal class FileBrowserViewModel @Inject constructor(
                 val dialog = old.currentDialogState
                 if (dialog is DialogState.ItemActions && dialog.item == item) old.copy(currentDialogState = dialog.copy(feedAudience = true)) else old
             }
+        }
+    }
+
+    /** prints a page as the device has it; the dialog needs the activity, so the screen opens it */
+    private suspend fun printDocument(item: WikiItem.Document) {
+        showDialog(null)
+        when (val outcome = printPage(item.id)) {
+            is PrintPageUseCase.Outcome.Ready -> _events.send(FileBrowserEvent.Print(outcome.page))
+            is PrintPageUseCase.Outcome.Failed -> _events.send(FileBrowserEvent.Toast(BrowserMessage.Text(outcome.message)))
         }
     }
 
@@ -590,7 +605,7 @@ internal sealed class UiEvent {
     data object SignInClicked : UiEvent()
 }
 
-internal enum class ItemAction { Rename, Move, UsedBy, Pin, FeedAudience, Delete }
+internal enum class ItemAction { Rename, Move, UsedBy, Pin, FeedAudience, Delete, Print }
 
 internal sealed class FileBrowserEvent {
     data object OpenSearch : FileBrowserEvent()
@@ -598,6 +613,9 @@ internal sealed class FileBrowserEvent {
     data class OpenDocumentEditor(val documentId: String, val created: Boolean = false) : FileBrowserEvent()
     data class OpenResource(val resourceId: String) : FileBrowserEvent()
     data class Toast(val message: BrowserMessage) : FileBrowserEvent()
+
+    /** prints [page] with the system dialog, which needs the activity; the printer closes the page */
+    data class Print(val page: PrintPage) : FileBrowserEvent()
 
     data class OpenAccount(val backendId: Long) : FileBrowserEvent()
     data object OpenResourceSelection : FileBrowserEvent()

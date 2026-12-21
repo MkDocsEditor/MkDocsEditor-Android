@@ -512,6 +512,8 @@ internal fun editorTopBarActions(
             TopAppBarAction.CodeEditor.UploadsAction.takeIf { uiState.uploads != null },
             TopAppBarAction.CodeEditor.MenuDivider,
             TopAppBarAction.CodeEditor.ShareLinkAction,
+            // works offline, from the copy on the device
+            TopAppBarAction.CodeEditor.PrintAction.takeIf { !uiState.isNoOfflineVersionVisible },
             TopAppBarAction.CodeEditor.ShowInBrowserAction,
             TopAppBarAction.CodeEditor.QrCodesAction.takeIf { uiState.qrCodesAvailable },
             TopAppBarAction.CodeEditor.MenuDivider,
@@ -693,6 +695,7 @@ private fun menuText(entry: TopAppBarAction.CodeEditor, uploads: UploadsBadge?):
     TopAppBarAction.CodeEditor.ViewSettingsAction -> stringResource(R.string.editor_view_settings)
     TopAppBarAction.CodeEditor.PageReferencesAction -> stringResource(R.string.page_references_action)
     TopAppBarAction.CodeEditor.ShareLinkAction -> stringResource(R.string.share_document_link)
+    TopAppBarAction.CodeEditor.PrintAction -> stringResource(R.string.print_page)
     TopAppBarAction.CodeEditor.ShowInBrowserAction -> stringResource(R.string.open_in_browser)
     TopAppBarAction.CodeEditor.QrCodesAction -> stringResource(R.string.qr_codes_action)
     TopAppBarAction.CodeEditor.HistoryAction -> stringResource(R.string.history_action)

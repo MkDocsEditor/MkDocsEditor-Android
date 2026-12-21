@@ -86,6 +86,45 @@ class PreviewPageTest {
     }
 
     @Test
+    fun `the print page loads the print stylesheet and its own script, and the preview page does not`() {
+        val theme = PreviewTheme(EditorPalette.Light, onSurface = Color.Black, primary = Color.Green, error = Color.Red, dark = false)
+        val print = PreviewPage.printHtml(theme, "de-DE")
+        val preview = PreviewPage.html(theme)
+
+        val assets = File("src/main/assets")
+        val loaded = "(?:src|href)=\"https://mkdocs-preview.invalid/__preview__/([^\"]+)\"".toRegex()
+            .findAll(print).map { it.groupValues[1] }.toList()
+        assertEquals(listOf("mkdocs-renderer.css", "preview.css", "mkdocs-renderer-print.css", "mkdocs-renderer.js", "print.js"), loaded)
+        loaded.forEach { name ->
+            assertTrue(File(assets, "preview/$name").isFile, "missing asset $name")
+            assertEquals("preview/$name", PreviewPage.assetOf(PreviewPage.HOST, "/__preview__/$name"))
+        }
+        // prepareForPrint takes the element with this class as the root of the page
+        assertTrue(print.contains("<article id=\"content\" class=\"markdown-preview\">"))
+        // the date in the header is in the language of the device
+        assertTrue(print.contains("<html lang=\"de-DE\">"))
+        assertTrue(print.contains("color-scheme: light"))
+        assertFalse(preview.contains("mkdocs-renderer-print.css"))
+        assertFalse(preview.contains("print.js"))
+    }
+
+    @Test
+    fun `the language of the print page can not break out of its attribute`() {
+        val theme = PreviewTheme(EditorPalette.Light, onSurface = Color.Black, primary = Color.Green, error = Color.Red, dark = false)
+
+        assertTrue(PreviewPage.printHtml(theme, "en\"><script>").contains("<html lang=\"enscript\">"))
+    }
+
+    @Test
+    fun `the renderer bundle has the print function the print script calls`() {
+        val bundle = File("src/main/assets/preview/mkdocs-renderer.js").readText()
+        val script = File("src/main/assets/preview/print.js").readText()
+
+        assertTrue(script.contains("MkDocsRenderer.prepareForPrint("))
+        assertTrue(bundle.contains("prepareForPrint"))
+    }
+
+    @Test
     fun `the height of an embedded page is rounded up`() {
         assertEquals(301, contentHeightDp(300.2))
         assertEquals(301, contentHeightDp(300.7))

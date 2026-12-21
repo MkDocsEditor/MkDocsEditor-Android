@@ -156,6 +156,7 @@ internal fun <T : TopAppBarAction> MkDocsEditorTopAppBar(
                     }
 
                     is TopAppBarAction.CodeEditor.ShareLinkAction,
+                    is TopAppBarAction.CodeEditor.PrintAction,
                     is TopAppBarAction.CodeEditor.ShowInBrowserAction,
                     is TopAppBarAction.CodeEditor.QrCodesAction,
                     is TopAppBarAction.CodeEditor.HistoryAction,

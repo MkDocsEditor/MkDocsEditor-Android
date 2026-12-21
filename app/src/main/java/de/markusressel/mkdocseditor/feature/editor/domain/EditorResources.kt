@@ -7,6 +7,9 @@ import de.markusressel.mkdocseditor.feature.uploads.ui.pendingPlaceholder
 import de.markusressel.mkdocseditor.feature.model.domain.ModelStills
 import de.markusressel.mkdocseditor.feature.model.domain.isModel
 import android.util.LruCache
+import com.github.ajalt.timberkt.Timber
+import de.markusressel.mkdocseditor.feature.print.domain.PRINT_THUMBNAIL_SIZE_PX
+import de.markusressel.mkdocseditor.feature.print.domain.printsAsThumbnail
 import android.webkit.MimeTypeMap
 import android.webkit.WebResourceResponse
 import androidx.compose.ui.graphics.ImageBitmap
@@ -30,6 +33,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.withIndex
 import kotlinx.coroutines.runBlocking
 import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionData
+import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceData
 import de.markusressel.mkdocseditor.feature.resource.domain.version
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
@@ -42,7 +46,7 @@ private const val THUMBNAIL_CACHE_SIZE = 200
  * What the pickers and the preview show from other pages and files, for one screen. Its ViewModel closes it.
  */
 internal class EditorResources @Inject constructor(
-    restClient: IMkDocsRestClient,
+    private val restClient: IMkDocsRestClient,
     localDocumentStore: LocalDocumentStore,
     private val previewFileCache: PreviewFileCache,
     private val modelStills: ModelStills,
@@ -88,11 +92,14 @@ internal class EditorResources @Inject constructor(
      *
      * @param tree the tree with the files on their way to the server
      * @param pending those files as they are now: the tree is not built again for each chunk that arrives
+     * @param forPrint for a print (`docs/pdf.md` of the backend, section 4): large photos come as their 1024 px
+     * thumbnail ([printsAsThumbnail]), 3D models as a still of the same size
      * @param pendingLabel the text of the placeholder of someone else's file, and of the mark of an own rejected one
      */
     fun previewResourceLoader(
         tree: StateFlow<WikiTree?>,
         pending: StateFlow<List<PendingFile>> = MutableStateFlow(emptyList()),
+        forPrint: Boolean = false,
         pendingLabel: (PendingFile) -> String = { "" },
     ) = object : PreviewResourceLoader {
         override val modelGeneration = tree.map { modelVersionsOf(it) }.distinctUntilChanged().withIndex().map { it.index }
@@ -120,8 +127,11 @@ internal class EditorResources @Inject constructor(
             }
             if (isModel(resource.name)) {
                 // a PNG rendered by the server; without one the preview shows a tile, and a tap opens the model on its page
-                val still = runBlocking { modelStills.get(resource) } ?: return null
+                val still = runBlocking { if (forPrint) printStill(resource) else modelStills.get(resource) } ?: return null
                 return WebResourceResponse("image/png", null, still.inputStream())
+            }
+            if (forPrint && printsAsThumbnail(resource)) {
+                runBlocking { printThumbnail(resource) }?.let { return WebResourceResponse("image/jpeg", null, it.inputStream()) }
             }
             val bytes = runBlocking { previewFileCache.get(resource) } ?: return null
             return WebResourceResponse(mimeTypeOf(resource.name), null, bytes.inputStream())
@@ -139,6 +149,31 @@ internal class EditorResources @Inject constructor(
             }
             return WebResourceResponse(mimeTypeOf(file.name), null, bytes.inputStream())
         }
+    }
+
+    /** the thumbnail of a photo for a print, null to take the original */
+    private suspend fun printThumbnail(resource: ResourceData): ByteArray? {
+        // the copy the preview has already: no download, and the best quality
+        if (previewFileCache.peek(resource) != null) return null
+        return restClient.getResourceThumbnail(resource.id, PRINT_THUMBNAIL_SIZE_PX).fold(
+            success = { it.bytes },
+            failure = { e ->
+                // offline, the stored original
+                Timber.w(e) { "No thumbnail of ${resource.id} for the print, taking the original" }
+                null
+            },
+        )
+    }
+
+    /** a large still of a 3D model for a print, else the one of the preview */
+    private suspend fun printStill(resource: ResourceData): ByteArray? {
+        if (resource.thumbnail != false) {
+            restClient.getResourceThumbnail(resource.id, PRINT_THUMBNAIL_SIZE_PX).fold(
+                success = { return it.bytes },
+                failure = { e -> Timber.w(e) { "No large still of ${resource.id} for the print, taking the small one" } },
+            )
+        }
+        return modelStills.get(resource)
     }
 
     private fun mimeTypeOf(name: String): String =

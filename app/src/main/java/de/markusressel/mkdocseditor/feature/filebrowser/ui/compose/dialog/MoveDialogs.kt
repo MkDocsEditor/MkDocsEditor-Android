@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -96,6 +97,7 @@ internal fun ItemActionsDialog(
                 ActionEntry(Icons.Outlined.Link, R.string.item_action_used_by, "action-used-by") { onAction(ItemAction.UsedBy) }
                 if (item is WikiItem.Document) {
                     ActionEntry(Icons.Outlined.PushPin, R.string.item_action_pin, "action-pin") { onAction(ItemAction.Pin) }
+                    ActionEntry(Icons.Outlined.Print, R.string.print_page, "action-print") { onAction(ItemAction.Print) }
                 }
                 if (feedAudience) {
                     ActionEntry(Icons.Outlined.Group, R.string.item_action_feed_audience, "action-feed-audience") {

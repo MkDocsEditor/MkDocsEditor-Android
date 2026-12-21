@@ -66,6 +66,8 @@ internal class ItemActions(
             ItemAction.Pin -> showPins(item)
             ItemAction.FeedAudience -> showAudience(item)
             ItemAction.Delete -> confirmDelete(item, openElsewhere)
+            // the screen prints, the system dialog needs the activity
+            ItemAction.Print -> Unit
         }
     }
 

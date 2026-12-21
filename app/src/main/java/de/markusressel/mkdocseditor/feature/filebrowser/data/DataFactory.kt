@@ -51,6 +51,7 @@ class DataFactory @Inject constructor(
             modtime = modtime,
             isOfflineAvailable = appStorageManager.exists(id, name),
             modelRevision = modelRevision,
+            thumbnail = thumbnail,
         )
     }
 

@@ -20,6 +20,8 @@ data class ResourceEntity(
     var modtime: Date = Date(),
     /** see `ResourceModel.modelRevision`; older rows and servers have none */
     var modelRevision: String? = null,
+    /** see `ResourceModel.thumbnail`; null in rows stored before it, and from servers that don't say */
+    var thumbnail: Boolean? = null,
 ) {
     lateinit var parentSection: ToOne<SectionEntity>
 

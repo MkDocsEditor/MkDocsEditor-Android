@@ -97,6 +97,24 @@ class MoveDialogsTest {
     }
 
     @Test
+    fun `a page can be printed from its actions`() {
+        val actions = mutableListOf<ItemAction>()
+        composeRule.setContent {
+            MkDocsEditorTheme { ItemActionsDialog(item = setup, onAction = { actions += it }, onDismissRequest = {}) }
+        }
+        composeRule.onNodeWithText("Print / save as PDF…").performClick()
+        assertEquals(listOf(ItemAction.Print), actions)
+    }
+
+    @Test
+    fun `a folder has no print action`() {
+        composeRule.setContent {
+            MkDocsEditorTheme { ItemActionsDialog(item = WikiItem.Section(section("s1", "guide")), onAction = {}, onDismissRequest = {}) }
+        }
+        composeRule.onNodeWithTag("action-print").assertDoesNotExist()
+    }
+
+    @Test
     fun `rename asks for a preview with the new name only`() {
         moveDialog(DialogState.Move(item = setup, renameOnly = true))
         composeRule.onNodeWithTag("move-preview").assertIsNotEnabled()
