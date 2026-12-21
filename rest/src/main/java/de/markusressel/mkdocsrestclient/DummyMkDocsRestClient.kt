@@ -183,7 +183,7 @@ class DummyMkDocsRestClient : IMkDocsRestClient {
         } ?: Result.error(FuelError.wrap(Exception("Document not found")))
     }
 
-    override suspend fun getDocumentContent(id: String): Result<String, FuelError> {
+    override suspend fun getDocumentContent(id: String, kind: RequestKind): Result<String, FuelError> {
         return DemoData.RootSection.findRecursive<DocumentModel> {
             it.id == id
         }?.let {

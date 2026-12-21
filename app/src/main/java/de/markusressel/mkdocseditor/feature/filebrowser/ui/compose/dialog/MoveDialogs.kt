@@ -99,6 +99,9 @@ internal fun ItemActionsDialog(
                     ActionEntry(Icons.Outlined.PushPin, R.string.item_action_pin, "action-pin") { onAction(ItemAction.Pin) }
                     ActionEntry(Icons.Outlined.Print, R.string.print_page, "action-print") { onAction(ItemAction.Print) }
                 }
+                if (item is WikiItem.Section) {
+                    ActionEntry(Icons.Outlined.Print, R.string.print_folder, "action-print-folder") { onAction(ItemAction.PrintFolder) }
+                }
                 if (feedAudience) {
                     ActionEntry(Icons.Outlined.Group, R.string.item_action_feed_audience, "action-feed-audience") {
                         onAction(ItemAction.FeedAudience)

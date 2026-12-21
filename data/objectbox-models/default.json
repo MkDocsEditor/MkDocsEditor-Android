@@ -89,7 +89,7 @@
     },
     {
       "id": "3:7376697307276643142",
-      "lastPropertyId": "9:595798190411184539",
+      "lastPropertyId": "10:7285693591228934219",
       "name": "DocumentContentEntity",
       "properties": [
         {
@@ -142,6 +142,11 @@
           "type": 11,
           "flags": 520,
           "relationTarget": "DocumentEntity"
+        },
+        {
+          "id": "10:7285693591228934219",
+          "name": "modtime",
+          "type": 6
         }
       ],
       "relations": []

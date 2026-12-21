@@ -17,12 +17,16 @@ private val LINE_ART_EXTENSIONS = setOf("png", "gif", "svg")
  */
 private val PHOTO_EXTENSIONS = setOf("jpg", "jpeg", "webp")
 
+/** what a print is of: the pictures of a folder all go into one WebView */
+internal enum class PrintKind { PAGE, FOLDER }
+
 /**
  * Whether an image prints as its 1024 px thumbnail instead of the original (`docs/pdf.md` of the backend, section 4,
- * "Image size"): photos larger than 1 MB. Full size photos would take gigabytes of memory and make huge PDFs.
+ * "Image size"): photos larger than 1 MB, in a folder print photos of any size (section 7). Full size photos would
+ * take gigabytes of memory and make huge PDFs.
  */
-internal fun printsAsThumbnail(resource: ResourceData): Boolean {
-    if (resource.filesize <= PRINT_THUMBNAIL_MIN_BYTES) return false
+internal fun printsAsThumbnail(resource: ResourceData, kind: PrintKind = PrintKind.PAGE): Boolean {
+    if (kind == PrintKind.PAGE && resource.filesize <= PRINT_THUMBNAIL_MIN_BYTES) return false
     val extension = resource.name.substringAfterLast('.', "").lowercase()
     if (extension in LINE_ART_EXTENSIONS) return false
     return resource.thumbnail ?: (extension in PHOTO_EXTENSIONS)

@@ -2,6 +2,8 @@ package de.markusressel.mkdocseditor.feature.filebrowser.ui.compose
 
 import de.markusressel.mkdocseditor.feature.uploads.ui.compose.UploadsScreen
 import android.widget.Toast
+import de.markusressel.mkdocseditor.feature.print.ui.FolderPrintDialog
+import de.markusressel.mkdocseditor.feature.print.ui.printFolder
 import de.markusressel.mkdocseditor.feature.print.ui.printPage
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberUpdatedState
@@ -84,6 +86,8 @@ object FileBrowserScreen : Screen {
 
                     is FileBrowserEvent.Print -> printPage(context, event.page, darkTheme)
 
+                    is FileBrowserEvent.PrintFolder -> printFolder(context, event.sectionId, event.title)
+
                     is FileBrowserEvent.Toast -> {
                         Toast.makeText(context, event.message.text(context), Toast.LENGTH_SHORT).show()
                     }
@@ -98,6 +102,8 @@ object FileBrowserScreen : Screen {
             onUiEvent = viewModel::onUiEvent,
             notices = { RejectedUploadNotice(rejected, rejectedUploads::retry, rejectedUploads::discard) },
         )
+
+        FolderPrintDialog()
 
         when (val dialogState = uiState.currentDialogState) {
             is DialogState.CreateItem -> {

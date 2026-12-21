@@ -21,8 +21,8 @@ class PrintTextSourceTest {
 
     private val source = PrintTextSource(
         localDocumentStore = store,
-        storedText = { stored },
-        serverText = { serverAsked++; server },
+        storedText = { stored?.let { StoredText(it, modtime = 0) } },
+        serverText = { serverAsked++; server?.let { ServerText.Text(it) } ?: ServerText.Unavailable(UnavailableReason.OFFLINE) },
     )
 
     /** a local copy with [text]; the server is known to have all of it unless [unsynced] */

@@ -44,6 +44,7 @@ internal class DialogSlot(
  * @param pins pins pages to the dashboard, null where that is not offered
  * @param audiences sets who sees the changes of a folder in the feed, null where that is not offered
  * @param print prints a page, null where that is not offered
+ * @param printFolder prints a folder, null where that is not offered
  */
 internal class ItemActions(
     private val state: DialogSlot,
@@ -58,6 +59,7 @@ internal class ItemActions(
     private val pins: PinActions? = null,
     private val audiences: FeedAudienceActions? = null,
     private val print: (suspend (WikiItem.Document) -> Unit)? = null,
+    private val printFolder: (suspend (WikiItem.Section) -> Unit)? = null,
 ) {
     /** @param openElsewhere the screen knows that others have [item] open right now */
     suspend fun onActionClicked(item: WikiItem, action: ItemAction, openElsewhere: Boolean = false) {
@@ -69,6 +71,7 @@ internal class ItemActions(
             ItemAction.FeedAudience -> showAudience(item)
             ItemAction.Delete -> confirmDelete(item, openElsewhere)
             ItemAction.Print -> (item as? WikiItem.Document)?.let { print?.invoke(it) }
+            ItemAction.PrintFolder -> (item as? WikiItem.Section)?.let { printFolder?.invoke(it) }
         }
     }
 

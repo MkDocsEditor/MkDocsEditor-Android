@@ -42,4 +42,10 @@ class PrintImagesTest {
         // the backend makes no thumbnails of HEIC
         assertFalse(printsAsThumbnail(resource("garden.heic", thumbnail = null)))
     }
+
+    @Test
+    fun `a folder print takes the thumbnail of photos of any size, still not of line art`() {
+        assertTrue(printsAsThumbnail(resource("garden.jpg", filesize = 800_000), PrintKind.FOLDER))
+        assertFalse(printsAsThumbnail(resource("floor-plan.png", filesize = 800_000), PrintKind.FOLDER))
+    }
 }

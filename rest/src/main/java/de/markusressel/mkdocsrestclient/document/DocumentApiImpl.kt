@@ -39,8 +39,8 @@ class DocumentApiImpl(
         )
     }
 
-    override suspend fun getDocumentContent(id: String): Result<String, FuelError> {
-        return requestManager.doRequest(url = "/document/$id/content", method = Method.GET)
+    override suspend fun getDocumentContent(id: String, kind: RequestKind): Result<String, FuelError> {
+        return requestManager.doRequest(url = "/document/$id/content", method = Method.GET, kind = kind)
     }
 
     override suspend fun createDocument(
