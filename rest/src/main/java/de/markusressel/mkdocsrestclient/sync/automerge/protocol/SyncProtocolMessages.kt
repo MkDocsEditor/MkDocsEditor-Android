@@ -273,6 +273,8 @@ data class InitialContentMessage(
     val documentId: String,
     val epoch: String,
     val documentState: String,
+    /** the uuid of the document state; a page created offline has its reservation id */
+    val uuid: String? = null,
     val content: String? = null,
     val readOnly: Boolean = false,
     val you: UserInfo? = null,

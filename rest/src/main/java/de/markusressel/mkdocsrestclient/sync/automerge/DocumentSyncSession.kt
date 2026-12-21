@@ -223,6 +223,9 @@ class DocumentSyncSession(
         val actorId: String,
         val epoch: String,
         var serverHeads: List<String>,
+        var uuid: String? = null,
+        /** see [StoredDocument.serverHeadsUnusable] */
+        val serverHeadsUnusable: Boolean = false,
     )
 
     private class Ghost(
@@ -267,7 +270,11 @@ class DocumentSyncSession(
 
     /** see [SyncedDocument.lineage] */
     val lineage: CopyLineage?
-        get() = local?.let { CopyLineage(it.actorId, it.epoch) }
+        get() = local?.let { CopyLineage(it.actorId, it.epoch, it.uuid) }
+
+    /** a page created on this device that the server has not registered yet: it never connects */
+    val isLocal: Boolean
+        get() = LocalIds.isLocal(documentId)
 
     /** the state this session last loaded from or wrote to the store */
     private var storedState: ByteArray? = null
@@ -283,13 +290,17 @@ class DocumentSyncSession(
         store.load(documentId)?.takeUnless { it.isFromOtherServer(origin) }?.let { stored ->
             storedState = stored.documentState
             storedOrigin = stored.origin
-            LocalCopy(
-                document = AutomergeTextDocument.load(stored.documentState, stored.actorId.hexToBytes()),
-                actorId = stored.actorId,
-                epoch = stored.epoch,
-                serverHeads = stored.serverHeads,
-            )
+            stored.toLocalCopy()
         }
+
+    private fun StoredDocument.toLocalCopy() = LocalCopy(
+        document = AutomergeTextDocument.load(documentState, actorId.hexToBytes()),
+        actorId = actorId,
+        epoch = epoch,
+        serverHeads = serverHeads,
+        uuid = uuid,
+        serverHeadsUnusable = serverHeadsUnusable,
+    )
 
     private var send: ((String) -> Unit)? = null
 
@@ -393,7 +404,8 @@ class DocumentSyncSession(
             HelloMessage(
                 documentId = documentId,
                 actorId = actorId,
-                epoch = current?.epoch,
+                // without a lineage the server knows, it sends its document, and the copy rebases onto it
+                epoch = current?.epoch?.takeUnless { current.serverHeadsUnusable || LocalIds.isPlaceholderEpoch(it) },
                 ticket = ticket,
                 client = clientName,
                 instanceId = instanceId,
@@ -575,6 +587,8 @@ class DocumentSyncSession(
                 serverHeads = current.serverHeads,
                 heads = current.document.headsHex,
                 origin = origin ?: storedOrigin,
+                uuid = current.uuid,
+                serverHeadsUnusable = current.serverHeadsUnusable,
             )
         )
         storedState = state
@@ -612,8 +626,12 @@ class DocumentSyncSession(
         val bytes = Base64.getDecoder().decode(message.documentState)
 
         when {
-            current != null && current.epoch == message.epoch -> {
+            current != null && current.epoch == message.epoch && !current.serverHeadsUnusable -> {
                 // same lineage: keep the local copy, the sync merges offline edits
+                if (message.uuid != null && current.uuid != message.uuid) {
+                    current.uuid = message.uuid
+                    markDirty()
+                }
             }
 
             current != null -> {
@@ -623,13 +641,15 @@ class DocumentSyncSession(
                 val document = AutomergeTextDocument.load(bytes, actorId.hexToBytes())
                 val serverHeads = document.headsHex
                 val unsynced = rebaseSplices(
-                    base = current.document.textAt(current.serverHeads),
+                    // without usable server heads the server's text is the base: the result is the local text. Empty
+                    // heads would read as an empty text, and the whole text would be inserted again
+                    base = if (current.serverHeadsUnusable) document.text else current.document.textAt(current.serverHeads),
                     local = current.document.text,
                     server = document.text,
                 )
                 document.applyLocalSplices(unsynced)
-                local = LocalCopy(document, actorId, message.epoch, serverHeads)
-                listener.onLineageChanged(CopyLineage(actorId, message.epoch))
+                local = LocalCopy(document, actorId, message.epoch, serverHeads, message.uuid)
+                listener.onLineageChanged(CopyLineage(actorId, message.epoch, message.uuid))
                 // their revisions are of the old lineage
                 // their changes are of the old lineage, they never arrive
                 pendingAgentChanges.clear()
@@ -646,7 +666,7 @@ class DocumentSyncSession(
             else -> {
                 val actorId = pendingActorId ?: newActorId()
                 val document = AutomergeTextDocument.load(bytes, actorId.hexToBytes())
-                local = LocalCopy(document, actorId, message.epoch, document.headsHex)
+                local = LocalCopy(document, actorId, message.epoch, document.headsHex, message.uuid)
                 markDirty()
                 listener.onTextReplaced(document.text)
             }
@@ -892,12 +912,7 @@ class DocumentSyncSession(
         store.load(newId)?.let { stored ->
             storedState = stored.documentState
             if (current == null || !stored.documentState.contentEquals(current.document.save())) {
-                local = LocalCopy(
-                    document = AutomergeTextDocument.load(stored.documentState, stored.actorId.hexToBytes()),
-                    actorId = stored.actorId,
-                    epoch = stored.epoch,
-                    serverHeads = stored.serverHeads,
-                )
+                local = stored.toLocalCopy()
                 reportUnsynced()
                 val text = local!!.document.text
                 if (current == null || text != current.document.text) listener.onTextReplaced(text)

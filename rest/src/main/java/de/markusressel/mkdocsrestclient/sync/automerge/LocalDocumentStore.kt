@@ -28,13 +28,22 @@ class StoredDocument(
     val heads: List<String>? = null,
     /** the server this copy syncs with, null in old copies that were not written since */
     val origin: String? = null,
+    /** the uuid of the server's document state, from `initial-content`; null while unknown */
+    val uuid: String? = null,
+    /**
+     * [serverHeads] can not be used as the base of a rebase: the heads the server adopted for a page created on this
+     * device were not in the copy (docs/offline-resources.md section 7, "After the answer"). The next `initial-content`
+     * rebases onto the server's text, so the result is exactly the local text.
+     */
+    val serverHeadsUnusable: Boolean = false,
 ) {
     /** @return true if both servers are known and differ; an old copy without an origin counts as this server's */
     fun isFromOtherServer(server: String?): Boolean = origin != null && server != null && origin != server
 
     /** true when the copy holds changes the server is not known to have */
     val hasUnsyncedChanges: Boolean
-        get() = (heads ?: AutomergeTextDocument.load(documentState).headsHex).toSet() != serverHeads.toSet()
+        get() = serverHeadsUnusable ||
+            (heads ?: AutomergeTextDocument.load(documentState).headsHex).toSet() != serverHeads.toSet()
 }
 
 private val NO_UNSYNCED_IDS: StateFlow<Set<String>> = MutableStateFlow(emptySet())
@@ -101,6 +110,8 @@ class FileDocumentStore(
         val serverHeads: List<String>,
         val heads: List<String>? = null,
         val origin: String? = null,
+        val uuid: String? = null,
+        val serverHeadsUnusable: Boolean = false,
     )
 
     private val _unsyncedIds = MutableStateFlow<Set<String>>(emptySet())
@@ -124,6 +135,8 @@ class FileDocumentStore(
             serverHeads = json.serverHeads,
             heads = json.heads,
             origin = json.origin,
+            uuid = json.uuid,
+            serverHeadsUnusable = json.serverHeadsUnusable,
         )
     }
 
@@ -154,6 +167,8 @@ class FileDocumentStore(
             serverHeads = document.serverHeads,
             heads = document.heads,
             origin = document.origin,
+            uuid = document.uuid,
+            serverHeadsUnusable = document.serverHeadsUnusable,
         )
         val target = fileFor(documentId)
         val temp = File(directory, target.name + ".tmp")
@@ -222,6 +237,8 @@ class FileDocumentStore(
             serverHeads = target.serverHeads.ifEmpty { other.serverHeads },
             heads = document.headsHex,
             origin = target.origin ?: other.origin,
+            uuid = target.uuid ?: other.uuid,
+            serverHeadsUnusable = target.serverHeadsUnusable,
         )
     } catch (e: Exception) {
         Timber.e(e, "Could not merge two local copies")

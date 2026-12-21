@@ -8,6 +8,7 @@ import org.automerge.ChangeHash
 import org.automerge.Cursor
 import org.automerge.Document
 import org.automerge.ObjectId
+import org.automerge.ObjectType
 import org.automerge.Patch
 import org.automerge.PatchAction
 import org.automerge.PatchLog
@@ -432,6 +433,23 @@ class AutomergeTextDocument private constructor(
                 loaded.fork(actorId).also { loaded.free() }
             } else {
                 loaded
+            }
+            return fromDocument(document)
+        }
+
+        /**
+         * A new document with [text], for a page created on this device. This is the one case where a client creates
+         * the root key [CONTENT_KEY]: the server adopts the whole history as a new lineage (docs/offline-resources.md
+         * section 7 in the backend), so there is no second one to conflict with.
+         *
+         * @param actorId the actor of the copy, never shared with another copy
+         */
+        fun create(text: String, actorId: ByteArray): AutomergeTextDocument {
+            val document = Document(actorId)
+            document.startTransaction().use { tx ->
+                val content = tx.set(ObjectId.ROOT, CONTENT_KEY, ObjectType.TEXT)
+                if (text.isNotEmpty()) tx.spliceText(content, 0, 0, text)
+                tx.commit()
             }
             return fromDocument(document)
         }

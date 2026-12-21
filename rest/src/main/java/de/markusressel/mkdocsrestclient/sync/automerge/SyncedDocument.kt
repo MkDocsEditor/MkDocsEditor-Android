@@ -37,6 +37,14 @@ interface SyncedDocument : EditableTextDocument {
 
     /** Ends the connection and writes the local copy. The object can not be used after this. */
     fun shutdown()
+
+    /**
+     * The server registered the page this device created as [LocalIds] id: the copy takes its lineage and moves to
+     * [finalId], then connects if a connection was asked for (docs/offline-resources.md section 7, "After the answer")
+     *
+     * @return false if this document is not that local page
+     */
+    fun adoptRegistration(adoption: PageAdoption): Boolean
 }
 
 /**
@@ -45,4 +53,9 @@ interface SyncedDocument : EditableTextDocument {
  * @param actorId the actor of this copy's local changes (32 hex characters)
  * @param epoch the lineage of the server document
  */
-data class CopyLineage(val actorId: String, val epoch: String)
+data class CopyLineage(
+    val actorId: String,
+    val epoch: String,
+    /** the uuid of the server's document state, null while unknown; files name the page by it when known */
+    val uuid: String? = null,
+)
