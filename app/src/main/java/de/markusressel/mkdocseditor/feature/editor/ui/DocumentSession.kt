@@ -5,6 +5,9 @@ import com.github.ajalt.timberkt.Timber
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendServerConfig
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
+import de.markusressel.mkdocsrestclient.sync.automerge.DocumentNotLoadableException
+import de.markusressel.mkdocsrestclient.sync.automerge.KeptText
+import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
 import de.markusressel.mkdocsrestclient.sync.automerge.RemotePeer
 import de.markusressel.mkdocsrestclient.sync.automerge.RemoteGhost
@@ -76,6 +79,10 @@ internal data class ConnectionStatus(
     val isAuthenticationFailure: Boolean
         get() = !connected && (errorCode == 401 || errorCode == CloseCode.UNAUTHORIZED)
 
+    /** the manager gave up loading the document of the server, see [DocumentNotLoadableException] */
+    val isNotLoadable: Boolean
+        get() = !connected && throwable is DocumentNotLoadableException
+
     /** the server refused the changes of the local copy as too large, close code 1009 */
     val isTooLarge: Boolean
         get() = !connected && errorCode == CloseCode.TOO_LARGE
@@ -129,6 +136,12 @@ internal interface DocumentSessionEnvironment {
     fun onDocumentOpen(documentId: String?)
 
     fun hasLocalCopy(documentId: String): Boolean
+
+    /** the texts the device kept for the document, see [LocalDocumentStore.keepText]. Reads files. */
+    fun keptTexts(documentId: String): List<KeptText>
+
+    /** Deletes the texts kept for the document. Writes files. */
+    fun discardKeptTexts(documentId: String)
 
     /** @return the current id of a document that may have moved */
     suspend fun followRedirect(documentId: String): String
@@ -185,6 +198,13 @@ internal class DocumentSession(
          * the session does not connect again on its own: that would send them again.
          */
         val tooLargeForServer: Boolean = false,
+        /**
+         * The device keeps texts of this page that had to give way to the server's (its version of the page from
+         * before the server started it anew), until the user discards them. See [LocalDocumentStore.keepText].
+         */
+        val hasKeptText: Boolean = false,
+        /** the document of the server could not be loaded several times, and the session stopped trying */
+        val notLoadable: Boolean = false,
     )
 
     private var ghostTimers = emptyList<Job>()
@@ -289,7 +309,7 @@ internal class DocumentSession(
             // sync again as soon as the user signed in again
             environment.sessionChanges.collect { backendId ->
                 if (backendId == this@DocumentSession.backendId && environment.isSignedIn(backendId) &&
-                    syncedDocument?.isConnected == false && !_state.value.tooLargeForServer
+                    syncedDocument?.isConnected == false && !_state.value.tooLargeForServer && !_state.value.notLoadable
                 ) {
                     reconnect()
                 }
@@ -308,10 +328,10 @@ internal class DocumentSession(
      */
     fun onForeground() = reconnectIfDown()
 
-    /** connects now rather than with the next try, except when signed out or the changes are too large */
+    /** connects now rather than with the next try, except when signed out, the changes are too large or it gave up */
     private fun reconnectIfDown() {
         if (syncedDocument?.isConnected == false && _connectionStatus.value?.isAuthenticationFailure != true &&
-            !_state.value.tooLargeForServer
+            !_state.value.tooLargeForServer && !_state.value.notLoadable
         ) {
             reconnect()
         }
@@ -353,6 +373,8 @@ internal class DocumentSession(
                 deletedOnServer = false,
                 noOfflineVersion = false,
                 tooLargeForServer = false,
+                hasKeptText = false,
+                notLoadable = false,
             )
         }
         if (documentId != null) scope.launch { host.loadWikiTree(documentId) }
@@ -388,6 +410,8 @@ internal class DocumentSession(
         localCopyAvailable.value = document.hasLocalCopy
         unsyncedChanges.value = document.hasUnsyncedChanges
         readOnly.value = document.readOnly
+        // also those a background upload kept while the page was closed
+        scope.launch { loadKeptTexts(documentId) }
 
         load(documentId, connect = true)
     }
@@ -398,6 +422,10 @@ internal class DocumentSession(
             if (status.isAuthenticationFailure) {
                 // edits stay in the local copy and sync after the next sign-in
                 environment.onUnauthenticated(backendId)
+            }
+            if (status.isNotLoadable) {
+                // the manager stopped trying, only the user tries again
+                _state.update { old -> old.copy(notLoadable = true) }
             }
             if (status.isTooLarge) {
                 // the manager does not reconnect, the changes stay in the local copy
@@ -480,6 +508,10 @@ internal class DocumentSession(
         override fun onServerAnswered() {
             environment.onServerAnswered(backendId)
         }
+
+        override fun onLocalEditsKeptAside() {
+            scope.launch { loadKeptTexts(syncedDocument?.documentId ?: documentId) }
+        }
     }
 
     /**
@@ -556,11 +588,29 @@ internal class DocumentSession(
         }
     }
 
+    private suspend fun loadKeptTexts(documentId: String) {
+        val kept = withContext(environment.ioDispatcher) { environment.keptTexts(documentId).isNotEmpty() }
+        if (_documentId.value == documentId) _state.update { old -> old.copy(hasKeptText = kept) }
+    }
+
+    /** @return the texts the device kept for the open document, see [State.hasKeptText] */
+    suspend fun keptTexts(): List<KeptText> {
+        val documentId = _documentId.value ?: return emptyList()
+        return withContext(environment.ioDispatcher) { environment.keptTexts(documentId) }
+    }
+
+    /** Deletes the texts the device kept for the open document, see [State.hasKeptText] */
+    suspend fun discardKeptTexts() {
+        val documentId = _documentId.value ?: return
+        withContext(environment.ioDispatcher) { environment.discardKeptTexts(documentId) }
+        _state.update { old -> old.copy(hasKeptText = false) }
+    }
+
     /** Asks the server again for a document that is not on this device, or for changes it refused as too large */
     fun retry() {
         val documentId = _documentId.value ?: return
         // shows again if the server refuses them again
-        _state.update { old -> old.copy(tooLargeForServer = false) }
+        _state.update { old -> old.copy(tooLargeForServer = false, notLoadable = false) }
         reconnect()
         if (documentLoadFailed) {
             documentLoadFailed = false

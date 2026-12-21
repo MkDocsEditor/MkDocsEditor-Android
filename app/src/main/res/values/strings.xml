@@ -266,6 +266,7 @@
     <string name="no_offline_version">This page is not on this device yet. It opens as soon as there is a connection.</string>
     <string name="connection_connected">Connected</string>
     <string name="unsynced_changes">Changes not synced yet</string>
+    <string name="kept_text_in_list">Your earlier version is kept</string>
     <string name="connection_unsynced_changes_info">Your latest changes are only on this device so far. They sync as soon as the server can be reached.</string>
     <string name="connection_not_connected">Not connected</string>
     <string name="connection_connected_info">Connected. Changes sync right away.</string>
@@ -388,6 +389,12 @@
     <string name="connection_too_large">Changes too large for the server</string>
     <string name="document_changes_too_large_retrying">Trying again to send your changes to this page…</string>
     <string name="document_changes_too_large">The server does not take your changes to this page: they are too large. They stay on this device, copy out the text you want to keep.</string>
+    <string name="document_not_loadable">This page could not be loaded from the server. Your copy stays on this device.</string>
+    <string name="kept_text_banner">The server started this page anew, and your edits since the last sync could not be added to it. Your version is kept on this device.</string>
+    <string name="kept_text_show">Show</string>
+    <string name="kept_text_discard">Discard</string>
+    <string name="kept_text_discard_question">Delete your kept version of this page from this device?</string>
+    <string name="kept_text_share_failed">Your kept version could not be shared</string>
 
     <string name="connected">📡 Connected</string>
     <string name="server_unavailable">☠ Server unavailable</string>

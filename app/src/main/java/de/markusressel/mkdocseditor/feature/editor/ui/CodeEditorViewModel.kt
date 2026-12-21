@@ -70,6 +70,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.github.ajalt.timberkt.Timber
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import de.markusressel.mkdocseditor.feature.editor.domain.localViewport
 import kotlinx.coroutines.CancellationException
 import com.mikepenz.iconics.typeface.library.materialdesigniconic.MaterialDesignIconic
@@ -406,6 +408,8 @@ internal class CodeEditorViewModel @Inject constructor(
                         isDocumentDeletedOnServer = state.deletedOnServer,
                         isNoOfflineVersionVisible = state.noOfflineVersion,
                         isTooLargeForServer = state.tooLargeForServer,
+                        hasKeptText = state.hasKeptText,
+                        isNotLoadable = state.notLoadable,
                     )
                 }
             }
@@ -789,7 +793,9 @@ internal class CodeEditorViewModel @Inject constructor(
 
                 is UiEvent.SnackbarActionClicked -> onSnackbarAction(event.snackbar)
                 is UiEvent.StopFollowingClicked -> stopFollowing()
-                is UiEvent.RetryOpeningClicked, is UiEvent.RetryTooLargeClicked -> session.retry()
+                is UiEvent.RetryOpeningClicked, is UiEvent.RetryTooLargeClicked, is UiEvent.RetryNotLoadableClicked -> session.retry()
+                is UiEvent.ShowKeptTextClicked -> showKeptTexts()
+                is UiEvent.DiscardKeptTextConfirmed -> session.discardKeptTexts()
                 // the view sheet stays open, the editor behind it shows each change
                 is UiEvent.CursorColorChosen -> localCursorColor.set(event.color)
                 is UiEvent.AuthorHighlightChosen -> preferencesHolder.editorAuthorHighlightPreference.persistValue(event.mode.value)
@@ -1108,6 +1114,18 @@ internal class CodeEditorViewModel @Inject constructor(
     }
 
     private fun dismissSnackbar() = showSnackbar(null)
+
+    private suspend fun showKeptTexts() {
+        val texts = session.keptTexts()
+        if (texts.isEmpty()) return
+        val name = uiState.value.title.substringBeforeLast(".md")
+        try {
+            withContext(Dispatchers.IO) { editorFiles.shareKeptTexts(name, texts) }
+        } catch (e: Exception) {
+            Timber.e(e) { "Could not share the kept texts" }
+            showMessage(context.getString(R.string.kept_text_share_failed))
+        }
+    }
 
     /**
      * Sets the current document id for this CodeEditor instance
@@ -1678,6 +1696,10 @@ internal class CodeEditorViewModel @Inject constructor(
 
         /** the server does not take the changes of the local copy, see [DocumentSession.State.tooLargeForServer] */
         val isTooLargeForServer: Boolean = false,
+        /** see [DocumentSession.State.hasKeptText] */
+        val hasKeptText: Boolean = false,
+        /** see [DocumentSession.State.notLoadable] */
+        val isNotLoadable: Boolean = false,
 
         /** whether the server has QR codes, see [QrCodesSupport] */
         val qrCodesAvailable: Boolean = false,
@@ -1759,6 +1781,9 @@ internal class CodeEditorViewModel @Inject constructor(
 
         /** the server refused the changes as too large, and the user wants it to try again */
         data object RetryTooLargeClicked : UiEvent()
+        data object RetryNotLoadableClicked : UiEvent()
+        data object ShowKeptTextClicked : UiEvent()
+        data object DiscardKeptTextConfirmed : UiEvent()
 
         /** @param color `#rrggbb`, null for the color of the account */
         data class CursorColorChosen(val color: String?) : UiEvent()

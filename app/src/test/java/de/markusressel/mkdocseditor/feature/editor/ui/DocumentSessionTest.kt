@@ -4,6 +4,8 @@ import de.markusressel.mkdocseditor.feature.auth.backendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendServerConfig
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
+import de.markusressel.mkdocsrestclient.sync.automerge.DocumentNotLoadableException
+import de.markusressel.mkdocsrestclient.sync.automerge.KeptText
 import de.markusressel.mkdocsrestclient.sync.automerge.DocumentVersion
 import de.markusressel.mkdocsrestclient.sync.automerge.SyncedDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.protocol.CloseCode
@@ -144,6 +146,14 @@ class DocumentSessionTest {
         }
 
         override fun hasLocalCopy(documentId: String) = localCopyInStore
+
+        val kept = mutableMapOf<String, List<KeptText>>()
+
+        override fun keptTexts(documentId: String) = kept[documentId].orEmpty()
+
+        override fun discardKeptTexts(documentId: String) {
+            kept.remove(documentId)
+        }
         override suspend fun followRedirect(documentId: String): String {
             redirectLookups++
             redirectAnswer?.await()
@@ -679,6 +689,40 @@ class DocumentSessionTest {
         f.document.listener.onUnsyncedChangesChanged(false)
         assertFalse(f.state.tooLargeForServer)
         assertEquals(listOf("page" to true, "page" to false), f.environment.tooLarge)
+    }
+
+    @Test
+    fun `a kept text of the page shows when it opens, also one kept while it is open, until the user discards it`() = test { f ->
+        f.environment.kept["page"] = listOf(KeptText("page", "kept before", keptAt = 1))
+        f.open()
+        assertTrue(f.state.hasKeptText)
+        assertEquals(listOf("kept before"), f.session.keptTexts().map { it.text })
+
+        f.session.discardKeptTexts()
+        assertFalse(f.state.hasKeptText)
+        assertTrue(f.environment.kept.isEmpty())
+
+        // a new epoch without a base, while the page is open
+        f.environment.kept["page"] = listOf(KeptText("page", "kept now", keptAt = 2))
+        f.document.listener.onLocalEditsKeptAside()
+        assertTrue(f.state.hasKeptText)
+    }
+
+    @Test
+    fun `a document the manager gave up loading is shown, and only the user tries again`() = test { f ->
+        f.open()
+        val document = f.document
+        val connects = document.connects
+
+        document.listener.onConnectionStatusChanged(false, null, DocumentNotLoadableException(IllegalStateException("broken")))
+        assertTrue(f.state.notLoadable)
+        f.environment.networkChanges.emit(Unit)
+        f.session.onForeground()
+        assertEquals(connects, document.connects, "no automatic reconnect")
+
+        f.session.retry()
+        assertEquals(connects + 1, document.connects)
+        assertFalse(f.state.notLoadable)
     }
 
     @Test

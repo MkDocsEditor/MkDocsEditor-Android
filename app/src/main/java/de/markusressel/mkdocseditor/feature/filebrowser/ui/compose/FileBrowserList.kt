@@ -67,6 +67,7 @@ internal fun FileBrowserList(
     modifier: Modifier = Modifier,
     isLoading: Boolean = false,
     unsyncedDocumentIds: Set<String> = emptySet(),
+    keptTextDocumentIds: Set<String> = emptySet(),
     ownFeedAudience: (SectionData) -> FeedAudience? = { null },
     ownPageFeedAudience: (DocumentData) -> FeedAudience? = { null },
     feedAccounts: List<FeedAuthorModel> = emptyList(),
@@ -136,6 +137,7 @@ internal fun FileBrowserList(
                         onClick = onDocumentClicked,
                         onLongClick = onDocumentLongClicked,
                         hasUnsyncedChanges = document.id in unsyncedDocumentIds,
+                        hasKeptText = document.id in keptTextDocumentIds,
                         feedAudience = ownPageFeedAudience(document)?.let { audience ->
                             { FeedAudienceIndicator(audience, feedAccounts, size = 20.dp) }
                         },

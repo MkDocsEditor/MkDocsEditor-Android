@@ -1,5 +1,6 @@
 package de.markusressel.mkdocsrestclient.sync.automerge
 
+import de.markusressel.mkdocsrestclient.sync.text.TextDiff
 import de.markusressel.mkdocsrestclient.sync.text.TextSplice
 import de.markusressel.mkdocsrestclient.sync.text.applySplices
 import de.markusressel.mkdocsrestclient.sync.text.transformIndex
@@ -11,6 +12,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class AutomergeTextDocumentTest {
 
@@ -174,5 +176,35 @@ class AutomergeTextDocumentTest {
         assertFailsWith<IllegalArgumentException> {
             AutomergeTextDocument.load(Document().save())
         }
+    }
+
+    @Test
+    fun `shared heads that cannot be read are no heads, also with a count far beyond the bytes`() {
+        assertEquals(emptyList(), parseSharedHeads(byteArrayOf(0x43, 0)))
+        assertEquals(listOf("ab".repeat(32)), parseSharedHeads(byteArrayOf(0x43, 1) + ByteArray(32) { 0xab.toByte() }))
+        // another type
+        assertNull(parseSharedHeads(byteArrayOf(0x42, 0)))
+        // a count of 2^63 - 1, and one of more hashes than there are bytes
+        assertNull(parseSharedHeads(byteArrayOf(0x43) + ByteArray(8) { 0xff.toByte() } + byteArrayOf(0x7f)))
+        assertNull(parseSharedHeads(byteArrayOf(0x43, 2) + ByteArray(32)))
+        assertNull(parseSharedHeads(ByteArray(0)))
+    }
+
+    @Test
+    fun `a rewrite of a big page goes in as a bounded number of splices, also around characters of two halves`() {
+        val random = kotlin.random.Random(19)
+        fun page() = (0 until 8_000).joinToString("") { i ->
+            "$i 😀 " + String(CharArray(60) { 'a' + random.nextInt(26) }) + "\n"
+        }
+        val document = AutomergeTextDocument.load(serverDocument(page()))
+        val new = page()
+
+        val start = System.nanoTime()
+        val splices = document.applyLocalText(new)
+        val ms = (System.nanoTime() - start) / 1_000_000
+        assertTrue(splices.size <= TextDiff.MAX_SPLICES)
+        assertEquals(new, document.text)
+        // deleting a whole page takes Automerge seconds even as one splice; tens of thousands of them took minutes
+        assertTrue(ms < 60_000, "took $ms ms")
     }
 }

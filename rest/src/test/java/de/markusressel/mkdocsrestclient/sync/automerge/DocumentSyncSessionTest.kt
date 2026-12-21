@@ -2,12 +2,15 @@ package de.markusressel.mkdocsrestclient.sync.automerge
 
 import de.markusressel.mkdocsrestclient.sync.text.TextSplice
 import de.markusressel.mkdocsrestclient.sync.text.applySplices
+import de.markusressel.mkdocsrestclient.sync.automerge.protocol.InitialContentMessage
 import java.io.File
+import java.util.Base64
 import java.util.zip.Deflater
 import kotlin.io.path.createTempDirectory
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
@@ -79,6 +82,12 @@ class DocumentSyncSessionTest {
 
         override fun onDocumentRenamed(oldDocumentId: String, newDocumentId: String) {
             renamedTo = newDocumentId
+        }
+
+        var keptAside = 0
+
+        override fun onLocalEditsKeptAside() {
+            keptAside++
         }
     }
 
@@ -301,6 +310,237 @@ class DocumentSyncSessionTest {
         // staged files linked from the page register again with the new actor
         assertEquals(listOf(CopyLineage(stored.actorId, "epoch-2")), listener.lineages)
         assertEquals(CopyLineage(stored.actorId, "epoch-2"), session.lineage)
+    }
+
+    /** holds the work of the session, to run it and its result apart */
+    private class DeferredRunner : BackgroundRunner {
+        val works = ArrayList<() -> Any?>()
+        val dones = ArrayList<(Result<Any?>) -> Unit>()
+
+        @Suppress("UNCHECKED_CAST")
+        override fun <T> run(work: () -> T, done: (Result<T>) -> Unit) {
+            works += work
+            dones += { result -> done(result as Result<T>) }
+        }
+    }
+
+    @Test
+    fun `edits made while the rebase onto a new epoch runs are rebased too`() {
+        val server = FakeSyncServer("alpha\nbeta\n")
+        val store = InMemoryDocumentStore()
+        val first = DocumentSyncSession(server.documentId, store, EditorListener())
+        val connection = server.connect(first)
+        server.pump()
+        server.disconnect(connection)
+        first.onLocalTextChanged("alpha\nbeta\ngamma\n")
+        first.persist()
+        server.restartWithLostState("ALPHA\nbeta\n")
+
+        val listener = EditorListener()
+        val runner = DeferredRunner()
+        val session = DocumentSyncSession(server.documentId, store, listener, background = runner)
+        listener.editorText = session.text
+        server.connect(session)
+        server.pump()
+        assertEquals(1, runner.works.size)
+        val result = runCatching(runner.works.single())
+        // the old copy still takes edits meanwhile
+        session.type("alpha\nbeta\ngamma\ndelta\n", listener)
+        assertEquals("epoch-1", session.epoch)
+        assertFalse(session.isSyncing)
+
+        runner.dones.single()(result)
+        server.pump()
+
+        val expected = "ALPHA\nbeta\ngamma\ndelta\n"
+        assertEquals(expected, session.text)
+        assertEquals(expected, listener.editorText)
+        assertEquals(expected, server.document.text)
+        assertEquals("epoch-2", session.epoch)
+        assertEquals(0, listener.keptAside)
+    }
+
+    @Test
+    fun `a failed load of a new epoch leaves the local copy as it is`() {
+        val server = FakeSyncServer("alpha\n")
+        val store = InMemoryDocumentStore()
+        val first = DocumentSyncSession(server.documentId, store, EditorListener())
+        val connection = server.connect(first)
+        server.pump()
+        server.disconnect(connection)
+        first.onLocalTextChanged("alpha\nlocal\n")
+        first.persist()
+        server.restartWithLostState("alpha\nserver\n")
+
+        val runner = DeferredRunner()
+        val session = DocumentSyncSession(server.documentId, store, EditorListener(), background = runner)
+        server.connect(session)
+        server.pump()
+        assertFailsWith<InitialContentException> { runner.dones.single()(Result.failure(RuntimeException("Rust panic: broken"))) }
+        assertEquals("alpha\nlocal\n", session.text)
+        assertEquals("epoch-1", session.epoch)
+    }
+
+    /**
+     * A copy with unsynced edits ("alpha\nlocal\n") whose server heads are replaced, then a server that lost its state
+     * and has another text
+     */
+    private fun newEpochWithServerHeads(serverHeads: List<String>, store: InMemoryDocumentStore, server: FakeSyncServer) {
+        val first = DocumentSyncSession(server.documentId, store, EditorListener())
+        val connection = server.connect(first)
+        server.pump()
+        server.disconnect(connection)
+        first.onLocalTextChanged("alpha\nlocal\n")
+        first.persist()
+        val stored = store.documents.getValue(server.documentId)
+        store.documents[server.documentId] = StoredDocument(stored.documentState, stored.actorId, stored.epoch, serverHeads)
+        server.restartWithLostState("alpha\nserver\n")
+    }
+
+    @Test
+    fun `without server heads a new epoch takes the server text and keeps the local text, nothing twice`() {
+        val server = FakeSyncServer("alpha\n")
+        val store = InMemoryDocumentStore()
+        newEpochWithServerHeads(emptyList(), store, server)
+
+        val listener = EditorListener()
+        val session = DocumentSyncSession(server.documentId, store, listener)
+        listener.editorText = session.text
+        server.connect(session)
+        server.pump()
+
+        // a rebase from the empty text would have inserted all of the local text again
+        assertEquals("alpha\nserver\n", session.text)
+        assertEquals("alpha\nserver\n", listener.editorText)
+        assertEquals("alpha\nserver\n", server.document.text)
+        assertEquals("epoch-2", session.epoch)
+        assertEquals(1, listener.keptAside)
+        assertEquals(listOf("alpha\nlocal\n"), store.keptTexts(server.documentId).map { it.text })
+
+        session.persist()
+        assertEquals("epoch-2", store.documents.getValue(server.documentId).epoch)
+    }
+
+    @Test
+    fun `server heads the copy does not have are no base for a rebase either`() {
+        val server = FakeSyncServer("alpha\n")
+        val store = InMemoryDocumentStore()
+        newEpochWithServerHeads(listOf("ab".repeat(32)), store, server)
+
+        val listener = EditorListener()
+        val session = DocumentSyncSession(server.documentId, store, listener)
+        server.connect(session)
+        server.pump()
+
+        assertEquals("alpha\nserver\n", session.text)
+        assertEquals(1, listener.keptAside)
+        assertEquals(listOf("alpha\nlocal\n"), store.keptTexts(server.documentId).map { it.text })
+    }
+
+    @Test
+    fun `without server heads a copy with the text of the server is not kept aside`() {
+        val server = FakeSyncServer("same\n")
+        val store = InMemoryDocumentStore()
+        val first = DocumentSyncSession(server.documentId, store, EditorListener())
+        server.disconnect(server.connect(first).also { server.pump() })
+        first.persist()
+        val stored = store.documents.getValue(server.documentId)
+        store.documents[server.documentId] = StoredDocument(stored.documentState, stored.actorId, stored.epoch, emptyList())
+        server.restartWithLostState("same\n")
+
+        val listener = EditorListener()
+        val session = DocumentSyncSession(server.documentId, store, listener)
+        server.connect(session)
+        server.pump()
+
+        assertEquals("same\n", session.text)
+        assertEquals(0, listener.keptAside)
+        assertTrue(store.kept.isEmpty())
+    }
+
+    @Test
+    fun `the editor gets the text of a new epoch even when a later listener call fails`() {
+        val server = FakeSyncServer("alpha\n")
+        val store = InMemoryDocumentStore()
+        val first = DocumentSyncSession(server.documentId, store, EditorListener())
+        server.disconnect(server.connect(first).also { server.pump() })
+        first.onLocalTextChanged("alpha\nlocal\n")
+        first.persist()
+        server.restartWithLostState("ALPHA\n")
+
+        var shown: String? = null
+        val session = DocumentSyncSession(server.documentId, store, object : DocumentSyncSession.Listener {
+            override fun onTextReplaced(text: String) {
+                shown = text
+            }
+
+            override fun onLineageChanged(lineage: CopyLineage) = throw IllegalStateException("broken listener")
+        })
+        server.connect(session)
+        assertFailsWith<InitialContentException> { server.pump() }
+        assertEquals("ALPHA\nlocal\n", session.text)
+        assertEquals(session.text, shown)
+    }
+
+    @Test
+    fun `an initial-content that fails stops the sync of the old document`() {
+        val server = FakeSyncServer("one")
+        val listener = EditorListener()
+        val session = DocumentSyncSession(server.documentId, InMemoryDocumentStore(), listener)
+        val connection = server.connect(session)
+        server.pump()
+        assertTrue(session.isSyncing)
+
+        // a second initial-content mid-connection, of a new epoch, whose document cannot be loaded
+        val broken = Base64.getEncoder().encodeToString("no automerge document".toByteArray())
+        server.send(connection, InitialContentMessage(documentId = server.documentId, epoch = "epoch-2", documentState = broken))
+        assertFailsWith<InitialContentException> { server.pump() }
+        assertFalse(session.isSyncing)
+        assertEquals("one", session.text)
+
+        // neither direction syncs with the old sync state anymore
+        session.type("one two", listener)
+        server.edit("one, the server")
+        server.pump()
+        assertEquals("one, the server", server.document.text)
+        assertEquals("one two", session.text)
+
+        // a new connection starts over
+        server.disconnect(connection)
+        server.connect(session)
+        server.pump()
+        assertTrue(session.isSyncing)
+        assertEquals(server.document.text, session.text)
+        assertTrue(session.text!!.contains("two"))
+    }
+
+    @Test
+    fun `the server heads follow the acknowledgements of the server while the user keeps typing`() {
+        val server = FakeSyncServer("one")
+        val store = InMemoryDocumentStore()
+        val listener = EditorListener()
+        val session = DocumentSyncSession(server.documentId, store, listener)
+        val connection = server.connect(session)
+        server.pump()
+
+        session.type("one two", listener)
+        val sent = session.version!!.headsHex
+        // typed again before the server answered
+        assertTrue(session.onLocalTextChanged("one two three"))
+        listener.editorText = "one two three"
+        // the server takes "two" and answers, then the connection is gone
+        assertTrue(server.pumpOnce())
+        server.disconnect(connection)
+
+        session.persist()
+        assertEquals(sent, store.documents.getValue(server.documentId).serverHeads)
+        assertTrue(session.hasUnsyncedChanges)
+
+        // so after a new epoch only "three" is applied again, "two" is in the server text already
+        server.restartWithLostState(server.document.text + "\nfour")
+        server.connect(session)
+        server.pump()
+        assertEquals("one two three\nfour", session.text)
     }
 
     @Test

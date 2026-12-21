@@ -3,6 +3,7 @@ package de.markusressel.mkdocseditor.feature.editor.ui.compose
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FloatingActionButton
 import de.markusressel.kodeeditor.library.compose.layout.KodeEditorLayout
 import de.markusressel.kodeeditor.library.compose.reveal.KodeEditorReveal
@@ -754,6 +755,42 @@ private fun EditorBanners(uiState: CodeEditorViewModel.UiState, onUiEvent: (Code
             onAction = { onUiEvent(CodeEditorViewModel.UiEvent.RetryTooLargeClicked) },
         )
     }
+    if (uiState.isNotLoadable) {
+        EditorBanner(
+            text = stringResource(R.string.document_not_loadable),
+            action = stringResource(R.string.retry),
+            onAction = { onUiEvent(CodeEditorViewModel.UiEvent.RetryNotLoadableClicked) },
+        )
+    }
+    if (uiState.hasKeptText) KeptTextBanner(onUiEvent)
+}
+
+/** the device keeps the user's version of the page from before the server started it anew, see [DocumentSession.State.hasKeptText] */
+@Composable
+private fun KeptTextBanner(onUiEvent: (CodeEditorViewModel.UiEvent) -> Unit) {
+    var confirmDiscard by remember { mutableStateOf(false) }
+    EditorBanner(
+        text = stringResource(R.string.kept_text_banner),
+        action = stringResource(R.string.kept_text_show),
+        onAction = { onUiEvent(CodeEditorViewModel.UiEvent.ShowKeptTextClicked) },
+        secondAction = stringResource(R.string.kept_text_discard),
+        onSecondAction = { confirmDiscard = true },
+    )
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            text = { Text(stringResource(R.string.kept_text_discard_question)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDiscard = false
+                    onUiEvent(CodeEditorViewModel.UiEvent.DiscardKeptTextConfirmed)
+                }) { Text(stringResource(R.string.kept_text_discard)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDiscard = false }) { Text(stringResource(android.R.string.cancel)) }
+            },
+        )
+    }
 }
 
 /**
@@ -777,9 +814,15 @@ private fun NotOnDeviceView(onRetry: () -> Unit) {
     }
 }
 
-/** @param action the label of a button at the end, with [onAction] */
+/** @param action the label of a button at the end, with [onAction], and [secondAction] one more */
 @Composable
-private fun EditorBanner(text: String, action: String? = null, onAction: () -> Unit = {}) {
+private fun EditorBanner(
+    text: String,
+    action: String? = null,
+    onAction: () -> Unit = {},
+    secondAction: String? = null,
+    onSecondAction: () -> Unit = {},
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -800,6 +843,11 @@ private fun EditorBanner(text: String, action: String? = null, onAction: () -> U
         if (action != null) {
             TextButton(onClick = onAction) {
                 Text(text = action)
+            }
+        }
+        if (secondAction != null) {
+            TextButton(onClick = onSecondAction) {
+                Text(text = secondAction)
             }
         }
     }

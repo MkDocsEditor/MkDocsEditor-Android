@@ -1,5 +1,7 @@
 package de.markusressel.mkdocsrestclient.sync.text
 
+import kotlin.math.abs
+
 /**
  * Computes the splices that turn one text into another.
  *
@@ -8,7 +10,7 @@ package de.markusressel.mkdocsrestclient.sync.text
  * while typing) cheap. The remaining middle part is diffed with the Myers algorithm so
  * that unrelated text between several edits (e.g. formatting markers around a selection)
  * is kept instead of being deleted and inserted again. If the middle part differs too
- * much, it is replaced with a single splice.
+ * much for that, whole lines are diffed first (see [lineHunks]).
  */
 object TextDiff {
 
@@ -62,9 +64,39 @@ object TextDiff {
     }
 
     /**
-     * @return the splices (UTF-16 indices, applied in order) that turn [old] into [new]
+     * How long a diff may take before it settles for one splice over everything that changed: it runs on the main
+     * thread, and a rewritten page of hundreds of kilobytes could take seconds otherwise. The splices are correct either
+     * way. A merge must never use such a diff, see [diffForMerge].
      */
-    fun diff(old: String, new: String): List<TextSplice> {
+    const val TIME_BUDGET_MS = 250L
+
+    /**
+     * The most splices a diff returns. Automerge takes about a millisecond for each splice on a big page, so a rewrite
+     * diffed into tens of thousands of them would block for minutes. Beyond this, neighbouring splices are merged,
+     * the smallest merged splice first, see [mergeSmallest].
+     */
+    const val MAX_SPLICES = 1000
+
+    /**
+     * @return the splices (UTF-16 indices, applied in order) that turn [old] into [new], at most [maxSplices]
+     */
+    fun diff(old: String, new: String, budgetMs: Long = TIME_BUDGET_MS, maxSplices: Int = MAX_SPLICES): List<TextSplice> =
+        compute(old, new, System.nanoTime() + budgetMs * 1_000_000, maxSplices, exact = false)!!
+
+    /**
+     * The diff for a three-way merge, which tells the text that stayed the same from the text that changed: without a
+     * limit on the number of splices, and never one splice over everything that changed (that would replace the edits
+     * of others in between).
+     *
+     * @param deadline [System.nanoTime] by which the diff must be done
+     * @return the splices (UTF-16 indices, applied in order) that turn [old] into [new], or null when the diff was not
+     * done by [deadline]
+     */
+    fun diffForMerge(old: String, new: String, deadline: Long): List<TextSplice>? =
+        compute(old, new, deadline, Int.MAX_VALUE, exact = true)
+
+    /** @param exact null when out of time, instead of one splice over everything that changed */
+    private fun compute(old: String, new: String, deadline: Long, maxSplices: Int, exact: Boolean): List<TextSplice>? {
         if (old == new) {
             return emptyList()
         }
@@ -83,11 +115,28 @@ object TextDiff {
             suffix++
         }
 
-        val aMid = a.copyOfRange(prefix, a.size - suffix)
-        val bMid = b.copyOfRange(prefix, b.size - suffix)
+        var start = prefix
+        var bMid = b.copyOfRange(prefix, b.size - suffix)
+        val hunks = myers(a.copyOfRange(prefix, a.size - suffix), bMid, deadline)?.let(::mergeShortEqualities) ?: run {
+            // whole lines: what is left must start and end at line boundaries, or a change on every line (an indent)
+            // would leave a partial line at one end, and the line counts would differ
+            while (start > 0 && a[start - 1] != '\n'.code) start--
+            var end = suffix - 1
+            while (end > 0 && a[a.size - end - 1] != '\n'.code) end--
+            val lineSuffix = maxOf(end, 0)
+            bMid = b.copyOfRange(start, b.size - lineSuffix)
+            lineHunks(a.copyOfRange(start, a.size - lineSuffix), bMid, deadline)
+        }
 
-        val hunks = myers(aMid, bMid)?.let(::mergeShortEqualities)
-            ?: listOf(Hunk(0, aMid.size, 0, bMid.size))
+        val outOfTime = System.nanoTime() > deadline
+        if (outOfTime && exact) return null
+        val limited = if (hunks.size > 1 && outOfTime) {
+            // out of time, so the splices are a mix of fine and coarse ones: Automerge takes far longer for many coarse
+            // splices than for one (minutes against seconds on a rewritten big page), so it is one, as without a budget
+            listOf(Hunk(hunks.first().aStart, hunks.last().aEnd, hunks.first().bStart, hunks.last().bEnd))
+        } else {
+            limitHunks(hunks, maxSplices)
+        }
 
         // UTF-16 offset of every code point index in the old text
         val oldOffsets = IntArray(a.size + 1)
@@ -96,16 +145,16 @@ object TextDiff {
         }
 
         var delta = 0
-        return hunks.map { hunk ->
-            val start = oldOffsets[prefix + hunk.aStart]
-            val end = oldOffsets[prefix + hunk.aEnd]
+        return limited.map { hunk ->
+            val from = oldOffsets[start + hunk.aStart]
+            val to = oldOffsets[start + hunk.aEnd]
             val insert = String(bMid, hunk.bStart, hunk.bEnd - hunk.bStart)
             TextSplice(
-                index = start + delta,
-                deleteCount = end - start,
+                index = from + delta,
+                deleteCount = to - from,
                 insert = insert,
             ).also {
-                delta += insert.length - (end - start)
+                delta += insert.length - (to - from)
             }
         }
     }
@@ -117,6 +166,17 @@ object TextDiff {
     private data class Hunk(val aStart: Int, val aEnd: Int, val bStart: Int, val bEnd: Int) {
         val size: Int
             get() = maxOf(aEnd - aStart, bEnd - bStart)
+    }
+
+    /** @return at most [max] hunks: neighbours merged, with the text between them replaced by itself */
+    private fun limitHunks(hunks: List<Hunk>, max: Int): List<Hunk> {
+        if (hunks.size <= max) return hunks
+        val firsts = mergeSmallest(hunks.size, { hunks[it].aStart }, { hunks[it].aEnd }, { hunks[it].bEnd - hunks[it].bStart }, max)
+        return firsts.indices.map { group ->
+            val first = hunks[firsts[group]]
+            val last = hunks[(firsts.getOrNull(group + 1) ?: hunks.size) - 1]
+            Hunk(first.aStart, last.aEnd, first.bStart, last.bEnd)
+        }
     }
 
     /**
@@ -141,12 +201,152 @@ object TextDiff {
     }
 
     /**
+     * The diff of texts that differ too much for [myers] by character: whole lines are diffed, then each changed block
+     * of lines by character where that fits, or line by line when it has as many lines as before. The text that stayed
+     * the same stays out of the splices, so a rebase can tell it from the text that changed (one splice over everything
+     * would replace text others edited meanwhile).
+     */
+    private fun lineHunks(a: IntArray, b: IntArray, deadline: Long): List<Hunk> {
+        val aStarts = lineStarts(a)
+        val bStarts = lineStarts(b)
+        val ids = HashMap<String, Int>()
+        fun lineIds(text: IntArray, starts: IntArray) = IntArray(starts.size - 1) { i ->
+            ids.getOrPut(String(text, starts[i], starts[i + 1] - starts[i])) { ids.size }
+        }
+        val lines = ArrayList<Hunk>()
+        lineBlocks(lineIds(a, aStarts), 0, aStarts.size - 1, lineIds(b, bStarts), 0, bStarts.size - 1, lines, deadline)
+        val result = ArrayList<Hunk>()
+        fun refine(aStart: Int, aEnd: Int, bStart: Int, bEnd: Int): Boolean {
+            val refined = myers(a.copyOfRange(aStart, aEnd), b.copyOfRange(bStart, bEnd), deadline)?.let(::mergeShortEqualities)
+                ?: return false
+            refined.forEach { result.add(Hunk(aStart + it.aStart, aStart + it.aEnd, bStart + it.bStart, bStart + it.bEnd)) }
+            return true
+        }
+        lines.forEach { block ->
+            val aStart = aStarts[block.aStart]
+            val aEnd = aStarts[block.aEnd]
+            val bStart = bStarts[block.bStart]
+            val bEnd = bStarts[block.bEnd]
+            if (refine(aStart, aEnd, bStart, bEnd)) return@forEach
+            val count = block.aEnd - block.aStart
+            if (count > 1 && count == block.bEnd - block.bStart) {
+                // as many lines as before, each edited: diffed line by line
+                for (line in 0 until count) {
+                    val aLineStart = aStarts[block.aStart + line]
+                    val aLineEnd = aStarts[block.aStart + line + 1]
+                    val bLineStart = bStarts[block.bStart + line]
+                    val bLineEnd = bStarts[block.bStart + line + 1]
+                    if (!refine(aLineStart, aLineEnd, bLineStart, bLineEnd)) {
+                        result.add(Hunk(aLineStart, aLineEnd, bLineStart, bLineEnd))
+                    }
+                }
+            } else {
+                result.add(Hunk(aStart, aEnd, bStart, bEnd))
+            }
+        }
+        return result
+    }
+
+    /**
+     * Adds the changed blocks of lines [aFrom, aTo) of [a] against [bFrom, bTo) of [b] to [out], in order. [myers] has a
+     * limit, so big pages with many changes are split at anchors first, as in the patience diff: lines that are in
+     * both ranges exactly once, and in the same order. A range without anchors that still differs too much is one block.
+     */
+    private fun lineBlocks(
+        a: IntArray, aFrom: Int, aTo: Int, b: IntArray, bFrom: Int, bTo: Int, out: MutableList<Hunk>, deadline: Long,
+    ) {
+        var aStart = aFrom
+        var bStart = bFrom
+        var aEnd = aTo
+        var bEnd = bTo
+        while (aStart < aEnd && bStart < bEnd && a[aStart] == b[bStart]) {
+            aStart++
+            bStart++
+        }
+        while (aEnd > aStart && bEnd > bStart && a[aEnd - 1] == b[bEnd - 1]) {
+            aEnd--
+            bEnd--
+        }
+        if (aStart == aEnd && bStart == bEnd) return
+        myers(a.copyOfRange(aStart, aEnd), b.copyOfRange(bStart, bEnd), deadline)?.let { hunks ->
+            hunks.forEach { out.add(Hunk(aStart + it.aStart, aStart + it.aEnd, bStart + it.bStart, bStart + it.bEnd)) }
+            return
+        }
+        val anchors = uniqueCommonLines(a, aStart, aEnd, b, bStart, bEnd)
+        if (anchors.isEmpty()) {
+            out.add(Hunk(aStart, aEnd, bStart, bEnd))
+            return
+        }
+        var aPrevious = aStart
+        var bPrevious = bStart
+        anchors.forEach { (aLine, bLine) ->
+            lineBlocks(a, aPrevious, aLine, b, bPrevious, bLine, out, deadline)
+            aPrevious = aLine + 1
+            bPrevious = bLine + 1
+        }
+        lineBlocks(a, aPrevious, aEnd, b, bPrevious, bEnd, out, deadline)
+    }
+
+    /**
+     * @return the longest list of pairs (line in [a], line in [b]) of lines that are in both ranges exactly once, in
+     * ascending order on both sides
+     */
+    private fun uniqueCommonLines(a: IntArray, aFrom: Int, aTo: Int, b: IntArray, bFrom: Int, bTo: Int): List<Pair<Int, Int>> {
+        val aCount = HashMap<Int, Int>()
+        val aIndex = HashMap<Int, Int>()
+        for (i in aFrom until aTo) {
+            aCount[a[i]] = (aCount[a[i]] ?: 0) + 1
+            aIndex[a[i]] = i
+        }
+        val bCount = HashMap<Int, Int>()
+        for (i in bFrom until bTo) {
+            bCount[b[i]] = (bCount[b[i]] ?: 0) + 1
+        }
+        // in the order of b, so the longest ascending run of their lines in a are the anchors
+        val pairs = (bFrom until bTo)
+            .filter { bCount[b[it]] == 1 && aCount[b[it]] == 1 }
+            .map { aIndex.getValue(b[it]) to it }
+        // patience sorting: tails[k] is the pair ending the best run of length k + 1
+        val tails = ArrayList<Int>()
+        val previous = IntArray(pairs.size) { -1 }
+        pairs.forEachIndexed { i, (aLine, _) ->
+            var low = 0
+            var high = tails.size
+            while (low < high) {
+                val middle = (low + high) ushr 1
+                if (pairs[tails[middle]].first < aLine) low = middle + 1 else high = middle
+            }
+            if (low > 0) previous[i] = tails[low - 1]
+            if (low == tails.size) tails.add(i) else tails[low] = i
+        }
+        val result = ArrayList<Pair<Int, Int>>()
+        var i = tails.lastOrNull() ?: return emptyList()
+        while (i >= 0) {
+            result.add(pairs[i])
+            i = previous[i]
+        }
+        result.reverse()
+        return result
+    }
+
+    /** @return the index of the first code point of each line, then the length of [text] */
+    private fun lineStarts(text: IntArray): IntArray {
+        val starts = ArrayList<Int>()
+        starts.add(0)
+        for (i in text.indices) {
+            if (text[i] == '\n'.code && i + 1 < text.size) starts.add(i + 1)
+        }
+        starts.add(text.size)
+        return starts.toIntArray()
+    }
+
+    /**
      * Myers' O((N+M)D) diff.
      *
      * @return the changed regions in ascending order, or null if the edit distance
-     * exceeds [MAX_EDIT_DISTANCE]
+     * exceeds [MAX_EDIT_DISTANCE] or the time is past [deadline] ([System.nanoTime])
      */
-    private fun myers(a: IntArray, b: IntArray): List<Hunk>? {
+    private fun myers(a: IntArray, b: IntArray, deadline: Long): List<Hunk>? {
         val n = a.size
         val m = b.size
         if (n == 0 || m == 0) {
@@ -154,12 +354,17 @@ object TextDiff {
         }
 
         val limit = minOf(n + m, MAX_EDIT_DISTANCE)
+        if (abs(n - m) > limit) {
+            // the edit distance is at least the difference in length
+            return null
+        }
         val offset = limit + 1
         val v = IntArray(2 * limit + 3)
         // trace[d] holds v[-d-1..d+1] as it was before step d
         val trace = ArrayList<IntArray>()
 
         for (d in 0..limit) {
+            if (d % 32 == 0 && System.nanoTime() > deadline) return null
             trace.add(v.copyOfRange(offset - d - 1, offset + d + 2))
             var k = -d
             while (k <= d) {

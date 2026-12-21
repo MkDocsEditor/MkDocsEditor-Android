@@ -38,6 +38,7 @@ internal fun DocumentListEntry(
     onLongClick: (DocumentData) -> Unit,
     modifier: Modifier = Modifier,
     hasUnsyncedChanges: Boolean = false,
+    hasKeptText: Boolean = false,
     feedAudience: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -122,6 +123,25 @@ internal fun DocumentListEntry(
                             text = stringResource(R.string.unsynced_changes),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+
+                if (hasKeptText) {
+                    Row(
+                        modifier = Modifier.padding(start = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Image(
+                            modifier = Modifier.size(12.dp),
+                            asset = MaterialDesignIconic.Icon.gmi_alert_circle,
+                            colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.error),
+                        )
+                        Text(
+                            text = stringResource(R.string.kept_text_in_list),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
                         )
                     }
                 }

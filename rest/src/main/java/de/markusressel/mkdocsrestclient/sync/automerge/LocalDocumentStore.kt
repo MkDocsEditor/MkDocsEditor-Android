@@ -6,6 +6,7 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +39,17 @@ class StoredDocument(
 }
 
 private val NO_UNSYNCED_IDS: StateFlow<Set<String>> = MutableStateFlow(emptySet())
+
+/**
+ * The text of a local copy that had to give way to the server's, kept until the user discards it, see
+ * [LocalDocumentStore.keepText]
+ *
+ * @param keptAt when, in milliseconds since the epoch
+ */
+class KeptText(val documentId: String, val text: String, val keptAt: Long, val origin: String? = null) {
+    // a whole page does not belong in a log
+    override fun toString() = "KeptText($documentId, ${text.length} characters, $keptAt)"
+}
 
 /**
  * Persists the local copies of documents.
@@ -82,6 +94,21 @@ interface LocalDocumentStore {
      * another copy takes its id
      */
     fun keepAside(documentId: String)
+
+    /**
+     * Keeps the text of a copy that had to give way, for the user to look at, until [discardKeptTexts]. Each call adds
+     * one, earlier ones stay. Kept texts never go by age: only the user knows whether one is still needed.
+     */
+    fun keepText(text: KeptText)
+
+    /** @return the texts kept for a document, oldest first */
+    fun keptTexts(documentId: String): List<KeptText>
+
+    fun discardKeptTexts(documentId: String)
+
+    /** the ids of the documents with kept texts, see [keepText]. Filled by [scanUnsynced] too. */
+    val keptTextIds: StateFlow<Set<String>>
+        get() = NO_UNSYNCED_IDS
 }
 
 /**
@@ -102,6 +129,24 @@ class FileDocumentStore(
         val heads: List<String>? = null,
         val origin: String? = null,
     )
+
+    @JsonClass(generateAdapter = true)
+    internal data class KeptTextsJson(
+        val documentId: String,
+        val texts: List<KeptTextJson>,
+    )
+
+    @JsonClass(generateAdapter = true)
+    internal data class KeptTextJson(
+        val text: String,
+        val keptAt: Long,
+        val origin: String? = null,
+    )
+
+    private val keptAdapter = moshi.adapter(KeptTextsJson::class.java)
+
+    private val _keptTextIds = MutableStateFlow<Set<String>>(emptySet())
+    override val keptTextIds: StateFlow<Set<String>> = _keptTextIds.asStateFlow()
 
     private val _unsyncedIds = MutableStateFlow<Set<String>>(emptySet())
     override val unsyncedIds: StateFlow<Set<String>> = _unsyncedIds.asStateFlow()
@@ -130,6 +175,59 @@ class FileDocumentStore(
     @Synchronized
     override fun scanUnsynced() {
         _unsyncedIds.value = ids().filterTo(mutableSetOf()) { id -> load(id)?.let { isUnsynced(id, it) } == true }
+        _keptTextIds.value = keptFiles().mapNotNullTo(mutableSetOf()) { readKept(it)?.documentId }
+        pruneBackups()
+    }
+
+    @Synchronized
+    override fun keepText(text: KeptText) {
+        val earlier = readKept(keptFileFor(text.documentId))?.texts.orEmpty()
+        writeKept(KeptTextsJson(text.documentId, earlier + KeptTextJson(text.text, text.keptAt, text.origin)))
+        Timber.w("Kept the text of the local copy of ${text.documentId}")
+    }
+
+    private fun writeKept(json: KeptTextsJson) {
+        val file = keptFileFor(json.documentId)
+        file.parentFile?.mkdirs()
+        val temp = File(file.parentFile, file.name + ".tmp")
+        temp.writeText(keptAdapter.toJson(json))
+        if (!temp.renameTo(file)) {
+            temp.delete()
+            throw IOException("Could not write $file")
+        }
+        _keptTextIds.update { it + json.documentId }
+    }
+
+    @Synchronized
+    override fun keptTexts(documentId: String): List<KeptText> =
+        readKept(keptFileFor(documentId))?.texts.orEmpty().map { KeptText(documentId, it.text, it.keptAt, it.origin) }
+
+    @Synchronized
+    override fun discardKeptTexts(documentId: String) {
+        keptFileFor(documentId).delete()
+        _keptTextIds.update { it - documentId }
+    }
+
+    private fun keptFiles(): List<File> =
+        File(directory, KEPT_DIRECTORY).listFiles { file -> file.isFile && file.name.endsWith(".json") }?.toList().orEmpty()
+
+    private fun keptFileFor(documentId: String) = File(File(directory, KEPT_DIRECTORY), fileFor(documentId).name)
+
+    private fun readKept(file: File): KeptTextsJson? {
+        if (!file.exists()) return null
+        return try {
+            keptAdapter.fromJson(file.readText())
+        } catch (e: Exception) {
+            Timber.e(e, "Unreadable kept text $file")
+            null
+        }
+    }
+
+    /** Backups of copies that a move replaced are deleted after a while, like the server drops old epochs */
+    private fun pruneBackups(now: Long = System.currentTimeMillis()) {
+        backups().filter { now - it.lastModified() > BACKUP_MAX_AGE_MS }.forEach { backup ->
+            if (backup.delete()) Timber.i("Deleted the old backup $backup") else Timber.w("Could not delete $backup")
+        }
     }
 
     private fun isUnsynced(documentId: String, document: StoredDocument): Boolean = try {
@@ -181,6 +279,12 @@ class FileDocumentStore(
     @Synchronized
     override fun move(fromDocumentId: String, toDocumentId: String) {
         if (fromDocumentId == toDocumentId) return
+        moveCopy(fromDocumentId, toDocumentId)
+        // also when there was no copy to move, or it was kept aside; not when moving it failed, the texts stay with it
+        moveKeptTexts(fromDocumentId, toDocumentId)
+    }
+
+    private fun moveCopy(fromDocumentId: String, toDocumentId: String) {
         val moved = load(fromDocumentId) ?: return
         val existing = load(toDocumentId)
         val result = when {
@@ -200,6 +304,14 @@ class FileDocumentStore(
         save(toDocumentId, result)
         fileFor(fromDocumentId).delete()
         trackUnsynced(fromDocumentId, false)
+    }
+
+    /** kept texts follow their document, those at the new id stay */
+    private fun moveKeptTexts(fromDocumentId: String, toDocumentId: String) {
+        val moved = keptTexts(fromDocumentId)
+        if (moved.isEmpty()) return
+        moved.forEach { keepText(KeptText(toDocumentId, it.text, it.keptAt, it.origin)) }
+        discardKeptTexts(fromDocumentId)
     }
 
     /**
@@ -247,12 +359,33 @@ class FileDocumentStore(
         load(id)?.let { (origin == null || it.origin == origin) && isUnsynced(id, it) } == true
     }
 
+    /**
+     * @param origin only count texts kept from copies of this server, null for all
+     * @return the ids of the documents that would lose kept texts (see [keepText]) or unsynced edits with this store
+     */
+    @Synchronized
+    fun pagesToLose(origin: String?): Set<String> {
+        val kept = keptFiles().mapNotNull { readKept(it) }
+            .filter { kept -> origin == null || kept.texts.any { it.origin == origin } }
+            .map { it.documentId }
+        return unsyncedOf(origin).toSet() + kept
+    }
+
     /** Deletes the copies of a removed server. Copies of other servers and old ones without an origin stay. */
     @Synchronized
     fun deleteCopiesOf(origin: String) {
         ids().filter { load(it)?.origin == origin }.forEach { id ->
             fileFor(id).delete()
             trackUnsynced(id, false)
+        }
+        // like pagesToLose counts them: each text of that server
+        keptFiles().forEach { file ->
+            val kept = readKept(file) ?: return@forEach
+            val remaining = kept.texts.filter { it.origin != origin }
+            when {
+                remaining.isEmpty() -> discardKeptTexts(kept.documentId)
+                remaining.size < kept.texts.size -> writeKept(KeptTextsJson(kept.documentId, remaining))
+            }
         }
     }
 
@@ -261,6 +394,7 @@ class FileDocumentStore(
     fun deleteAll() {
         directory.deleteRecursively()
         _unsyncedIds.value = emptySet()
+        _keptTextIds.value = emptySet()
     }
 
     private fun fileFor(documentId: String): File {
@@ -276,5 +410,9 @@ class FileDocumentStore(
     companion object {
         private val SAFE_NAME = Regex("[A-Za-z0-9_-]{1,100}")
         private const val BACKUP_DIRECTORY = "replaced"
+        private const val KEPT_DIRECTORY = "kept"
+
+        /** the 183 days the server keeps an old epoch, docs/sync-protocol.md of the backend */
+        private val BACKUP_MAX_AGE_MS = TimeUnit.DAYS.toMillis(183)
     }
 }

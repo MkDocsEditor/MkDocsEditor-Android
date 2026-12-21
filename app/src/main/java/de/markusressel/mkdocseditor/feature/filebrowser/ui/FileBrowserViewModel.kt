@@ -207,6 +207,11 @@ internal class FileBrowserViewModel @Inject constructor(
                 _uiState.update { old -> old.copy(unsyncedDocumentIds = ids) }
             }
         }
+        launch {
+            localDocumentStore.keptTextIds.collect { ids ->
+                _uiState.update { old -> old.copy(keptTextDocumentIds = ids) }
+            }
+        }
 
         launch {
             combine(

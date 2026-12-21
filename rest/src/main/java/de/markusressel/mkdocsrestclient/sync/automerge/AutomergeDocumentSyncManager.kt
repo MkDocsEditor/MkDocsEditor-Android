@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import de.markusressel.mkdocsrestclient.AuthorizationProvider
 import de.markusressel.mkdocsrestclient.sync.automerge.protocol.CloseCode
 import de.markusressel.mkdocsrestclient.sync.text.TextSplice
@@ -64,9 +65,19 @@ class AutomergeDocumentSyncManager(
                 listener.onDocumentRenamed(oldDocumentId, newDocumentId)
                 // the server closes with 4009, then we reconnect to the new id
             }
+
+            override fun onServerAnswered() {
+                // a connection only counts as working once the document arrived: one that fails before keeps backing off
+                reconnectAttempt = 0
+                initialContentFailures = 0
+                listener.onServerAnswered()
+            }
         },
         origin = origin,
         instanceId = instanceId,
+        background = object : BackgroundRunner {
+            override fun <T> run(work: () -> T, done: (Result<T>) -> Unit) = runInBackground(work, done)
+        },
     )
 
 
@@ -74,9 +85,20 @@ class AutomergeDocumentSyncManager(
 
     private val gatedConnector = GatedConnector(gateScope, gate)
 
+    /** for the work of the session that would block the main thread, see [runInBackground] */
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** the connection whose messages wait for work of the session in the background, see [runInBackground] */
+    private var heldGeneration: Long? = null
+
+    /** messages of the server that arrived while the session waits for work in the background */
+    private val heldMessages = ArrayDeque<String>()
+
     /** true while the user of this manager wants to be connected */
     private var wantConnection = false
     private var reconnectAttempt = 0
+    /** documents of the server in a row that could not be taken, see [onInitialContentFailed] */
+    private var initialContentFailures = 0
     /** true after a 4003 close was answered with one reconnect (a changed role, docs/auth.md) */
     private var forbiddenRetried = false
     private var lastSentAt = 0L
@@ -138,7 +160,6 @@ class AutomergeDocumentSyncManager(
     init {
         connection.setListener(object : WebsocketConnectionListener {
             override fun onOpen() = post {
-                reconnectAttempt = 0
                 lastReceivedAt = SystemClock.elapsedRealtime()
                 session.onConnected(send = ::send)
                 listener.onConnectionStatusChanged(true)
@@ -147,10 +168,10 @@ class AutomergeDocumentSyncManager(
 
             override fun onMessage(text: String) = post {
                 lastReceivedAt = SystemClock.elapsedRealtime()
-                try {
-                    recovering({}) { session.onMessage(text) }
-                } catch (e: Exception) {
-                    Timber.e(e, "Error handling sync message")
+                if (heldGeneration == connectionGeneration) {
+                    heldMessages.addLast(text)
+                } else {
+                    handleMessage(text)
                 }
             }
 
@@ -167,8 +188,9 @@ class AutomergeDocumentSyncManager(
         wantConnection = true
         forbiddenRetried = false
         reconnectAttempt = 0
+        initialContentFailures = 0
         // a close posted for the connection before must not end this one, while it waits for the gate or the deadline
-        connectionGeneration++
+        nextConnectionGeneration()
         handler.removeCallbacks(reconnectRunnable)
         openConnection()
     }
@@ -237,6 +259,7 @@ class AutomergeDocumentSyncManager(
         disconnect(reason = "Closed")
         handler.removeCallbacksAndMessages(null)
         gateScope.cancel()
+        backgroundScope.cancel()
     }
 
     private val presence = PresenceThrottle(
@@ -285,7 +308,7 @@ class AutomergeDocumentSyncManager(
         }
         gatedConnector.connect {
             if (wantConnection) {
-                connectionGeneration++
+                nextConnectionGeneration()
                 // the messages of the old socket must not keep the hello of the new one waiting
                 clearBacklog()
                 connection.connect(websocketUrl)
@@ -295,7 +318,7 @@ class AutomergeDocumentSyncManager(
 
     /** closes the socket without a callback; whatever was posted for it does not apply any more */
     private fun dropConnection(code: Int, reason: String) {
-        connectionGeneration++
+        nextConnectionGeneration()
         clearBacklog()
         connection.disconnect(code, reason)
     }
@@ -451,6 +474,67 @@ class AutomergeDocumentSyncManager(
         }
     }
 
+    /**
+     * The session stopped syncing (see [InitialContentException]). The connection ends with the error, and a new one
+     * starts over after the backoff of a failure. After [MAX_INITIAL_CONTENT_FAILURES] in a row it gives up with a
+     * [DocumentNotLoadableException], until [connect] is called again: the same document would only fail again.
+     */
+    private fun onInitialContentFailed(e: InitialContentException) {
+        Timber.e(e, "Could not take the document ${session.documentId} from the server")
+        handler.removeCallbacks(syncRunnable)
+        initialContentFailures++
+        val gaveUp = initialContentFailures >= MAX_INITIAL_CONTENT_FAILURES
+        if (gaveUp) wantConnection = false
+        if (connection.isConnected) {
+            dropConnection(CloseCode.GOING_AWAY, "Could not load the document")
+            onConnectionClosed(code = null, httpStatus = null, throwable = if (gaveUp) DocumentNotLoadableException(e) else e)
+        } else if (gaveUp) {
+            // the close of the socket is on its way and reconnects no more, but the user has to learn why
+            listener.onConnectionStatusChanged(false, null, DocumentNotLoadableException(e))
+        }
+    }
+
+    /** whatever was posted or held for the connection before does not apply any more */
+    private fun nextConnectionGeneration() {
+        connectionGeneration++
+        heldGeneration = null
+        heldMessages.clear()
+    }
+
+    private fun handleMessage(text: String) = handleSessionCall { session.onMessage(text) }
+
+    private fun handleSessionCall(block: () -> Unit) {
+        try {
+            recovering({}) { block() }
+        } catch (e: InitialContentException) {
+            onInitialContentFailed(e)
+        } catch (e: Exception) {
+            Timber.e(e, "Error handling sync message")
+        }
+    }
+
+    /**
+     * Runs [work] of the session off the main thread (a rebase onto a new lineage takes seconds on a big page, an ANR
+     * on the main thread). The messages of the server wait meanwhile, in order: they belong to what [done] sets up. A
+     * result for a connection that ended does not apply any more, the next one starts over.
+     */
+    private fun <T> runInBackground(work: () -> T, done: (Result<T>) -> Unit) {
+        val generation = connectionGeneration
+        heldGeneration = generation
+        backgroundScope.launch {
+            val result = runCatching(work)
+            handler.post {
+                if (generation != connectionGeneration) return@post
+                heldGeneration = null
+                handleSessionCall { done(result) }
+                // a message may start background work again
+                while (heldMessages.isNotEmpty() && heldGeneration != connectionGeneration) {
+                    handleMessage(heldMessages.removeFirst())
+                }
+            }
+        }
+    }
+
     private fun post(block: () -> Unit) {
         handler.post(block)
     }
@@ -474,6 +558,9 @@ class AutomergeDocumentSyncManager(
 
         const val RECONNECT_BASE_DELAY_MS = 1_000L
         const val RECONNECT_MAX_DELAY_MS = 30_000L
+
+        /** see [onInitialContentFailed] */
+        const val MAX_INITIAL_CONTENT_FAILURES = 5
 
         /** the shortest wait after a close with [CloseCode.RATE_LIMITED], docs/sync-protocol.md "Limits" */
         const val RATE_LIMITED_MIN_DELAY_MS = 10_000L

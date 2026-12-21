@@ -25,6 +25,8 @@ import de.markusressel.mkdocsrestclient.sync.automerge.protocol.PresenceSnapshot
 import de.markusressel.mkdocsrestclient.sync.automerge.protocol.SelectionMessage
 import de.markusressel.mkdocsrestclient.sync.automerge.protocol.SyncRequestMessage
 import de.markusressel.mkdocsrestclient.sync.automerge.protocol.UserInfo
+import de.markusressel.mkdocsrestclient.sync.text.REBASE_BUDGET_MS
+import de.markusressel.mkdocsrestclient.sync.text.TextDiff
 import de.markusressel.mkdocsrestclient.sync.text.TextSplice
 import de.markusressel.mkdocsrestclient.sync.text.rebaseSplices
 import org.automerge.SyncState
@@ -121,6 +123,37 @@ data class AgentReveal(
     val ranges: List<IntRange>,
 )
 
+/**
+ * The document of an `initial-content` could not be taken. The session stopped syncing: the connection has to be closed,
+ * a new one starts with a new sync state.
+ */
+internal class InitialContentException(cause: Throwable) : Exception("Could not take the document of the server", cause)
+
+/**
+ * Runs work off the thread of a [DocumentSyncSession]: the rebase onto a new lineage loads a document and diffs whole
+ * pages, which takes seconds on a big page.
+ */
+interface BackgroundRunner {
+    /**
+     * Runs [work], then [done] with its result on the thread of the session. Until [done] ran, the session must get no
+     * messages of the server: they belong to the document [done] sets up. It still takes local edits.
+     */
+    fun <T> run(work: () -> T, done: (Result<T>) -> Unit)
+
+    companion object {
+        /** runs everything at once, on the calling thread */
+        val INLINE = object : BackgroundRunner {
+            override fun <T> run(work: () -> T, done: (Result<T>) -> Unit) = done(runCatching(work))
+        }
+    }
+}
+
+/**
+ * The document of the server could not be taken several times in a row, so the sync manager stopped trying until it is
+ * asked to connect again
+ */
+class DocumentNotLoadableException(cause: Throwable) : Exception("The document of the server could not be loaded", cause)
+
 /** How long a client waits for a revision of an agent it does not have yet, the wait limit of docs/agent-presence.md */
 const val AGENT_WAIT_MS = 30_000L
 
@@ -141,7 +174,8 @@ fun newInstanceId(random: SecureRandom = SecureRandom()): String =
  *   new random actor id, because two copies that change concurrently must never share one.
  * - One [SyncState] per connection, never persisted.
  *
- * Not thread safe: call all methods from one thread.
+ * Not thread safe: call all methods from one thread. Only the rebase onto a new lineage runs on another, see
+ * [BackgroundRunner].
  */
 class DocumentSyncSession(
     documentId: String,
@@ -152,8 +186,12 @@ class DocumentSyncSession(
     /** the server this session talks to, stored with the copy */
     private val origin: String? = null,
     private val now: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
+    /** milliseconds since the epoch, for what is stored */
+    private val wallClock: () -> Long = System::currentTimeMillis,
     /** see [newInstanceId] */
     private val instanceId: String? = null,
+    /** runs the rebase onto a new lineage, see [BackgroundRunner] */
+    private val background: BackgroundRunner = BackgroundRunner.INLINE,
 ) : EditableTextDocument {
 
     interface Listener {
@@ -206,6 +244,13 @@ class DocumentSyncSession(
          * copy inserted now belong to [lineage]
          */
         fun onLineageChanged(lineage: CopyLineage) {}
+
+        /**
+         * The server started a new lineage, and it is not known which edits of the local copy it is missing, so they
+         * could not be rebased onto it. The text of the server replaced the local text, which the store keeps for the
+         * user until they discard it, see [LocalDocumentStore.keepText].
+         */
+        fun onLocalEditsKeptAside() {}
 
         /**
          * The document was deleted on the server. The local copy is kept.
@@ -608,6 +653,25 @@ class DocumentSyncSession(
         if (message.documentId != documentId) {
             return
         }
+        // the sync state belongs to the document of the last initial-content: from here on nothing may sync with it,
+        // also not when this one fails. A second one mid-connection would mix up the lineages otherwise.
+        syncState = null
+        initialContentStep { takeInitialContent(message) }
+    }
+
+    /** runs a step of taking the document of the server: what fails in it stops the sync, see [InitialContentException] */
+    private inline fun initialContentStep(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: InitialContentException) {
+            throw e
+        } catch (e: Exception) {
+            if (e.isAutomergePanic()) throw e
+            throw InitialContentException(e)
+        }
+    }
+
+    private fun takeInitialContent(message: InitialContentMessage) {
         val current = local
         val bytes = Base64.getDecoder().decode(message.documentState)
 
@@ -616,31 +680,12 @@ class DocumentSyncSession(
                 // same lineage: keep the local copy, the sync merges offline edits
             }
 
+            // the server started a new lineage
             current != null -> {
-                // the server started a new lineage: load it with a new actor id and
-                // re-apply the edits the server never received
-                val actorId = newActorId()
-                val document = AutomergeTextDocument.load(bytes, actorId.hexToBytes())
-                val serverHeads = document.headsHex
-                val unsynced = rebaseSplices(
-                    base = current.document.textAt(current.serverHeads),
-                    local = current.document.text,
-                    server = document.text,
-                )
-                document.applyLocalSplices(unsynced)
-                local = LocalCopy(document, actorId, message.epoch, serverHeads)
-                listener.onLineageChanged(CopyLineage(actorId, message.epoch))
-                // their revisions are of the old lineage
-                // their changes are of the old lineage, they never arrive
-                pendingAgentChanges.clear()
-                val agents = peers.values.filter { it.presence.agent?.focus != null }
-                agents.forEach {
-                    it.focusDropped = true
-                    resolveFocus(it, previous = null)
+                startNewLineage(current, bytes, message.epoch, baseHeads = current.serverHeads) {
+                    finishInitialContent(message)
                 }
-                if (agents.isNotEmpty()) notifyPeers()
-                markDirty()
-                listener.onTextReplaced(document.text)
+                return
             }
 
             else -> {
@@ -651,6 +696,10 @@ class DocumentSyncSession(
                 listener.onTextReplaced(document.text)
             }
         }
+        finishInitialContent(message)
+    }
+
+    private fun finishInitialContent(message: InitialContentMessage) {
         pendingActorId = null
 
         you = message.you
@@ -665,6 +714,107 @@ class DocumentSyncSession(
         flushSync()
         sendPresence()
         listener.onServerAnswered()
+    }
+
+    /**
+     * Loads the document of a new lineage with a new actor id and re-applies the edits the server never received: the
+     * diff from the text at [baseHeads] to the local text. Without a usable base, which edits are missing is not known.
+     * Then nothing is rebased, because a diff from a wrong base applies text twice or reverts the edits of others: the
+     * store keeps the local text for the user (see [LocalDocumentStore.keepText]), and the text of the server replaces it.
+     * The same happens when the diffs take too long to tell the edits apart.
+     *
+     * The loading and the rebase run on [background]; local edits made meanwhile go into the old copy, and are rebased
+     * as well when it is done. Then [then] runs.
+     *
+     * @param baseHeads the heads of the old copy the server has
+     */
+    private fun startNewLineage(
+        current: LocalCopy, bytes: ByteArray, epoch: String, baseHeads: List<String>, then: () -> Unit,
+    ) {
+        val actorId = newActorId()
+        val id = documentId
+        val localText = current.document.text
+        // without heads, textAt is the empty text, and every local character would be an unsynced edit
+        val base = baseHeads.takeIf { it.isNotEmpty() && current.document.hasHeads(it) }?.let { current.document.textAt(it) }
+        background.run(
+            work = { prepareLineage(id, bytes, actorId, base, localText) },
+            done = { result ->
+                initialContentStep {
+                    // a failure belongs to the new document, the local copy is fine
+                    val prepared = result.getOrElse { throw InitialContentException(it) }
+                    check(local === current) { "The local copy of $documentId changed while its new lineage was loaded" }
+                    commitLineage(current, prepared, epoch, actorId, localText)
+                    then()
+                }
+            },
+        )
+    }
+
+    /**
+     * A document of a new lineage, with the local edits rebased onto it if [rebased]
+     *
+     * @param serverHeads its heads as the server sent it
+     * @param localToMerged the diff from the local text it was made from to its text, for the edits made meanwhile
+     */
+    private class PreparedLineage(
+        val document: AutomergeTextDocument,
+        val serverHeads: List<String>,
+        val rebased: Boolean,
+        val localToMerged: List<TextSplice>?,
+    )
+
+    /** the work of [startNewLineage] off the session thread: it touches no state of the session */
+    private fun prepareLineage(id: String, bytes: ByteArray, actorId: String, base: String?, localText: String): PreparedLineage {
+        val document = AutomergeTextDocument.load(bytes, actorId.hexToBytes())
+        val serverHeads = document.headsHex
+        if (base == null) return PreparedLineage(document, serverHeads, rebased = false, localToMerged = null)
+        val deadline = System.nanoTime() + REBASE_BUDGET_MS * 1_000_000
+        val splices = rebaseSplices(base = base, local = localText, server = document.text, deadline = deadline)
+        if (splices == null) {
+            Timber.w("Rebasing the local copy of $id took too long")
+            return PreparedLineage(document, serverHeads, rebased = false, localToMerged = null)
+        }
+        document.applyLocalSplices(splices)
+        val localToMerged = TextDiff.diffForMerge(localText, document.text, deadline)
+        return PreparedLineage(document, serverHeads, rebased = true, localToMerged = localToMerged)
+    }
+
+    private fun commitLineage(current: LocalCopy, prepared: PreparedLineage, epoch: String, actorId: String, localText: String) {
+        val document = prepared.document
+        val currentText = current.document.text
+        val keepAside = when {
+            !prepared.rebased -> currentText != document.text
+            currentText == localText -> false
+            else -> {
+                // edited while the rebase ran: those edits go on top, as edits against the text the rebase started from
+                val splices = prepared.localToMerged?.let {
+                    rebaseSplices(base = localText, local = currentText, server = document.text, serverDiff = it)
+                }
+                splices?.let { document.applyLocalSplices(it) }
+                splices == null
+            }
+        }
+        if (keepAside) {
+            Timber.w("Could not rebase the local copy of $documentId, keeping its text")
+            // before anything changes: if this fails, the local copy stays as it is
+            store.keepText(KeptText(documentId, currentText, wallClock(), origin ?: storedOrigin))
+        }
+        local = LocalCopy(document, actorId, epoch, prepared.serverHeads)
+        dirty = true
+        // the editor gets the new text first, so it never shows the old copy when a later listener fails
+        listener.onTextReplaced(document.text)
+        listener.onLineageChanged(CopyLineage(actorId, epoch))
+        // their revisions are of the old lineage
+        // their changes are of the old lineage, they never arrive
+        pendingAgentChanges.clear()
+        val agents = peers.values.filter { it.presence.agent?.focus != null }
+        agents.forEach {
+            it.focusDropped = true
+            resolveFocus(it, previous = null)
+        }
+        if (agents.isNotEmpty()) notifyPeers()
+        markDirty()
+        if (keepAside) listener.onLocalEditsKeptAside()
     }
 
     /**
@@ -703,15 +853,23 @@ class DocumentSyncSession(
         listener.onServerAnswered()
     }
 
+    /**
+     * The server heads follow what the server acknowledged: the heads both sides share, as soon as the server reported
+     * them. Waiting for the end of a round would keep them back as long as the user keeps typing, and a rebase onto a
+     * new lineage would then apply the edits since a second time.
+     */
     private fun updateServerHeads() {
         val current = local ?: return
         val state = syncState ?: return
-        if (state.isInSync(current.document.document)) {
-            val heads = current.document.headsHex
-            if (heads != current.serverHeads) {
-                current.serverHeads = heads
-                markDirty()
-            }
+        val heads = if (state.isInSync(current.document.document)) {
+            current.document.headsHex
+        } else {
+            // empty until the server answered on this connection
+            sharedHeads(state)?.takeIf { it.isNotEmpty() && current.document.hasHeads(it) } ?: return
+        }
+        if (heads.toSet() != current.serverHeads.toSet()) {
+            current.serverHeads = heads
+            markDirty()
         }
     }
 

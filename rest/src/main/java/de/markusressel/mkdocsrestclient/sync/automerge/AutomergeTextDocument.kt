@@ -3,6 +3,7 @@ package de.markusressel.mkdocsrestclient.sync.automerge
 import de.markusressel.mkdocsrestclient.sync.text.TextDiff
 import de.markusressel.mkdocsrestclient.sync.text.TextSplice
 import de.markusressel.mkdocsrestclient.sync.text.applySplices
+import de.markusressel.mkdocsrestclient.sync.text.isAscendingIn
 import org.automerge.AmValue
 import org.automerge.ChangeHash
 import org.automerge.Cursor
@@ -16,6 +17,7 @@ import org.automerge.Transaction
 import java.io.ByteArrayOutputStream
 import java.util.zip.DataFormatException
 import java.util.zip.Inflater
+import timber.log.Timber
 
 /**
  * An Automerge document holding the text of one markdown file in the
@@ -138,6 +140,24 @@ class AutomergeTextDocument private constructor(
     }
 
     private fun spliceAll(tx: Transaction, oldText: String, splices: List<TextSplice>) {
+        if (splices.isAscendingIn(oldText.length)) {
+            // counts the code points as it goes: copying the text for each of thousands of splices takes seconds
+            var oldPosition = 0
+            var oldCodePoints = 0
+            var delta = 0
+            var codePointDelta = 0
+            splices.forEach { splice ->
+                val oldIndex = splice.index - delta
+                oldCodePoints += oldText.codePointCount(oldPosition, oldIndex)
+                val deleteCount = oldText.codePointCount(oldIndex, oldIndex + splice.deleteCount)
+                tx.spliceText(contentId, (oldCodePoints + codePointDelta).toLong(), deleteCount.toLong(), splice.insert)
+                oldCodePoints += deleteCount
+                oldPosition = oldIndex + splice.deleteCount
+                codePointDelta += splice.insert.codePointCount(0, splice.insert.length) - deleteCount
+                delta += splice.insert.length - splice.deleteCount
+            }
+            return
+        }
         var current = oldText
         splices.forEach { splice ->
             val start = current.codePointCount(0, splice.index)
@@ -500,6 +520,31 @@ internal fun changeActors(bytes: ByteArray): Set<String> {
     return actors
 }
 
+/** The first byte of an encoded sync state */
+private const val SYNC_STATE_TYPE: Byte = 0x43
+
+/**
+ * The heads both sides of a sync share: those the peer reported, once this side has all of them. automerge-java has no
+ * call for them, so they are read from the encoded sync state, which starts with them (Automerge's `sync::State::encode`:
+ * the type byte, then the number of hashes and the hashes).
+ *
+ * @return the heads (hex), null if the encoded state could not be read
+ */
+internal fun sharedHeads(state: SyncState): List<String>? = parseSharedHeads(state.encode())
+
+/** see [sharedHeads] */
+internal fun parseSharedHeads(encodedState: ByteArray): List<String>? = try {
+    val reader = ByteReader(encodedState)
+    require(reader.byte() == SYNC_STATE_TYPE) { "not a sync state" }
+    val count = reader.uLeb()
+    // a broken count must not allocate more than the bytes can hold
+    require(count in 0..(reader.remaining / HASH_LENGTH).toLong()) { "$count heads do not fit" }
+    List(count.toInt()) { reader.bytes(HASH_LENGTH).toHex() }
+} catch (e: IllegalArgumentException) {
+    Timber.w(e, "Could not read the shared heads of a sync state")
+    null
+}
+
 private fun inflate(bytes: ByteArray): ByteArray {
     val inflater = Inflater(true)
     try {
@@ -522,6 +567,9 @@ private class ByteReader(private val bytes: ByteArray) {
 
     val atEnd: Boolean
         get() = position >= bytes.size
+
+    val remaining: Int
+        get() = bytes.size - position
 
     fun byte(): Byte {
         require(position < bytes.size) { "unexpected end" }
