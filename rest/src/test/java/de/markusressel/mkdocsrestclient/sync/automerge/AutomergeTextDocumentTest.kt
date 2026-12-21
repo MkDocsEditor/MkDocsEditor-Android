@@ -191,6 +191,16 @@ class AutomergeTextDocumentTest {
     }
 
     @Test
+    fun `a sync message names the heads of its sender`() {
+        val doc = AutomergeTextDocument.load(serverDocument("abc"))
+        doc.applyLocalText("abXc")
+        val message = doc.generateSyncMessage(org.automerge.SyncState())!!
+        assertEquals(doc.headsHex, parseSyncMessageHeads(message))
+        assertNull(parseSyncMessageHeads(byteArrayOf(0x42, 2) + ByteArray(32)))
+        assertNull(parseSyncMessageHeads(byteArrayOf(0x10, 0)))
+    }
+
+    @Test
     fun `a rewrite of a big page goes in as a bounded number of splices, also around characters of two halves`() {
         val random = kotlin.random.Random(19)
         fun page() = (0 until 8_000).joinToString("") { i ->

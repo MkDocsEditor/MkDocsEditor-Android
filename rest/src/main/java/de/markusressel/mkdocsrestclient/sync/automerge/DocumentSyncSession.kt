@@ -346,6 +346,13 @@ class DocumentSyncSession(
 
     private var dirty = false
 
+    /**
+     * Whether the last sync message of the server named heads this copy does not have yet. Presence and sync travel
+     * separately, and the server may send a change a round later than the presence that points into it (when the
+     * bloom filter of the sync says this side has it already). Cursors resolve once the change arrived.
+     */
+    private var behindServer = false
+
     private val peers = linkedMapOf<String, Peer>()
     private var lastPositions = emptyList<LastPositionMessage>()
     private val ghosts = linkedMapOf<String, Ghost>()
@@ -432,6 +439,7 @@ class DocumentSyncSession(
     fun onConnected(send: (String) -> Unit, ticket: String? = null) {
         this.send = send
         syncState = null
+        behindServer = false
         val current = local
         val actorId = current?.actorId ?: newActorId().also { pendingActorId = it }
         sendMessage(
@@ -465,6 +473,7 @@ class DocumentSyncSession(
     fun onDisconnected() {
         send = null
         syncState = null
+        behindServer = false
         if (peers.isNotEmpty()) {
             peers.clear()
             listener.onPeersChanged(emptyList())
@@ -656,6 +665,7 @@ class DocumentSyncSession(
         // the sync state belongs to the document of the last initial-content: from here on nothing may sync with it,
         // also not when this one fails. A second one mid-connection would mix up the lineages otherwise.
         syncState = null
+        behindServer = false
         initialContentStep { takeInitialContent(message) }
     }
 
@@ -788,7 +798,9 @@ class DocumentSyncSession(
             else -> {
                 // edited while the rebase ran: those edits go on top, as edits against the text the rebase started from
                 val splices = prepared.localToMerged?.let {
-                    rebaseSplices(base = localText, local = currentText, server = document.text, serverDiff = it)
+                    // on the session thread, so within the budget of a diff there; out of time, the text is kept aside
+                    val deadline = System.nanoTime() + TextDiff.TIME_BUDGET_MS * 1_000_000
+                    rebaseSplices(base = localText, local = currentText, server = document.text, serverDiff = it, deadline = deadline)
                 }
                 splices?.let { document.applyLocalSplices(it) }
                 splices == null
@@ -841,12 +853,18 @@ class DocumentSyncSession(
         val current = local ?: return
         val state = syncState ?: return
         val before = current.document.heads
-        val splices = current.document.receiveSyncMessage(state, Base64.getDecoder().decode(message.syncMessage))
+        val bytes = Base64.getDecoder().decode(message.syncMessage)
+        val splices = current.document.receiveSyncMessage(state, bytes)
+        val wasBehind = behindServer
+        behindServer = parseSyncMessageHeads(bytes)?.let { !current.document.hasHeads(it) } ?: false
         if (splices.isNotEmpty()) {
             markDirty()
             listener.onRemoteChange(
                 current.document.text, splices, authorOf(current.document.actorsSince(before)), arrivedAgentChanges(current.document),
             )
+            resolvePeers()
+        } else if (wasBehind && !behindServer) {
+            // the cursors that waited for the changes, see onPresence
             resolvePeers()
         }
         flushSync()
@@ -876,7 +894,10 @@ class DocumentSyncSession(
     private fun onPresence(message: PresenceMessage) {
         val clientId = message.clientId ?: return
         val previous = peers[clientId]
-        peers[clientId] = Peer(message, resolve(message, previous = previous?.resolved)).also {
+        // the cursors may point into changes still on their way: resolved in the text without them, they would show in the
+        // wrong place until the changes arrive, so the last place stays until then (see behindServer)
+        val resolved = if (behindServer) previous?.resolved.orEmpty() else resolve(message, previous = previous?.resolved)
+        peers[clientId] = Peer(message, resolved).also {
             resolveFocus(it, previous = previous?.focus)
         }
         notifyPeers()
