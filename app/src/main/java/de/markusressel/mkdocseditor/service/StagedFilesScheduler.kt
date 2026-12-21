@@ -25,46 +25,85 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
-/** The unique work that sends the staged files, see [StagedFilesWorker] */
+/** The runs of the [StagedFilesWorker]. None of these ever cancels a run that sends right now. */
 internal interface UploadWork {
-    /** whether a run sends right now */
-    suspend fun isRunning(): Boolean
+    /** a run now; while one runs, exactly one more after it, because it may be past the files this is about */
+    suspend fun request()
 
-    fun enqueue(policy: ExistingWorkPolicy)
+    /** a run now, unless one runs: it sees the change on its own, or caused it itself */
+    suspend fun requestUnlessRunning()
+
+    /** makes sure that a run is planned, one that waits for its next try keeps waiting */
+    fun ensure()
+
+    /** a run after the current one ended, replacing an earlier such time */
+    fun requestAfter(delayMs: Long)
+
+    /** whether [request] planned another run after the one that runs */
+    suspend fun hasFollowUp(): Boolean
 }
 
-internal class WorkManagerUploadWork @Inject constructor(
-    @ApplicationContext private val context: Context,
-) : UploadWork {
-    override suspend fun isRunning(): Boolean = try {
-        WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(WORK_NAME).first()
-            .any { it.state == WorkInfo.State.RUNNING }
+internal class WorkManagerUploadWork(private val workManager: () -> WorkManager) : UploadWork {
+    @Inject
+    constructor(@ApplicationContext context: Context) : this({ WorkManager.getInstance(context) })
+
+    /** the read of the states and the enqueue go together */
+    private val requests = Mutex()
+
+    override suspend fun request() = requests.withLock {
+        val states = states()
+        // unknown: a run may send right now, and is worth more than an early start
+        val policy = if (states == null) ExistingWorkPolicy.KEEP else policyForRequest(states)
+        if (policy != null) enqueue(policy)
+    }
+
+    override suspend fun requestUnlessRunning() = requests.withLock {
+        val states = states()
+        enqueue(if (states == null || WorkInfo.State.RUNNING in states) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.REPLACE)
+    }
+
+    override fun ensure() = enqueue(ExistingWorkPolicy.KEEP)
+
+    override fun requestAfter(delayMs: Long) {
+        val request = OneTimeWorkRequestBuilder<StagedFilesRetryWorker>()
+            .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+            .build()
+        workManager().enqueueUniqueWork(RETRY_WORK_NAME, ExistingWorkPolicy.REPLACE, request)
+    }
+
+    override suspend fun hasFollowUp(): Boolean = states().orEmpty().any { it == WorkInfo.State.BLOCKED }
+
+    /** null if they can not be read */
+    private suspend fun states(): List<WorkInfo.State>? = try {
+        withContext(Dispatchers.IO) { workManager().getWorkInfosForUniqueWork(WORK_NAME).get() }.map { it.state }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         Timber.w(e) { "Could not read the state of the upload" }
-        false
+        null
     }
 
-    override fun enqueue(policy: ExistingWorkPolicy) {
+    private fun enqueue(policy: ExistingWorkPolicy) {
         val request = OneTimeWorkRequestBuilder<StagedFilesWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.LINEAR, RETRY_DELAY_MINUTES, TimeUnit.MINUTES)
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, policy, request)
+        workManager().enqueueUniqueWork(WORK_NAME, policy, request)
     }
 
-    private companion object {
+    internal companion object {
         const val WORK_NAME = "upload-staged-files"
-        const val RETRY_DELAY_MINUTES = 1L
+        const val RETRY_WORK_NAME = "upload-staged-files-retry"
+        private const val RETRY_DELAY_MINUTES = 1L
     }
 }
 
@@ -101,14 +140,24 @@ internal class StagedFilesScheduler(
         }
         // new files: send them now, also when an earlier run waits for its next try
         scope.launch {
-            store.changes.map { list -> list.filter { it.state == StagedState.Staged }.mapTo(mutableSetOf()) { it.reservationId } }
+            // a run stages files again itself (the server had no room, or lost a reservation). Those must not ask for
+            // another run after it, or a server that keeps refusing them would get one run right after the other
+            val known = mutableSetOf<String>()
+            store.changes.map { list -> list.map { it.reservationId to (it.state == StagedState.Staged) } }
                 .distinctUntilChanged()
-                .collect { staged -> if (staged.isNotEmpty()) enqueueNow() }
+                .collect { files ->
+                    val staged = files.filter { (_, isStaged) -> isStaged }.map { (id, _) -> id }
+                    when {
+                        staged.any { it !in known } -> work.request()
+                        staged.isNotEmpty() -> work.requestUnlessRunning()
+                    }
+                    known += files.map { (id, _) -> id }
+                }
         }
         scope.launch {
             store.changes.map { list -> list.any { it.state == StagedState.Registered } }
                 .distinctUntilChanged()
-                .collect { registered -> if (registered) work.enqueue(ExistingWorkPolicy.KEEP) }
+                .collect { registered -> if (registered) work.ensure() }
         }
 
         // the server may be reachable now (a new network, a VPN), or may accept us again: the gate waits for a
@@ -116,7 +165,7 @@ internal class StagedFilesScheduler(
         scope.launch {
             retriggers.collect {
                 resetGate()
-                if (hasWaitingFiles()) work.enqueue(ExistingWorkPolicy.REPLACE)
+                if (hasWaitingFiles()) work.request()
             }
         }
 
@@ -131,15 +180,15 @@ internal class StagedFilesScheduler(
 
     /**
      * The user asked for it on the uploads screen: a run starts now, also when one waits for its next try. A run that
-     * sends right now is left alone, so the chunk in flight is not cancelled; it reaches the file on its own.
+     * sends right now is left alone, so the chunk in flight is not cancelled; another one follows it.
      */
     suspend fun sendNow() {
         resetGate()
-        if (hasWaitingFiles()) enqueueNow()
+        if (hasWaitingFiles()) work.request()
     }
 
     /** a run ran out of time while files went to the server: the next one starts once it ended */
-    fun continueLater() = work.enqueue(ExistingWorkPolicy.APPEND_OR_REPLACE)
+    fun continueLater() = work.requestAfter(CONTINUE_DELAY_MS)
 
     private suspend fun hasWaitingFiles(): Boolean = withContext(io) {
         val owner = owner() ?: return@withContext false
@@ -170,11 +219,11 @@ internal class StagedFilesScheduler(
                 }
             }
         }
-        if (expired) enqueueNow()
+        if (expired) work.request()
     }
 
-    private suspend fun enqueueNow() {
-        // a run that sends right now registers new files when it is through with the others
-        work.enqueue(if (work.isRunning()) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.REPLACE)
+    private companion object {
+        /** the run that asks for the next one has ended by then */
+        const val CONTINUE_DELAY_MS = 1_000L
     }
 }
