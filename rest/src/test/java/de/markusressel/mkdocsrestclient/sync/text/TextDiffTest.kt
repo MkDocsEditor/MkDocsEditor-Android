@@ -151,11 +151,34 @@ class TextDiffTest {
 
     @Test
     fun `an indent of every line is diffed line by line`() {
-        val old = (1..400).joinToString("") { "line $it of the page\n" }
+        // more inserts than the limit of the diff by character, so it goes by line
+        val old = (1..1500).joinToString("") { "line $it of the page\n" }
+        val new = old.lines().filter { it.isNotEmpty() }.joinToString("") { "  $it\n" }
+        val splices = TextDiff.diff(old, new, budgetMs = NO_TIME_LIMIT, maxSplices = Int.MAX_VALUE)
+        assertEquals(new, old.applySplices(splices))
+        assertEquals(1500, splices.size)
+        assertTrue(splices.all { it.deleteCount == 0 && it.insert == "  " }, "${splices.take(3)}")
+    }
+
+    @Test
+    fun `splices beyond the limit are merged all over the text, not into one`() {
+        val old = (1..2000).joinToString("") { "line $it of the page\n" }
         val new = old.lines().filter { it.isNotEmpty() }.joinToString("") { "  $it\n" }
         val splices = TextDiff.diff(old, new, budgetMs = NO_TIME_LIMIT)
         assertEquals(new, old.applySplices(splices))
-        assertTrue(splices.all { it.deleteCount == 0 && it.insert == "  " }, "${splices.take(3)}")
+        assertEquals(TextDiff.MAX_SPLICES, splices.size)
+        // two lines each
+        assertTrue(splices.all { it.deleteCount <= 50 }, "${splices.maxOf { it.deleteCount }}")
+    }
+
+    @Test
+    fun `a diff for a merge gives up instead of merging splices`() {
+        val old = (0 until 3000).joinToString("") { "line $it\n" }
+        val new = old.replace("line", "LINE")
+        assertEquals(null, TextDiff.diffForMerge(old, new, deadline = System.nanoTime() - 1))
+        val splices = TextDiff.diffForMerge(old, new, deadline = System.nanoTime() + NO_TIME_LIMIT * 1_000_000)!!
+        assertEquals(new, old.applySplices(splices))
+        assertEquals(3000, splices.size)
     }
 
     @Test

@@ -17,14 +17,28 @@ import timber.log.Timber
  * - a small server insert (a word or less) inside text a local deletion removed on both sides of it goes with that
  *   text, so deleting a line does not leave a fixed typo of it behind as a stray fragment.
  *
- * @return splices (applied in order) that apply the local edits to [server]
+ * The diffs are those for a merge ([TextDiff.diffForMerge]): a diff that merged splices or gave up early would put
+ * text others changed inside a local edit, which replaces it.
+ *
+ * @param serverDiff the diff from [base] to [server], if already known
+ * @param deadline [System.nanoTime] by which the diffs must be done
+ * @param maxSplices the most splices returned: neighbours are merged beyond that, see [limitTo]
+ * @return splices (applied in order) that apply the local edits to [server], or null when the diffs were not done by
+ * [deadline]: then the edits cannot be told apart, and the caller must keep the local text in another way
  */
-fun rebaseSplices(base: String, local: String, server: String): List<TextSplice> {
-    val localHunks = TextDiff.diff(base, local).toBaseHunks()
+fun rebaseSplices(
+    base: String,
+    local: String,
+    server: String,
+    serverDiff: List<TextSplice>? = null,
+    deadline: Long = System.nanoTime() + REBASE_BUDGET_MS * 1_000_000,
+    maxSplices: Int = TextDiff.MAX_SPLICES,
+): List<TextSplice>? {
+    val localHunks = (TextDiff.diffForMerge(base, local, deadline) ?: return null).toBaseHunks()
     if (localHunks.isEmpty()) {
         return emptyList()
     }
-    val serverHunks = TextDiff.diff(base, server).toBaseHunks()
+    val serverHunks = (serverDiff ?: TextDiff.diffForMerge(base, server, deadline) ?: return null).toBaseHunks()
     // shift[i]: how far the server hunks in front of hunk i moved the text
     val shift = IntArray(serverHunks.size + 1)
     serverHunks.forEachIndexed { i, hunk -> shift[i + 1] = shift[i] + hunk.insert.length - (hunk.end - hunk.start) }
@@ -76,8 +90,15 @@ fun rebaseSplices(base: String, local: String, server: String): List<TextSplice>
             deletes.forEach { emit(it[0], it[1], "") }
         }
     }
-    return result
+    // merging only replaces text of the server by itself
+    return result.limitTo(maxSplices, server)
 }
+
+/**
+ * How long the diffs of a rebase may take. It runs off the main thread, and a diff that gives up loses the difference
+ * between the edits of both sides, so this is generous.
+ */
+const val REBASE_BUDGET_MS = 20_000L
 
 /** the most a server insert can be to go with the text a local edit removed around it */
 private const val MAX_FRAGMENT_LENGTH = 24

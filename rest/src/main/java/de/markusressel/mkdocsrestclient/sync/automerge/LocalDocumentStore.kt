@@ -181,9 +181,13 @@ class FileDocumentStore(
 
     @Synchronized
     override fun keepText(text: KeptText) {
-        val file = keptFileFor(text.documentId)
-        val earlier = readKept(file)?.texts.orEmpty()
-        val json = KeptTextsJson(text.documentId, earlier + KeptTextJson(text.text, text.keptAt, text.origin))
+        val earlier = readKept(keptFileFor(text.documentId))?.texts.orEmpty()
+        writeKept(KeptTextsJson(text.documentId, earlier + KeptTextJson(text.text, text.keptAt, text.origin)))
+        Timber.w("Kept the text of the local copy of ${text.documentId}")
+    }
+
+    private fun writeKept(json: KeptTextsJson) {
+        val file = keptFileFor(json.documentId)
         file.parentFile?.mkdirs()
         val temp = File(file.parentFile, file.name + ".tmp")
         temp.writeText(keptAdapter.toJson(json))
@@ -191,8 +195,7 @@ class FileDocumentStore(
             temp.delete()
             throw IOException("Could not write $file")
         }
-        _keptTextIds.update { it + text.documentId }
-        Timber.w("Kept the text of the local copy of ${text.documentId}")
+        _keptTextIds.update { it + json.documentId }
     }
 
     @Synchronized
@@ -276,8 +279,12 @@ class FileDocumentStore(
     @Synchronized
     override fun move(fromDocumentId: String, toDocumentId: String) {
         if (fromDocumentId == toDocumentId) return
-        // also when there is no copy to move, or it is kept aside below
+        moveCopy(fromDocumentId, toDocumentId)
+        // also when there was no copy to move, or it was kept aside; not when moving it failed, the texts stay with it
         moveKeptTexts(fromDocumentId, toDocumentId)
+    }
+
+    private fun moveCopy(fromDocumentId: String, toDocumentId: String) {
         val moved = load(fromDocumentId) ?: return
         val existing = load(toDocumentId)
         val result = when {
@@ -371,9 +378,14 @@ class FileDocumentStore(
             fileFor(id).delete()
             trackUnsynced(id, false)
         }
+        // like pagesToLose counts them: each text of that server
         keptFiles().forEach { file ->
             val kept = readKept(file) ?: return@forEach
-            if (kept.texts.all { it.origin == origin }) discardKeptTexts(kept.documentId)
+            val remaining = kept.texts.filter { it.origin != origin }
+            when {
+                remaining.isEmpty() -> discardKeptTexts(kept.documentId)
+                remaining.size < kept.texts.size -> writeKept(KeptTextsJson(kept.documentId, remaining))
+            }
         }
     }
 

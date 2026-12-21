@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import de.markusressel.mkdocsrestclient.AuthorizationProvider
 import de.markusressel.mkdocsrestclient.sync.automerge.protocol.CloseCode
 import de.markusressel.mkdocsrestclient.sync.text.TextSplice
@@ -74,12 +75,24 @@ class AutomergeDocumentSyncManager(
         },
         origin = origin,
         instanceId = instanceId,
+        background = object : BackgroundRunner {
+            override fun <T> run(work: () -> T, done: (Result<T>) -> Unit) = runInBackground(work, done)
+        },
     )
 
 
     private val gateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val gatedConnector = GatedConnector(gateScope, gate)
+
+    /** for the work of the session that would block the main thread, see [runInBackground] */
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** the connection whose messages wait for work of the session in the background, see [runInBackground] */
+    private var heldGeneration: Long? = null
+
+    /** messages of the server that arrived while the session waits for work in the background */
+    private val heldMessages = ArrayDeque<String>()
 
     /** true while the user of this manager wants to be connected */
     private var wantConnection = false
@@ -155,12 +168,10 @@ class AutomergeDocumentSyncManager(
 
             override fun onMessage(text: String) = post {
                 lastReceivedAt = SystemClock.elapsedRealtime()
-                try {
-                    recovering({}) { session.onMessage(text) }
-                } catch (e: InitialContentException) {
-                    onInitialContentFailed(e)
-                } catch (e: Exception) {
-                    Timber.e(e, "Error handling sync message")
+                if (heldGeneration == connectionGeneration) {
+                    heldMessages.addLast(text)
+                } else {
+                    handleMessage(text)
                 }
             }
 
@@ -179,7 +190,7 @@ class AutomergeDocumentSyncManager(
         reconnectAttempt = 0
         initialContentFailures = 0
         // a close posted for the connection before must not end this one, while it waits for the gate or the deadline
-        connectionGeneration++
+        nextConnectionGeneration()
         handler.removeCallbacks(reconnectRunnable)
         openConnection()
     }
@@ -248,6 +259,7 @@ class AutomergeDocumentSyncManager(
         disconnect(reason = "Closed")
         handler.removeCallbacksAndMessages(null)
         gateScope.cancel()
+        backgroundScope.cancel()
     }
 
     private val presence = PresenceThrottle(
@@ -296,7 +308,7 @@ class AutomergeDocumentSyncManager(
         }
         gatedConnector.connect {
             if (wantConnection) {
-                connectionGeneration++
+                nextConnectionGeneration()
                 // the messages of the old socket must not keep the hello of the new one waiting
                 clearBacklog()
                 connection.connect(websocketUrl)
@@ -306,7 +318,7 @@ class AutomergeDocumentSyncManager(
 
     /** closes the socket without a callback; whatever was posted for it does not apply any more */
     private fun dropConnection(code: Int, reason: String) {
-        connectionGeneration++
+        nextConnectionGeneration()
         clearBacklog()
         connection.disconnect(code, reason)
     }
@@ -479,6 +491,47 @@ class AutomergeDocumentSyncManager(
         } else if (gaveUp) {
             // the close of the socket is on its way and reconnects no more, but the user has to learn why
             listener.onConnectionStatusChanged(false, null, DocumentNotLoadableException(e))
+        }
+    }
+
+    /** whatever was posted or held for the connection before does not apply any more */
+    private fun nextConnectionGeneration() {
+        connectionGeneration++
+        heldGeneration = null
+        heldMessages.clear()
+    }
+
+    private fun handleMessage(text: String) = handleSessionCall { session.onMessage(text) }
+
+    private fun handleSessionCall(block: () -> Unit) {
+        try {
+            recovering({}) { block() }
+        } catch (e: InitialContentException) {
+            onInitialContentFailed(e)
+        } catch (e: Exception) {
+            Timber.e(e, "Error handling sync message")
+        }
+    }
+
+    /**
+     * Runs [work] of the session off the main thread (a rebase onto a new lineage takes seconds on a big page, an ANR
+     * on the main thread). The messages of the server wait meanwhile, in order: they belong to what [done] sets up. A
+     * result for a connection that ended does not apply any more, the next one starts over.
+     */
+    private fun <T> runInBackground(work: () -> T, done: (Result<T>) -> Unit) {
+        val generation = connectionGeneration
+        heldGeneration = generation
+        backgroundScope.launch {
+            val result = runCatching(work)
+            handler.post {
+                if (generation != connectionGeneration) return@post
+                heldGeneration = null
+                handleSessionCall { done(result) }
+                // a message may start background work again
+                while (heldMessages.isNotEmpty() && heldGeneration != connectionGeneration) {
+                    handleMessage(heldMessages.removeFirst())
+                }
+            }
         }
     }
 

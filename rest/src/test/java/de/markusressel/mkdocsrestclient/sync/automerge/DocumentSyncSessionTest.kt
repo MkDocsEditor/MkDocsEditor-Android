@@ -312,6 +312,75 @@ class DocumentSyncSessionTest {
         assertEquals(CopyLineage(stored.actorId, "epoch-2"), session.lineage)
     }
 
+    /** holds the work of the session, to run it and its result apart */
+    private class DeferredRunner : BackgroundRunner {
+        val works = ArrayList<() -> Any?>()
+        val dones = ArrayList<(Result<Any?>) -> Unit>()
+
+        @Suppress("UNCHECKED_CAST")
+        override fun <T> run(work: () -> T, done: (Result<T>) -> Unit) {
+            works += work
+            dones += { result -> done(result as Result<T>) }
+        }
+    }
+
+    @Test
+    fun `edits made while the rebase onto a new epoch runs are rebased too`() {
+        val server = FakeSyncServer("alpha\nbeta\n")
+        val store = InMemoryDocumentStore()
+        val first = DocumentSyncSession(server.documentId, store, EditorListener())
+        val connection = server.connect(first)
+        server.pump()
+        server.disconnect(connection)
+        first.onLocalTextChanged("alpha\nbeta\ngamma\n")
+        first.persist()
+        server.restartWithLostState("ALPHA\nbeta\n")
+
+        val listener = EditorListener()
+        val runner = DeferredRunner()
+        val session = DocumentSyncSession(server.documentId, store, listener, background = runner)
+        listener.editorText = session.text
+        server.connect(session)
+        server.pump()
+        assertEquals(1, runner.works.size)
+        val result = runCatching(runner.works.single())
+        // the old copy still takes edits meanwhile
+        session.type("alpha\nbeta\ngamma\ndelta\n", listener)
+        assertEquals("epoch-1", session.epoch)
+        assertFalse(session.isSyncing)
+
+        runner.dones.single()(result)
+        server.pump()
+
+        val expected = "ALPHA\nbeta\ngamma\ndelta\n"
+        assertEquals(expected, session.text)
+        assertEquals(expected, listener.editorText)
+        assertEquals(expected, server.document.text)
+        assertEquals("epoch-2", session.epoch)
+        assertEquals(0, listener.keptAside)
+    }
+
+    @Test
+    fun `a failed load of a new epoch leaves the local copy as it is`() {
+        val server = FakeSyncServer("alpha\n")
+        val store = InMemoryDocumentStore()
+        val first = DocumentSyncSession(server.documentId, store, EditorListener())
+        val connection = server.connect(first)
+        server.pump()
+        server.disconnect(connection)
+        first.onLocalTextChanged("alpha\nlocal\n")
+        first.persist()
+        server.restartWithLostState("alpha\nserver\n")
+
+        val runner = DeferredRunner()
+        val session = DocumentSyncSession(server.documentId, store, EditorListener(), background = runner)
+        server.connect(session)
+        server.pump()
+        assertFailsWith<InitialContentException> { runner.dones.single()(Result.failure(RuntimeException("Rust panic: broken"))) }
+        assertEquals("alpha\nlocal\n", session.text)
+        assertEquals("epoch-1", session.epoch)
+    }
+
     /**
      * A copy with unsynced edits ("alpha\nlocal\n") whose server heads are replaced, then a server that lost its state
      * and has another text

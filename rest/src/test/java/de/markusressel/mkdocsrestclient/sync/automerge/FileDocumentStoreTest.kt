@@ -1,8 +1,10 @@
 package de.markusressel.mkdocsrestclient.sync.automerge
 
+import java.io.File
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -123,6 +125,37 @@ class FileDocumentStoreTest {
         store.deleteCopiesOf("old:1")
         assertEquals(emptyList(), store.keptTexts("a"))
         assertEquals(1, store.keptTexts("b").size)
+    }
+
+    @Test
+    fun `a removed server takes only its own texts from a document with texts of several servers`() {
+        val store = FileDocumentStore(createTempDirectory("store").toFile())
+        store.keepText(KeptText("a", "of the removed server", keptAt = 1, origin = "old:1"))
+        store.keepText(KeptText("a", "of another server", keptAt = 2, origin = "other:1"))
+        assertEquals(setOf("a"), store.pagesToLose("old:1"))
+        store.deleteCopiesOf("old:1")
+        assertEquals(listOf("of another server"), store.keptTexts("a").map { it.text })
+        assertEquals(emptySet(), store.pagesToLose("old:1"))
+        assertEquals(setOf("a"), store.pagesToLose("other:1"))
+    }
+
+    @Test
+    fun `kept texts stay with a copy whose move failed`() {
+        val dir = createTempDirectory("store").toFile()
+        try {
+            val store = FileDocumentStore(dir)
+            store.save("old", StoredDocument(byteArrayOf(1), "00ff", "e1", emptyList()))
+            store.save("new", StoredDocument(byteArrayOf(2), "00ff", "e2", emptyList()))
+            store.keepText(KeptText("old", "kept", keptAt = 1, origin = null))
+            // the backup directory cannot be created, so keeping "new" aside fails
+            File(dir, "replaced").writeText("not a directory")
+
+            assertFails { store.move("old", "new") }
+            assertEquals(listOf("kept"), store.keptTexts("old").map { it.text })
+            assertEquals(emptyList(), store.keptTexts("new"))
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

@@ -66,22 +66,37 @@ object TextDiff {
     /**
      * How long a diff may take before it settles for one splice over everything that changed: it runs on the main
      * thread, and a rewritten page of hundreds of kilobytes could take seconds otherwise. The splices are correct either
-     * way, and a rebase keeps the edits of others also inside one splice.
+     * way. A merge must never use such a diff, see [diffForMerge].
      */
     const val TIME_BUDGET_MS = 250L
 
     /**
      * The most splices a diff returns. Automerge takes about a millisecond for each splice on a big page, so a rewrite
-     * diffed into tens of thousands of them would block the main thread for minutes. Beyond this, neighbouring splices
-     * are merged where the least text is between them.
+     * diffed into tens of thousands of them would block for minutes. Beyond this, neighbouring splices are merged,
+     * the smallest merged splice first, see [mergeSmallest].
      */
     const val MAX_SPLICES = 1000
 
     /**
-     * @return the splices (UTF-16 indices, applied in order) that turn [old] into [new]
+     * @return the splices (UTF-16 indices, applied in order) that turn [old] into [new], at most [maxSplices]
      */
-    fun diff(old: String, new: String, budgetMs: Long = TIME_BUDGET_MS): List<TextSplice> {
-        val deadline = System.nanoTime() + budgetMs * 1_000_000
+    fun diff(old: String, new: String, budgetMs: Long = TIME_BUDGET_MS, maxSplices: Int = MAX_SPLICES): List<TextSplice> =
+        compute(old, new, System.nanoTime() + budgetMs * 1_000_000, maxSplices, exact = false)!!
+
+    /**
+     * The diff for a three-way merge, which tells the text that stayed the same from the text that changed: without a
+     * limit on the number of splices, and never one splice over everything that changed (that would replace the edits
+     * of others in between).
+     *
+     * @param deadline [System.nanoTime] by which the diff must be done
+     * @return the splices (UTF-16 indices, applied in order) that turn [old] into [new], or null when the diff was not
+     * done by [deadline]
+     */
+    fun diffForMerge(old: String, new: String, deadline: Long): List<TextSplice>? =
+        compute(old, new, deadline, Int.MAX_VALUE, exact = true)
+
+    /** @param exact null when out of time, instead of one splice over everything that changed */
+    private fun compute(old: String, new: String, deadline: Long, maxSplices: Int, exact: Boolean): List<TextSplice>? {
         if (old == new) {
             return emptyList()
         }
@@ -113,12 +128,14 @@ object TextDiff {
             lineHunks(a.copyOfRange(start, a.size - lineSuffix), bMid, deadline)
         }
 
-        val limited = if (hunks.size > 1 && System.nanoTime() > deadline) {
+        val outOfTime = System.nanoTime() > deadline
+        if (outOfTime && exact) return null
+        val limited = if (hunks.size > 1 && outOfTime) {
             // out of time, so the splices are a mix of fine and coarse ones: Automerge takes far longer for many coarse
             // splices than for one (minutes against seconds on a rewritten big page), so it is one, as without a budget
             listOf(Hunk(hunks.first().aStart, hunks.last().aEnd, hunks.first().bStart, hunks.last().bEnd))
         } else {
-            limitHunks(hunks, MAX_SPLICES)
+            limitHunks(hunks, maxSplices)
         }
 
         // UTF-16 offset of every code point index in the old text
@@ -151,24 +168,15 @@ object TextDiff {
             get() = maxOf(aEnd - aStart, bEnd - bStart)
     }
 
-    /** @return at most [max] hunks: the closest neighbours merged, with the text between them replaced by itself */
+    /** @return at most [max] hunks: neighbours merged, with the text between them replaced by itself */
     private fun limitHunks(hunks: List<Hunk>, max: Int): List<Hunk> {
         if (hunks.size <= max) return hunks
-        // the gaps to merge: the smallest, ties in order
-        val merge = BooleanArray(hunks.size)
-        (1 until hunks.size).sortedWith(compareBy({ hunks[it].aStart - hunks[it - 1].aEnd }, { it }))
-            .take(hunks.size - max)
-            .forEach { merge[it] = true }
-        val result = ArrayList<Hunk>(max)
-        hunks.forEachIndexed { i, hunk ->
-            if (merge[i]) {
-                val previous = result.removeAt(result.size - 1)
-                result.add(Hunk(previous.aStart, hunk.aEnd, previous.bStart, hunk.bEnd))
-            } else {
-                result.add(hunk)
-            }
+        val firsts = mergeSmallest(hunks.size, { hunks[it].aStart }, { hunks[it].aEnd }, { hunks[it].bEnd - hunks[it].bStart }, max)
+        return firsts.indices.map { group ->
+            val first = hunks[firsts[group]]
+            val last = hunks[(firsts.getOrNull(group + 1) ?: hunks.size) - 1]
+            Hunk(first.aStart, last.aEnd, first.bStart, last.bEnd)
         }
-        return result
     }
 
     /**

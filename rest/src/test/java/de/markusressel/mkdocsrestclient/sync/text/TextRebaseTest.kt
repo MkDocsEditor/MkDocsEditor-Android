@@ -8,7 +8,7 @@ import kotlin.test.assertTrue
 class TextRebaseTest {
 
     private fun rebase(base: String, local: String, server: String) =
-        server.applySplices(rebaseSplices(base, local, server))
+        server.applySplices(rebaseSplices(base, local, server)!!)
 
     @Test
     fun `local and server edits in different places are both kept`() {
@@ -163,5 +163,36 @@ class TextRebaseTest {
         assertTrue("and the server" in result)
         // far below the 5 seconds of an ANR, also on a slow phone
         assertTrue(ms < 1_500, "took $ms ms")
+    }
+
+    @Test
+    fun `a server fix amid many local line edits stays in place`() {
+        val base = (0 until 3000).joinToString("") { "line $it word$it\n" }
+        // a change on every line
+        val local = (0 until 3000).joinToString("") { "line $it word$it.\n" }
+        val server = base.replace("line 1505 word1505\n", "line 1505 FIXED\n")
+        val splices = rebaseSplices(base, local, server)!!
+        assertTrue(splices.size <= TextDiff.MAX_SPLICES, "${splices.size}")
+        val merged = server.applySplices(splices)
+        assertTrue("line 1504 word1504.\nline 1505 FIXED.\nline 1506 word1506.\n" in merged, merged.lines()[1505])
+        assertTrue("word1505" !in merged)
+        assertEquals(local.replace("line 1505 word1505.", "line 1505 FIXED."), merged)
+    }
+
+    @Test
+    fun `a server fix inside an indent of every line stays in place`() {
+        val base = (0 until 2000).joinToString("") { "line $it word$it\n" }
+        val local = (0 until 2000).joinToString("") { "  line $it word$it\n" }
+        val server = base.replace("line 1000 word1000\n", "line 1000 FIXED\n")
+        val splices = rebaseSplices(base, local, server)!!
+        assertTrue(splices.size <= TextDiff.MAX_SPLICES, "${splices.size}")
+        assertTrue(splices.all { it.deleteCount <= 60 }, "${splices.maxOf { it.deleteCount }}")
+        assertEquals(local.replace("line 1000 word1000", "line 1000 FIXED"), server.applySplices(splices))
+    }
+
+    @Test
+    fun `a rebase out of time gives up instead of merging edits`() {
+        val base = (0 until 3000).joinToString("") { "line $it\n" }
+        assertEquals(null, rebaseSplices(base, base.replace("line", "LINE"), base, deadline = System.nanoTime() - 1))
     }
 }
