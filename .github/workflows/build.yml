@@ -81,6 +81,10 @@ jobs:
   # The order matters. Obtainium takes the newest release it may use, by publish date, and a source
   # with "Include prereleases" also sees release-<n>. So the debug build is always published last,
   # even when the release failed, and runs do not overlap.
+  #
+  # The concurrency group only keeps runs apart, it does not order them: when two pushes land
+  # seconds apart, the newer run may finish its build first. An older run that comes second would
+  # then become the newest release, so it publishes nothing once a newer run has published.
   PUBLISH:
     name: Publish
     needs: [ANDROID_UNIT_TESTS, ANDROID_BUILD_APK]
@@ -94,6 +98,18 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
+
+      # Runs in the concurrency group, so no other run can publish between this check and the
+      # releases below. Run numbers grow with each push to master; a re-run keeps its number.
+      - name: Check for newer releases
+        id: order
+        run: |
+          newest=$(gh release list --limit 100 --json tagName --jq '.[].tagName' \
+            | sed -nE 's/^(release|build)-([0-9]+)$/\2/p' | sort -n | tail -n 1)
+          if [[ -n "$newest" && "$newest" -gt "${{ github.run_number }}" ]]; then
+            echo "::notice title=No release published::Run $newest of a newer commit has already published."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: actions/download-artifact@v8
         with:
@@ -109,6 +125,7 @@ jobs:
       # secrets the step only leaves a notice, and no release is published.
       - name: Sign release APK
         id: sign
+        if: steps.order.outputs.skip != 'true'
         env:
           TESTS_RESULT: ${{ needs.ANDROID_UNIT_TESTS.result }}
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
@@ -144,7 +161,7 @@ jobs:
       # All debug builds are signed with .ci/debug.keystore, so they update each other. Only the 5
       # newest pre-releases are kept, and the 5 newest releases above.
       - name: Publish pre-release
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.order.outputs.skip != 'true' }}
         run: |
           tag="build-${{ github.run_number }}"
           gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
