@@ -37,7 +37,9 @@ class PrintImagesTest {
     @Test
     fun `before the tree says which files have a thumbnail, photos are told by their extension`() {
         assertTrue(printsAsThumbnail(resource("garden.jpeg", thumbnail = null)))
-        assertTrue(printsAsThumbnail(resource("garden.heic", thumbnail = null)))
+        assertTrue(printsAsThumbnail(resource("garden.webp", thumbnail = null)))
         assertFalse(printsAsThumbnail(resource("scan.tiff", thumbnail = null)))
+        // the backend makes no thumbnails of HEIC
+        assertFalse(printsAsThumbnail(resource("garden.heic", thumbnail = null)))
     }
 }

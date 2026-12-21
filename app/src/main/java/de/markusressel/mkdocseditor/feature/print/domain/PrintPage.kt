@@ -6,6 +6,7 @@ import org.json.JSONObject
 /**
  * A page, ready to go into the print template (`docs/pdf.md` of the backend, section 5)
  *
+ * @param documentId the page, so that a second tap does not print it twice
  * @param text the markdown of the page
  * @param sectionPath the folder of the page (`a/b`, empty for the root), which its relative image paths start from
  * @param title the page name as the lists show it; it heads the print, goes into the footer and names the job
@@ -18,6 +19,7 @@ import org.json.JSONObject
  * @param resources closed when the print has ended
  */
 internal class PrintPage(
+    val documentId: String,
     val text: String,
     val sectionPath: String,
     val title: String,
@@ -71,15 +73,6 @@ internal fun printJobName(title: String, fileName: String): String {
         .trim()
     return clean(title).ifEmpty { clean(fileName) }.ifEmpty { "page" }
 }
-
-/**
- * The text that is printed: what the editor shows when printing from it (the stored copies follow the typing with a
- * delay), else the local Automerge copy, else the stored text. Each is only read when the one before is missing.
- *
- * @return null if the device has no text of the page
- */
-internal inline fun printText(live: String?, automerge: () -> String?, stored: () -> String?): String? =
-    live ?: automerge() ?: stored()
 
 /** The paper a print starts with; the system dialog can change it */
 internal enum class PaperSize { A4, LETTER }

@@ -19,6 +19,7 @@ class PrintPageOptionsTest {
 
     private fun page(changed: String? = "2026-12-20T10:00:00Z", url: String? = "https://wiki.example.com/kitchen/pie/", wikiUrl: String? = "https://wiki.example.com/") =
         PrintPage(
+            documentId = "d1",
             text = "# Pie",
             sectionPath = "kitchen",
             title = "Apple \"pie\"",

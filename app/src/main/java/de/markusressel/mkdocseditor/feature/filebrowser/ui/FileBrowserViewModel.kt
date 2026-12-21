@@ -3,6 +3,7 @@ package de.markusressel.mkdocseditor.feature.filebrowser.ui
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFile
 import de.markusressel.mkdocseditor.feature.print.domain.PrintPage
 import de.markusressel.mkdocseditor.feature.print.domain.PrintPageUseCase
+import de.markusressel.mkdocseditor.feature.print.ui.PagePrinter
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.ObserveUploadsBadgeUseCase
 import kotlinx.coroutines.flow.conflate
@@ -62,6 +63,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -106,6 +108,7 @@ internal class FileBrowserViewModel @Inject constructor(
     private val pendingFiles: PendingFiles,
     private val observeUploadsBadge: ObserveUploadsBadgeUseCase,
     private val printPage: PrintPageUseCase,
+    private val pagePrinter: PagePrinter,
 ) : ViewModel() {
 
     /** the open folder; the path to it can be computed again from the database */
@@ -114,7 +117,8 @@ internal class FileBrowserViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(UiState())
     internal val uiState = _uiState.asStateFlow()
 
-    private val _events = Channel<FileBrowserEvent>(Channel.BUFFERED)
+    // a page to print that no screen took any more is closed, with what loads its images
+    private val _events = Channel<FileBrowserEvent>(Channel.BUFFERED) { (it as? FileBrowserEvent.Print)?.page?.close() }
     internal val events = _events.receiveAsFlow()
 
     private val navigator = SectionNavigator(
@@ -135,6 +139,7 @@ internal class FileBrowserViewModel @Inject constructor(
         deleteItem = { item, force -> deleteItemUseCase(item, force) },
         pins = pinActions,
         audiences = feedAudienceActions,
+        print = { printDocument(it) },
     )
 
     /** every new value loads the open folder again */
@@ -161,6 +166,8 @@ internal class FileBrowserViewModel @Inject constructor(
     }
 
     init {
+        // closes the pages to print in it, see [_events]
+        addCloseable { _events.cancel() }
         followParentFolder()
 
         launch {
@@ -333,10 +340,7 @@ internal class FileBrowserViewModel @Inject constructor(
                     createItem(event.dialog, event.name.trim())
                 }
 
-                is UiEvent.ItemActionClicked -> when {
-                    event.action == ItemAction.Print && event.item is WikiItem.Document -> printDocument(event.item)
-                    else -> itemActions.onActionClicked(event.item, event.action)
-                }
+                is UiEvent.ItemActionClicked -> itemActions.onActionClicked(event.item, event.action)
                 is UiEvent.MovePreviewRequested -> itemActions.previewMove(event.parentId, event.name)
                 is UiEvent.MoveBackClicked -> itemActions.backToTarget()
                 is UiEvent.MoveApplyClicked -> itemActions.applyMove()
@@ -442,10 +446,26 @@ internal class FileBrowserViewModel @Inject constructor(
         }
     }
 
+    /** the pages whose print is loading, so that a second tap does not print them twice */
+    private val loadingPrints = mutableSetOf<String>()
+
     /** prints a page as the device has it; the dialog needs the activity, so the screen opens it */
     private suspend fun printDocument(item: WikiItem.Document) {
         showDialog(null)
-        when (val outcome = printPage(item.id)) {
+        if (item.id in loadingPrints || pagePrinter.isPrinting(item.id)) return
+        loadingPrints += item.id
+        // loading a page that is not on the device can take a moment
+        val notice = viewModelScope.launch {
+            delay(PRINT_LOADING_NOTICE_MS)
+            _events.send(FileBrowserEvent.Toast(BrowserMessage.Text(R.string.print_page_preparing)))
+        }
+        val outcome = try {
+            printPage(item.id)
+        } finally {
+            notice.cancel()
+            loadingPrints -= item.id
+        }
+        when (outcome) {
             is PrintPageUseCase.Outcome.Ready -> _events.send(FileBrowserEvent.Print(outcome.page))
             is PrintPageUseCase.Outcome.Failed -> _events.send(FileBrowserEvent.Toast(BrowserMessage.Text(outcome.message)))
         }
@@ -604,6 +624,9 @@ internal sealed class UiEvent {
 
     data object SignInClicked : UiEvent()
 }
+
+/** loading a page for a print says so after this long */
+private const val PRINT_LOADING_NOTICE_MS = 1_000L
 
 internal enum class ItemAction { Rename, Move, UsedBy, Pin, FeedAudience, Delete, Print }
 

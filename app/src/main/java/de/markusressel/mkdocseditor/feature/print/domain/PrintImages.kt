@@ -11,8 +11,11 @@ private const val PRINT_THUMBNAIL_MIN_BYTES = 1024L * 1024
 /** mostly line art (floor plans, screenshots), which becomes illegible at 1024 px; SVG has no thumbnail */
 private val LINE_ART_EXTENSIONS = setOf("png", "gif", "svg")
 
-/** the photos of a tree that does not say yet which files have a thumbnail (stored before the app knew the field) */
-private val PHOTO_EXTENSIONS = setOf("jpg", "jpeg", "webp", "heic")
+/**
+ * the photos of a tree that does not say yet which files have a thumbnail (stored before the app knew the field). Not
+ * HEIC: the backend makes no thumbnails of it, and the WebView can't show it.
+ */
+private val PHOTO_EXTENSIONS = setOf("jpg", "jpeg", "webp")
 
 /**
  * Whether an image prints as its 1024 px thumbnail instead of the original (`docs/pdf.md` of the backend, section 4,

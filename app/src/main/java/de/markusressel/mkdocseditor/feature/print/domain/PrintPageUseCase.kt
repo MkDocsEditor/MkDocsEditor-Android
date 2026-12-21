@@ -2,10 +2,8 @@ package de.markusressel.mkdocseditor.feature.print.domain
 
 import android.content.Context
 import androidx.annotation.StringRes
-import com.github.ajalt.timberkt.Timber
 import dagger.hilt.android.qualifiers.ApplicationContext
 import de.markusressel.mkdocseditor.R
-import de.markusressel.mkdocseditor.data.persistence.DocumentContentPersistenceManager
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigUseCase
 import de.markusressel.mkdocseditor.feature.editor.domain.EditorResources
 import de.markusressel.mkdocseditor.feature.editor.domain.GetDocumentUrlUseCase
@@ -15,13 +13,8 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.withPending
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.LoadWikiTreeUseCase
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFiles
 import de.markusressel.mkdocseditor.feature.uploads.ui.pendingLabel
-import de.markusressel.mkdocsrestclient.IMkDocsRestClient
-import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeTextDocument
-import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Provider
 
@@ -31,9 +24,7 @@ import javax.inject.Provider
  */
 internal class PrintPageUseCase @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val localDocumentStore: LocalDocumentStore,
-    private val documentContentPersistenceManager: DocumentContentPersistenceManager,
-    private val restClient: IMkDocsRestClient,
+    private val textSource: PrintTextSource,
     private val loadWikiTree: LoadWikiTreeUseCase,
     private val pendingFiles: PendingFiles,
     private val getCurrentBackendConfig: GetCurrentBackendConfigUseCase,
@@ -57,19 +48,22 @@ internal class PrintPageUseCase @Inject constructor(
         liveText: String? = null,
         liveTitle: String? = null,
     ): Outcome {
+        // everything of the print comes from this server, also after a switch while it loads
+        val backendConfig = getCurrentBackendConfig()
+        val origin = backendConfig?.serverConfig?.let { AutomergeDocumentSyncManager.originOf(it.domain, it.port) }
         val baseTree = (tree?.takeIf { it.documentById(documentId) != null } ?: loadWikiTree())
             ?: return Outcome.Failed(R.string.print_page_unknown)
         // own files on their way print from their staged copies, others' as their placeholder
         val pending = pendingFiles.files
         val fullTree = baseTree.withPending(pending.value)
         val document = fullTree.documentById(documentId) ?: return Outcome.Failed(R.string.print_page_unknown)
-        val text = loadText(documentId, liveText) ?: return Outcome.Failed(R.string.print_page_not_on_device)
+        val text = textSource.load(documentId, origin, liveText) ?: return Outcome.Failed(R.string.print_page_not_on_device)
 
-        val backendConfig = getCurrentBackendConfig()
         val section = fullTree.parentOfDocument(documentId)
         val resources = editorResources.get()
         return Outcome.Ready(
             PrintPage(
+                documentId = documentId,
                 text = text,
                 sectionPath = section?.let { fullTree.pathOf(it) }.orEmpty(),
                 title = liveTitle ?: document.shownTitle,
@@ -81,35 +75,12 @@ internal class PrintPageUseCase @Inject constructor(
                 resourceLoader = resources.previewResourceLoader(
                     tree = MutableStateFlow(fullTree),
                     pending = pending,
-                    pendingLabel = { pendingLabel(context.resources, it) },
                     forPrint = true,
+                    sameServer = { getCurrentBackendConfig()?.id == backendConfig?.id },
+                    pendingLabel = { pendingLabel(context.resources, it) },
                 ),
                 resources = resources,
             )
         )
-    }
-
-    /** see [printText]; a page that was never opened on the device comes from the server */
-    private suspend fun loadText(documentId: String, liveText: String?): String? = withContext(Dispatchers.IO) {
-        printText(
-            live = liveText,
-            automerge = { readOrNull("the local copy") { localDocumentStore.load(documentId)?.let { AutomergeTextDocument.load(it.documentState).text } } },
-            stored = { readOrNull("the stored text") { documentContentPersistenceManager.findByDocumentId(documentId)?.text } },
-        ) ?: restClient.getDocumentContent(documentId).fold(
-            success = { it },
-            failure = { e ->
-                Timber.w(e) { "Could not load page $documentId for the print" }
-                null
-            },
-        )
-    }
-
-    private inline fun readOrNull(what: String, read: () -> String?): String? = try {
-        read()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Timber.w(e) { "Could not read $what of a page for the print" }
-        null
     }
 }

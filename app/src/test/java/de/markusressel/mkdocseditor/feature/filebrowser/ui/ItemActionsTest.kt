@@ -32,6 +32,7 @@ import de.markusressel.mkdocsrestclient.dashboard.PinsModel
 import java.util.Date
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
+import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTreeTest.Companion.doc
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTreeTest.Companion.section
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteOutcome
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.LoadWikiTreeUseCase
@@ -112,6 +113,7 @@ class ItemActionsTest {
         ownConnection: Boolean = false,
         pinClient: IMkDocsRestClient? = null,
         audienceClient: IMkDocsRestClient? = null,
+        print: (suspend (WikiItem.Document) -> Unit)? = null,
     ): ItemActions {
         val client = object : IMkDocsRestClient by DummyMkDocsRestClient() {
             override suspend fun move(request: MoveRequestModel) = move(request)
@@ -132,6 +134,7 @@ class ItemActionsTest {
             audiences = audienceClient?.let {
                 FeedAudienceActions(it, ServerFeatures(backends, authRepository), FamilyPinPermission(authRepository, backends), ownAccount, backends, authRepository)
             },
+            print = print,
         )
     }
 
@@ -306,6 +309,17 @@ class ItemActionsTest {
 
     private val moveDialog get() = assertIs<DialogState.Move>(state.value.currentDialogState)
     private val deleteDialog get() = assertIs<DialogState.DeleteConfirmation>(state.value.currentDialogState)
+
+    @Test
+    fun `print goes to the screen that prints pages, only for pages`() = runTest {
+        val printed = mutableListOf<String>()
+        val actions = actions(print = { printed += it.id })
+
+        actions.onActionClicked(WikiItem.Document(doc("d1", "pie")), ItemAction.Print)
+        actions.onActionClicked(item, ItemAction.Print)
+
+        assertEquals(listOf("d1"), printed)
+    }
 
     @Test
     fun `a page open elsewhere is deleted only after a second confirmation`() = runTest {
