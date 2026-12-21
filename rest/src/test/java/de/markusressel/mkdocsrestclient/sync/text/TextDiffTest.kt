@@ -7,6 +7,9 @@ import kotlin.test.assertTrue
 
 class TextDiffTest {
 
+    /** for the tests of how fine the splices are, which a slow machine must not make coarse */
+    private val NO_TIME_LIMIT = 600_000L
+
     @Test
     fun `equal texts produce no splices`() {
         assertEquals(emptyList(), TextDiff.diff("same", "same"))
@@ -104,7 +107,7 @@ class TextDiffTest {
         val old = oldLines.joinToString("")
         val new = newLines.joinToString("")
 
-        val splices = TextDiff.diff(old, new)
+        val splices = TextDiff.diff(old, new, budgetMs = NO_TIME_LIMIT)
         assertEquals(new, old.applySplices(splices))
         // only the rewritten lines are replaced
         assertTrue(splices.sumOf { it.deleteCount } <= 20 * 80, "$splices")
@@ -114,7 +117,7 @@ class TextDiffTest {
     fun `every line edited is diffed line by line`() {
         val old = (1..300).joinToString("") { "line $it\n" }
         val new = old.replace("line", "LINE")
-        val splices = TextDiff.diff(old, new)
+        val splices = TextDiff.diff(old, new, budgetMs = NO_TIME_LIMIT)
         assertEquals(new, old.applySplices(splices))
         assertTrue(splices.all { it.deleteCount == 4 && it.insert == "LINE" }, "$splices")
     }
@@ -140,7 +143,7 @@ class TextDiffTest {
         val old = oldLines.joinToString("")
         val new = newLines.joinToString("")
 
-        val splices = TextDiff.diff(old, new)
+        val splices = TextDiff.diff(old, new, budgetMs = NO_TIME_LIMIT)
         assertEquals(new, old.applySplices(splices))
         assertEquals(TextDiff.MAX_SPLICES, splices.size)
         assertTrue(splices.all { it.deleteCount <= 36 }, "a splice over more than a line")
@@ -150,7 +153,7 @@ class TextDiffTest {
     fun `an indent of every line is diffed line by line`() {
         val old = (1..400).joinToString("") { "line $it of the page\n" }
         val new = old.lines().filter { it.isNotEmpty() }.joinToString("") { "  $it\n" }
-        val splices = TextDiff.diff(old, new)
+        val splices = TextDiff.diff(old, new, budgetMs = NO_TIME_LIMIT)
         assertEquals(new, old.applySplices(splices))
         assertTrue(splices.all { it.deleteCount == 0 && it.insert == "  " }, "${splices.take(3)}")
     }
@@ -160,8 +163,17 @@ class TextDiffTest {
         val old = (0 until 3000).joinToString("") { "line $it\n" }
         // one change in each line, and a second one close to it in every tenth line
         val new = (0 until 3000).joinToString("") { if (it % 10 == 0) "LINE $it!\n" else "LINE $it\n" }
-        val splices = TextDiff.diff(old, new)
+        val splices = TextDiff.diff(old, new, budgetMs = NO_TIME_LIMIT)
         assertEquals(new, old.applySplices(splices))
         assertEquals(TextDiff.MAX_SPLICES, splices.size)
+    }
+
+    @Test
+    fun `a diff out of time is one splice over what changed`() {
+        val old = (0 until 3000).joinToString("") { "line $it\n" }
+        val new = old.replace("line", "LINE")
+        val splices = TextDiff.diff(old, new, budgetMs = 0)
+        assertEquals(new, old.applySplices(splices))
+        assertEquals(1, splices.size)
     }
 }

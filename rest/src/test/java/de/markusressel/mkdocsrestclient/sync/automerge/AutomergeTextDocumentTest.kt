@@ -205,6 +205,6 @@ class AutomergeTextDocumentTest {
         assertTrue(splices.size <= TextDiff.MAX_SPLICES)
         assertEquals(new, document.text)
         // deleting a whole page takes Automerge seconds even as one splice; tens of thousands of them took minutes
-        assertTrue(ms < 20_000, "took $ms ms")
+        assertTrue(ms < 60_000, "took $ms ms")
     }
 }

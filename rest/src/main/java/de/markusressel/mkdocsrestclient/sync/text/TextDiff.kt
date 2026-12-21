@@ -64,8 +64,9 @@ object TextDiff {
     }
 
     /**
-     * How long a diff may take before it settles for coarser splices: it runs on the main thread, and a rewritten page
-     * of hundreds of kilobytes could take seconds otherwise. The splices are correct either way.
+     * How long a diff may take before it settles for one splice over everything that changed: it runs on the main
+     * thread, and a rewritten page of hundreds of kilobytes could take seconds otherwise. The splices are correct either
+     * way, and a rebase keeps the edits of others also inside one splice.
      */
     const val TIME_BUDGET_MS = 250L
 
@@ -112,7 +113,13 @@ object TextDiff {
             lineHunks(a.copyOfRange(start, a.size - lineSuffix), bMid, deadline)
         }
 
-        val limited = limitHunks(hunks, MAX_SPLICES)
+        val limited = if (hunks.size > 1 && System.nanoTime() > deadline) {
+            // out of time, so the splices are a mix of fine and coarse ones: Automerge takes far longer for many coarse
+            // splices than for one (minutes against seconds on a rewritten big page), so it is one, as without a budget
+            listOf(Hunk(hunks.first().aStart, hunks.last().aEnd, hunks.first().bStart, hunks.last().bEnd))
+        } else {
+            limitHunks(hunks, MAX_SPLICES)
+        }
 
         // UTF-16 offset of every code point index in the old text
         val oldOffsets = IntArray(a.size + 1)
