@@ -70,6 +70,22 @@ class SendStagedFilesTest {
     }
 
     @Test
+    fun `a file discarded while a chunk is on its way sends no more, and the other files still go`() = runTest {
+        stage("a")
+        stage("b")
+        api.onChunk = { id, offset, _ ->
+            if (id == "a" && offset == 0L) store.remove("a")
+            null
+        }
+
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+
+        assertEquals(listOf(0L), api.chunks.filter { it.first == "a" }.map { it.second })
+        assertNull(store.get("a"))
+        assertEquals(listOf("b"), completed.map { it.first })
+    }
+
+    @Test
     fun `sending resumes where the server is`() = runTest {
         stage("a")
         api.received["a"] = 8

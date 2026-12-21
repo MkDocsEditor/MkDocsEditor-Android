@@ -124,6 +124,9 @@ internal class SendStagedFiles(
         var wrongOffsets = 0
         while (true) {
             if (clock() >= deadline) return Sent.OutOfTime
+            // cancelled or discarded while a chunk was on its way: its bytes may be gone, and the server must not get
+            // the rest of it
+            if (store.get(upload.reservationId) == null) return Sent.Done
             // the server has all bytes but did not finish the file (a completion that failed): it finishes it with any
             // chunk, and a chunk needs at least one byte
             if (offset >= upload.size) offset = upload.size - 1
