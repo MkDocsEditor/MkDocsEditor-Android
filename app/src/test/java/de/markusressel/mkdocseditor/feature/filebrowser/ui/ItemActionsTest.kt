@@ -1,5 +1,7 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui
 
+import de.markusressel.mkdocseditor.R
+import de.markusressel.mkdocsrestclient.reference.ItemRefModel
 import com.github.kittinunf.fuel.core.FuelError
 import com.github.kittinunf.fuel.core.HttpException
 import com.github.kittinunf.fuel.core.Response
@@ -108,6 +110,12 @@ class ItemActionsTest {
     private var reloads = 0
     private val deletes = mutableListOf<Pair<String, Boolean>>()
     private val deleted = mutableListOf<WikiItem>()
+    private val seenOnDelete = mutableListOf<List<BacklinkModel>?>()
+
+    private fun backlink(source: String, internal: Boolean = false) = BacklinkModel(
+        source = ItemRefModel("document", source, "$source.md", source), kind = "link", line = 1, column = 1, destination = "a",
+        anchor = "", target = ItemRefModel("section", "s", "a", "a"), internal = internal,
+    )
 
     private fun actions(
         move: suspend (MoveRequestModel) -> FuelResult<MoveResultModel, FuelError> = { FuelResult.success(moveResult) },
@@ -131,7 +139,7 @@ class ItemActionsTest {
             loadTree = tree,
             showMessage = { messages += it },
             reload = { reloads++ },
-            deleteItem = { item, force -> deletes += item.id to force; delete(force) },
+            deleteItem = { item, force, seen -> deletes += item.id to force; seenOnDelete += seen; delete(force) },
             ownConnection = ownConnection,
             onDeleted = { deleted += it },
             pins = pinClient?.let { PinActions(it, SetPinUseCase(it), FamilyPinPermission(authRepository, backends)) },
@@ -360,6 +368,20 @@ class ItemActionsTest {
     }
 
     @Test
+    fun `a delete queued without a connection closes the dialog, says so, and carries the links shown`() = runTest {
+        val links = listOf(backlink("p1"), backlink("inside", internal = true))
+        val actions = actions(backlinks = { Result.success(links) }, delete = { DeleteOutcome.Queued })
+        actions.onActionClicked(item, ItemAction.Delete)
+
+        actions.applyDelete()
+
+        assertEquals(listOf<List<BacklinkModel>?>(links), seenOnDelete)
+        assertNull(state.value.currentDialogState)
+        assertEquals(listOf<BrowserMessage>(BrowserMessage.Text(R.string.delete_queued)), messages)
+        assertTrue(deleted.isEmpty(), "it is still on the server")
+    }
+
+    @Test
     fun `a failed delete closes the dialog and reports the error`() = runTest {
         val actions = actions(delete = { throw IllegalStateException("down") })
         actions.onActionClicked(item, ItemAction.Delete)
@@ -474,7 +496,7 @@ class ItemActionsTest {
             loadTree = { null },
             showMessage = { messages += it },
             reload = { reloads++ },
-            deleteItem = { _, _ -> answer.await() },
+            deleteItem = { _, _, _ -> answer.await() },
         )
         actions.onActionClicked(item, ItemAction.Delete)
         val job = launch(start = CoroutineStart.UNDISPATCHED) { actions.applyDelete() }
@@ -980,7 +1002,7 @@ class ItemActionsTest {
             loadTree = { audienceTree },
             showMessage = { messages += it },
             reload = { reloads++ },
-            deleteItem = { _, _ -> DeleteOutcome.Deleted },
+            deleteItem = { _, _, _ -> DeleteOutcome.Deleted },
             audiences = audiences,
         )
         shared.onActionClicked(WikiItem.Section(orga), ItemAction.FeedAudience)

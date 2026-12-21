@@ -34,6 +34,7 @@ internal object UploadsScreen : Screen {
         val viewModel = getViewModel<UploadsViewModel>()
         val uploads by viewModel.uploads.collectAsState()
         val otherAccounts by viewModel.otherAccounts.collectAsState()
+        val deletes by viewModel.deletes.collectAsState()
         // "Next try at" and "Try now" go away once the time has passed
         val now by produceState(System.currentTimeMillis()) {
             while (true) {
@@ -68,6 +69,9 @@ internal object UploadsScreen : Screen {
             },
             onOpenPage = { documentId -> navigator.push(CodeEditorScreen(documentId = documentId)) },
             now = now,
+            deletes = deletes,
+            onDeleteAnyway = viewModel::deleteAnyway,
+            onKeep = viewModel::keep,
         )
     }
 }

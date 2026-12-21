@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import de.markusressel.mkdocseditor.feature.search.data.SearchHistorySyncScheduler
 import de.markusressel.mkdocseditor.service.AccessRequestsWorker
 import de.markusressel.mkdocseditor.service.StagedFilesScheduler
+import de.markusressel.mkdocseditor.service.QueuedDeletesScheduler
 import de.markusressel.mkdocseditor.service.UnsyncedChangesScheduler
 import de.markusressel.mkdocseditor.service.WikiChangesPushStarter
 import de.markusressel.mkdocseditor.service.WikiChangesSignInTrigger
@@ -68,6 +69,9 @@ class App : Application(), Configuration.Provider, SingletonImageLoader.Factory 
 
     @Inject
     internal lateinit var stagedFilesScheduler: StagedFilesScheduler
+
+    @Inject
+    internal lateinit var queuedDeletesScheduler: QueuedDeletesScheduler
 
     @Inject
     internal lateinit var eventBusManager: EventBusManager
@@ -119,6 +123,7 @@ class App : Application(), Configuration.Provider, SingletonImageLoader.Factory 
 
         unsyncedChangesScheduler.start(MainScope())
         stagedFilesScheduler.start(MainScope())
+        queuedDeletesScheduler.start(MainScope())
         searchHistorySyncScheduler.start(MainScope())
 
         AccessRequestsWorker.schedule(this)

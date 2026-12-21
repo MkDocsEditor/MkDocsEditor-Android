@@ -61,7 +61,10 @@ class DownloadResourceUseCase internal constructor(
                 onProgress(progress.copy(doneBytes = done, totalBytes = total))
             }).get()
             val kept = withContext(Dispatchers.IO) { files.moveIn(resourceId, modtime, variant, incoming, shown = now()) }
-                ?: throw IOException("The files of this server were removed meanwhile")
+                ?: throw IOException(
+                    if (files.isRemoved) "The files of this server were removed meanwhile"
+                    else "The file was deleted on the server while it downloaded"
+                )
             kept.toPath()
         } catch (ex: CancellationException) {
             throw ex

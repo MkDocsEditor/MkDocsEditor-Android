@@ -137,7 +137,7 @@ internal class FileBrowserViewModel @Inject constructor(
         loadTree = { loadWikiTreeUseCase() },
         showMessage = { _events.send(FileBrowserEvent.Toast(it)) },
         reload = ::reload,
-        deleteItem = { item, force -> deleteItemUseCase(item, force) },
+        deleteItem = { item, force, seen -> deleteItemUseCase(item, force, seen) },
         pins = pinActions,
         audiences = feedAudienceActions,
         print = { printDocument(it) },

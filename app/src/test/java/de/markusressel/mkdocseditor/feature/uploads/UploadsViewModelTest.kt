@@ -28,6 +28,8 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
+import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
+import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteState
 import kotlin.test.assertEquals
 
 /** Robolectric for the [Uri] of the save dialog */
@@ -55,13 +57,37 @@ class UploadsViewModelTest {
         override suspend fun tryNow(reservationId: String) { calls += "now $reservationId" }
         override suspend fun discard(reservationId: String) { calls += "discard $reservationId" }
         override suspend fun discardOtherAccount(files: OtherAccountFiles) { calls += "discard all of ${files.account}" }
+        override suspend fun deleteAnyway(id: Long) { calls += "delete anyway $id" }
+        override suspend fun keep(id: Long) { calls += "keep $id" }
     }
 
     private fun viewModel(
         files: List<StagedUpload>,
         actions: UploadsViewModel.Actions = RecordingActions(),
         exporter: FileExporter = FileExporter { _, _ -> },
-    ) = UploadsViewModel(MutableStateFlow(files), MutableStateFlow(emptyList()), actions, { File(it.sha256) }, exporter)
+        deletes: List<QueuedDelete> = emptyList(),
+    ) = UploadsViewModel(MutableStateFlow(files), MutableStateFlow(emptyList()), MutableStateFlow(deletes), actions, { File(it.sha256) }, exporter)
+
+    private fun queuedDelete(id: Long, createdAt: Long, state: QueuedDeleteState = QueuedDeleteState.Queued) = QueuedDelete(
+        id = id, owner = owner, resourceId = "r$id", path = "garten/$id.jpg", name = "$id.jpg", sha256 = null,
+        modtime = java.util.Date(1), filesize = 1, seenPages = null, state = state, createdAt = createdAt,
+    )
+
+    @Test
+    fun `deletes kept on the server come first, and the buttons reach the actions`() = runTest {
+        val actions = RecordingActions()
+        val viewModel = viewModel(
+            emptyList(), actions = actions,
+            deletes = listOf(queuedDelete(1, createdAt = 1), queuedDelete(2, createdAt = 2, state = QueuedDeleteState.Changed)),
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.deletes.collect {} }
+
+        assertEquals(listOf(2L, 1L), viewModel.deletes.value.map { it.id })
+
+        viewModel.deleteAnyway(2)
+        viewModel.keep(1)
+        assertEquals(listOf("delete anyway 2", "keep 1"), actions.calls)
+    }
 
     @Test
     fun `files that need a decision come first, each group the oldest first`() = runTest {

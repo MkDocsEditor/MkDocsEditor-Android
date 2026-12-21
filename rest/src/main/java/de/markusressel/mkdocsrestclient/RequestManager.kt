@@ -260,8 +260,14 @@ class RequestManager(
      *
      * @return the answer, also when it is an HTTP error; only a request that got no answer fails
      */
-    suspend fun answer(url: String, method: Method, kind: RequestKind = RequestKind.Quick): Result<Response, FuelError> {
+    suspend fun answer(
+        url: String,
+        method: Method,
+        kind: RequestKind = RequestKind.Quick,
+        headers: Map<String, String> = emptyMap(),
+    ): Result<Response, FuelError> {
         val request = createRequest(url = url, method = method, kind = kind)
+        headers.forEach { (name, value) -> request.header(name to value) }
         return awaitInterruptible { answerOf(request.response()) }
     }
 

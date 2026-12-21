@@ -84,6 +84,14 @@ interface ResourceApi {
      */
     suspend fun deleteResource(id: String): Result<String, FuelError>
 
+    /**
+     * Deletes a file only if it is still the version with [sha256] (`If-Match: "sha256:<hex>"`), see
+     * docs/offline-resources.md section 14 of the backend
+     *
+     * @return how the server answered; only a request without an answer fails
+     */
+    suspend fun deleteResourceIf(id: String, sha256: String): Result<ConditionalDeleteAnswer, FuelError>
+
 }
 /**
  * The message of OpenSCAD when the server could not render a model, null for other errors. It is the `message` of the
@@ -102,3 +110,17 @@ private const val MAX_RENDER_ERROR_CHARS = 4000
 
 /** a PNG of 256 pixels is far smaller */
 const val MAX_STILL_BYTES = 5L * 1024 * 1024
+
+/** The answer to [ResourceApi.deleteResourceIf] */
+sealed interface ConditionalDeleteAnswer {
+    data object Deleted : ConditionalDeleteAnswer
+
+    /** the file is another version now; [currentSha256] is its hash, null from a server that does not say */
+    data class Changed(val currentSha256: String?) : ConditionalDeleteAnswer
+
+    /** there is no such file (any more) */
+    data object Gone : ConditionalDeleteAnswer
+
+    /** any other answer of the server */
+    data class Failed(val statusCode: Int) : ConditionalDeleteAnswer
+}

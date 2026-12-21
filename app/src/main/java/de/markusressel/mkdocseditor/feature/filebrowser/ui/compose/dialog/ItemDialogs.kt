@@ -91,6 +91,7 @@ private fun DeleteItemDialog(
     }
     val usedBy = dialogState.usedBy
     val usedByText = when {
+        dialogState.usedByUnavailable && dialogState.item is WikiItem.Resource -> stringResource(R.string.delete_resource_links_unchecked)
         dialogState.usedByUnavailable -> null
         usedBy == null -> stringResource(R.string.delete_used_by_loading)
         usedBy == 0 -> stringResource(R.string.delete_used_by_none)

@@ -74,12 +74,14 @@ class PrefetchResourcesTest {
     }
 
     @Test
-    fun `a download shorter than the file on the server is not kept`() = runTest {
+    fun `a file that changed on the server since the list is not kept, and is no failure`() = runTest {
         short += "cut"
+        short += "cut-2"
+        short += "cut-3"
 
-        val outcome = prefetch().run(listOf(image("cut"), image("whole")))
+        val outcome = prefetch().run(listOf(image("cut"), image("cut-2"), image("cut-3"), image("whole")))
 
-        assertEquals(PrefetchOutcome.SomeFailed, outcome)
+        assertEquals(PrefetchOutcome.Complete, outcome, "three in a row would stop a run of failures")
         assertFalse(files.has("cut", Date(1), ResourceVariant.Original("cut.jpg")))
         assertTrue(files.has("whole", Date(1), ResourceVariant.Original("whole.jpg")))
         assertEquals(listOf("whole"), root.listFiles()!!.filter { !it.name.startsWith(".") }.map { it.name.substringBefore("@") })

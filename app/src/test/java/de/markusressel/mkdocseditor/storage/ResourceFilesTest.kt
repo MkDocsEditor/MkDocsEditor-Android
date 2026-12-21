@@ -7,6 +7,8 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ResourceFilesTest {
@@ -146,6 +148,47 @@ class ResourceFilesTest {
 
         assertEquals(null, files.moveIn("late", Date(1), original("l"), incoming, shown = now))
         assertFalse(root.exists(), "a download that ended after the server was removed")
+    }
+
+    @Test
+    fun `a file deleted on the server is dropped in every form, and no longer counts`() {
+        files.write("gone", Date(1), original("g.jpg"), ByteArray(10), shown = now)
+        files.write("gone", Date(1), ResourceVariant.Still(ResourceVariant.THUMBNAIL_PX), ByteArray(5), shown = now)
+        files.write("gone-too", Date(1), original("t.jpg"), ByteArray(7), shown = now)
+        assertEquals(22, files.totalBytes())
+        // a download that began before the delete
+        val late = files.incoming().apply { writeBytes(ByteArray(10)) }
+        now += 1_000
+
+        files.drop("gone")
+
+        assertFalse(files.has("gone", Date(1), original("g.jpg")))
+        assertTrue(files.has("gone-too", Date(1), original("t.jpg")), "an id that starts the same stays")
+        assertEquals(7, files.totalBytes())
+
+        assertNull(files.moveIn("gone", Date(1), original("g.jpg"), late, shown = now), "a download that ends afterwards")
+        assertFalse(files.has("gone", Date(1), original("g.jpg")))
+        assertFalse(late.exists())
+        assertFalse(files.isRemoved, "only the file is gone, not the directory")
+    }
+
+    @Test
+    fun `after a delete, a download whose start is unknown is refused`() {
+        files.drop("gone")
+        val elsewhere = Files.createTempFile(root.toPath(), "elsewhere", null).toFile().apply { writeBytes(ByteArray(3)) }
+
+        assertNull(files.moveIn("gone", Date(1), original("g.jpg"), elsewhere, shown = now))
+    }
+
+    @Test
+    fun `a file brought back after its delete is kept again`() {
+        files.write("back", Date(1), original("b.jpg"), ByteArray(10), shown = now)
+        files.drop("back")
+
+        // a revert or an undo gives the file its id again (docs/stable-ids.md)
+        now += 1_000
+        assertNotNull(files.write("back", Date(2), original("b.jpg"), ByteArray(10), shown = now))
+        assertTrue(files.has("back", Date(2), original("b.jpg")))
     }
 
     @Test
