@@ -346,4 +346,7 @@ internal sealed interface BrowserMessage {
 
     /** a message that needs nothing filled in */
     data class Text(@param:StringRes val text: Int) : BrowserMessage
+
+    /** a new page or folder can not take the name: a file on its way to the server holds [path], or needs it */
+    data class PathReserved(val path: String) : BrowserMessage
 }
