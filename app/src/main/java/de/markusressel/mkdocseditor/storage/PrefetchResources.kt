@@ -3,6 +3,7 @@ package de.markusressel.mkdocseditor.storage
 import com.github.ajalt.timberkt.Timber
 import de.markusressel.mkdocsrestclient.reference.LinkedResourceModel
 import kotlinx.coroutines.CancellationException
+import java.io.IOException
 
 /** How a prefetch run ended */
 enum class PrefetchOutcome {
@@ -30,7 +31,8 @@ enum class PrefetchOutcome {
  * - other kinds only with [allKinds].
  *
  * The files of newer pages stay while making room; above the budget, the files shown least recently go first. A file
- * larger than the whole budget is left out. Prefetched files do not count as shown.
+ * larger than the whole budget is left out. Prefetched files do not count as shown; among them, those of the pages
+ * changed longest ago go first. A download that is shorter or longer than the server's size is not kept.
  *
  * @param downloadOriginal writes the file as it is into the given file, as it arrives; throws when it fails
  * @param downloadStill a still the server renders, with its edge in pixels; throws when it fails
@@ -75,10 +77,16 @@ class PrefetchResources(
                     is ResourceVariant.Original -> downloadOriginal(resource, incoming)
                     is ResourceVariant.Still -> incoming.writeBytes(downloadStill(resource, variant.sizePx))
                 }
+                if (variant is ResourceVariant.Original && incoming.length() != resource.filesize) {
+                    throw IOException("Received ${incoming.length()} of ${resource.filesize} bytes")
+                }
                 failuresInARow = 0
                 if (!stillSelected()) return PrefetchOutcome.Skipped
                 keep += key
-                files.moveIn(resource.id, resource.modtime, variant, incoming, shown = null, keep = keep) ?: return PrefetchOutcome.Skipped
+                files.moveIn(
+                    resource.id, resource.modtime, variant, incoming,
+                    shown = null, keep = keep, linkedAt = resource.lastPageModtime?.time,
+                ) ?: return PrefetchOutcome.Skipped
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
