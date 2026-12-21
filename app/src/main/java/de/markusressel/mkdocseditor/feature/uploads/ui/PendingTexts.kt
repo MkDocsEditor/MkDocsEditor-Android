@@ -3,16 +3,31 @@ package de.markusressel.mkdocseditor.feature.uploads.ui
 import android.content.res.Resources
 import androidx.annotation.StringRes
 import de.markusressel.mkdocseditor.R
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFile
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingRegistrations
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingState
 import de.markusressel.mkdocseditor.feature.uploads.domain.SendStagedFiles
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 
+/**
+ * why the server rejected an own file. A malformed one names the field the server found wrong, which
+ * [StagedUpload.message] holds for the reason [ReservationReason.INVALID]
+ */
+internal fun rejectionText(resources: Resources, upload: StagedUpload): String {
+    val field = upload.message
+    return if (upload.reason == ReservationReason.INVALID && !field.isNullOrBlank()) {
+        resources.getString(R.string.upload_reason_invalid_field, field)
+    } else {
+        resources.getString(rejectionTextRes(upload.reason))
+    }
+}
+
 /** why the server rejected a file, see docs/offline-resources.md section 13 in the backend */
 @StringRes
 internal fun rejectionTextRes(reason: String?): Int = when (reason) {
     ReservationReason.TOO_LARGE -> R.string.upload_reason_too_large
+    ReservationReason.INVALID -> R.string.upload_reason_invalid
     ReservationReason.INVALID_NAME, ReservationReason.BLOCKED -> R.string.upload_reason_invalid_name
     ReservationReason.PAGE_DELETED -> R.string.upload_reason_page_deleted
     ReservationReason.PARENT_IS_FILE -> R.string.upload_reason_parent_is_file

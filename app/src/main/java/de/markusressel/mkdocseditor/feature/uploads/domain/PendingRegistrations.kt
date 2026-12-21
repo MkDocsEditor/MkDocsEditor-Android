@@ -229,6 +229,12 @@ internal class PendingRegistrations(
                     current.revision != sent.revision -> current
                     // it registers again with the page
                     result.reason == ReservationReason.PAGE_REJECTED -> current
+                    // a bug of this app: the same item would get the same answer again
+                    result.reason == ReservationReason.INVALID -> {
+                        Timber.e { "The server found ${sent.reservationId} malformed, field ${result.field}: ${result.message}" }
+                        // the field is what the user can report, see rejectionText
+                        current.copy(state = StagedState.Rejected, reason = result.reason, message = result.field ?: result.message)
+                    }
                     else -> current.copy(state = StagedState.Rejected, reason = result.reason, message = result.message)
                 }
             }

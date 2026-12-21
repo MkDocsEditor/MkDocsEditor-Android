@@ -141,6 +141,20 @@ class PendingRegistrationsTest {
     }
 
     @Test
+    fun `a malformed file is rejected with the field the server names`() = runTest {
+        stage("a")
+        api.register = { item ->
+            ReservationResultModel(item.reservationId, ReservationState.REJECTED, reason = "invalid", message = "bad", field = "size")
+        }
+
+        gate(backgroundScope).awaitRegistered(owner)
+
+        assertEquals(StagedState.Rejected, store.get("a")!!.state)
+        assertEquals("invalid", store.get("a")!!.reason)
+        assertEquals("size", store.get("a")!!.message)
+    }
+
+    @Test
     fun `without an answer the gate opens after 10 seconds, and stays open until a reset`() = runTest {
         stage("a")
         val never = CompletableDeferred<Unit>()

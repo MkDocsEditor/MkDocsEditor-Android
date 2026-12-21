@@ -189,6 +189,8 @@
     <string name="upload_reason_missing">Its copy on this device is gone.</string>
     <string name="upload_reason_conflict">The server has another file under this upload.</string>
     <string name="upload_reason_other">The server refused it.</string>
+    <string name="upload_reason_invalid">The app sent it in a form the server does not take. This is a bug in the app, please report it.</string>
+    <string name="upload_reason_invalid_field">The app sent it in a form the server does not take (field: %1$s). This is a bug in the app, please report it.</string>
     <string name="pending_waiting_from">Waiting for upload from %1$s (%2$s)</string>
     <string name="pending_waiting_from_account">Waiting for upload from %1$s</string>
     <string name="pending_waiting">Waiting for upload</string>

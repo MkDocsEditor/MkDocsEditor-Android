@@ -18,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import de.markusressel.mkdocseditor.R
@@ -25,7 +26,7 @@ import de.markusressel.mkdocseditor.feature.theme.MkDocsEditorTheme
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
-import de.markusressel.mkdocseditor.feature.uploads.ui.rejectionTextRes
+import de.markusressel.mkdocseditor.feature.uploads.ui.rejectionText
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import de.markusressel.mkdocseditor.util.compose.CombinedPreview
 
@@ -56,7 +57,7 @@ internal fun RejectedUploadNotice(
                 text = stringResource(R.string.upload_rejected_title, upload.name),
                 style = MaterialTheme.typography.titleSmall,
             )
-            Text(text = stringResource(rejectionTextRes(upload.reason)), style = MaterialTheme.typography.bodyMedium)
+            Text(text = rejectionText(LocalResources.current, upload), style = MaterialTheme.typography.bodyMedium)
             if (rejected.size > 1) {
                 Text(
                     text = pluralStringResource(R.plurals.upload_rejected_more, rejected.size - 1, rejected.size - 1),

@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import de.markusressel.mkdocseditor.feature.uploads.domain.OtherAccountFiles
 import androidx.compose.ui.unit.dp
@@ -41,7 +42,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
-import de.markusressel.mkdocseditor.feature.uploads.ui.rejectionTextRes
+import de.markusressel.mkdocseditor.feature.uploads.ui.rejectionText
 import de.markusressel.mkdocseditor.util.compose.CombinedPreview
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import java.util.Date
@@ -280,7 +281,7 @@ private fun UploadCard(
 private fun stateText(upload: StagedUpload, now: Long): String {
     val context = LocalContext.current
     return when {
-        upload.needsUser -> stringResource(rejectionTextRes(upload.reason))
+        upload.needsUser -> rejectionText(LocalResources.current, upload)
         upload.retriesLater -> stringResource(R.string.uploads_state_busy)
         upload.retryAt > now ->
             stringResource(R.string.uploads_state_error, DateFormat.getTimeFormat(context).format(Date(upload.retryAt)))

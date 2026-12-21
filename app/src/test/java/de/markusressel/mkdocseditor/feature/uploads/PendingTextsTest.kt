@@ -3,10 +3,14 @@ package de.markusressel.mkdocseditor.feature.uploads
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
+import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFile
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingState
 import de.markusressel.mkdocseditor.feature.uploads.ui.pendingLabel
 import de.markusressel.mkdocseditor.feature.uploads.ui.pendingPlaceholder
+import de.markusressel.mkdocseditor.feature.uploads.ui.rejectionText
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -42,6 +46,23 @@ class PendingTextsTest {
         )
         assertEquals("Upload from Anna stopped. It was not sent for too long.", pendingLabel(resources, file(PendingState.Expired)))
         assertEquals("Upload failed", pendingLabel(resources, file(PendingState.Failed, own = true)))
+    }
+
+    @Test
+    fun `an own file the server found malformed names the field to report`() {
+        val upload = StagedUpload(
+            reservationId = "a", owner = UploadOwner("host:1", "anna"), path = "a.png", sha256 = "00", size = 1,
+            mimeType = "image/png", state = StagedState.Rejected, reason = ReservationReason.INVALID, message = "size",
+        )
+        assertEquals(
+            "The app sent it in a form the server does not take (field: size). This is a bug in the app, please report it.",
+            rejectionText(resources, upload),
+        )
+        assertEquals(
+            "The app sent it in a form the server does not take. This is a bug in the app, please report it.",
+            rejectionText(resources, upload.copy(message = null)),
+        )
+        assertEquals("It is too large for the server.", rejectionText(resources, upload.copy(reason = ReservationReason.TOO_LARGE)))
     }
 
     @Test
