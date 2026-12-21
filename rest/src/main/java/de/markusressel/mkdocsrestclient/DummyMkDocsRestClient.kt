@@ -16,6 +16,7 @@ import de.markusressel.mkdocsrestclient.dashboard.PinsModel
 import de.markusressel.mkdocsrestclient.reference.AuthorshipModel
 import com.github.kittinunf.fuel.core.FuelError
 import com.github.kittinunf.result.Result
+import com.github.kittinunf.result.map
 import de.markusressel.mkdocsrestclient.document.DocumentModel
 import de.markusressel.mkdocsrestclient.mkdocs.MkDocsConfigModel
 import de.markusressel.mkdocsrestclient.qr.QrCodeModel
@@ -252,6 +253,13 @@ class DummyMkDocsRestClient : IMkDocsRestClient {
             Result.success("This is the content of resource ${it.name}".encodeToByteArray())
         } ?: Result.error(FuelError.wrap(Exception("Resource not found")))
     }
+
+    override suspend fun downloadResourceTo(
+        id: String,
+        target: java.io.File,
+        onProgress: (doneBytes: Long, totalBytes: Long) -> Unit,
+    ): Result<java.io.File, FuelError> =
+        downloadResource(id, onProgress).map { bytes -> target.also { it.writeBytes(bytes) } }
 
     override suspend fun renameResource(
         id: String,

@@ -33,7 +33,10 @@ internal class CompleteStagedUpload(
         resourceStore: ResourceStore,
     ) : this(
         store = store,
-        keepFile = { id, modtime, name, file -> resourceStore.current().copy(id, modtime, ResourceVariant.Original(name), file) },
+        keepFile = { id, modtime, name, file ->
+            // the page shows it right away
+            resourceStore.current().copy(id, modtime, ResourceVariant.Original(name), file, shown = System.currentTimeMillis())
+        },
         keepPreview = { id, modtime, bytes -> previewFileCache.put(id, modtime, bytes) },
     )
 

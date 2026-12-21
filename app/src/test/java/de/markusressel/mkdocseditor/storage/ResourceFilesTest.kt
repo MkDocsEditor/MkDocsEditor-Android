@@ -25,11 +25,11 @@ class ResourceFilesTest {
 
     @Test
     fun `a version is kept under its id and modification time, and a new version drops the old one`() {
-        files.write("a", Date(1), original("a.png"), byteArrayOf(1))
+        files.write("a", Date(1), original("a.png"), byteArrayOf(1), shown = now)
         assertTrue(files.has("a", Date(1), original("a.png")))
         assertEquals(File(root, "a@1/a.png"), files.file("a", Date(1), original("a.png")))
 
-        files.write("a", Date(2), original("a.png"), byteArrayOf(2))
+        files.write("a", Date(2), original("a.png"), byteArrayOf(2), shown = now)
 
         assertFalse(files.has("a", Date(1), original("a.png")), "the old version would pass for the new one")
         assertTrue(files.has("a", Date(2), original("a.png")))
@@ -37,9 +37,9 @@ class ResourceFilesTest {
 
     @Test
     fun `an id that is the start of another one does not drop its files`() {
-        files.write("12", Date(1), original("x"), byteArrayOf(1))
-        files.write("123", Date(1), original("y"), byteArrayOf(1))
-        files.write("12", Date(2), original("x"), byteArrayOf(1))
+        files.write("12", Date(1), original("x"), byteArrayOf(1), shown = now)
+        files.write("123", Date(1), original("y"), byteArrayOf(1), shown = now)
+        files.write("12", Date(2), original("x"), byteArrayOf(1), shown = now)
 
         assertTrue(files.has("123", Date(1), original("y")))
     }
@@ -47,7 +47,7 @@ class ResourceFilesTest {
     @Test
     fun `a still of a large image is kept next to where the original would be`() {
         val still = ResourceVariant.Still(ResourceVariant.THUMBNAIL_PX)
-        files.write("big", Date(5), still, byteArrayOf(1, 2))
+        files.write("big", Date(5), still, byteArrayOf(1, 2), shown = now)
 
         assertEquals(File(root, "big@5/thumb-1024"), files.file("big", Date(5), still))
         assertFalse(files.has("big", Date(5), original("big.jpg")))
@@ -55,16 +55,16 @@ class ResourceFilesTest {
 
     @Test
     fun `above the budget the files shown least recently go first`() {
-        files.write("old", Date(1), original("o"), ByteArray(40))
+        files.write("old", Date(1), original("o"), ByteArray(40), shown = now)
         now += 10 * 60_000
-        files.write("shown", Date(1), original("s"), ByteArray(40))
+        files.write("shown", Date(1), original("s"), ByteArray(40), shown = now)
         now += 10 * 60_000
-        files.write("new", Date(1), original("n"), ByteArray(40))
+        files.write("new", Date(1), original("n"), ByteArray(40), shown = now)
         now += 10 * 60_000
         files.markShown("old", Date(1))
 
         budget = 120
-        files.write("next", Date(1), original("x"), ByteArray(40))
+        files.write("next", Date(1), original("x"), ByteArray(40), shown = now)
 
         assertTrue(files.has("old", Date(1), original("o")), "shown just now")
         assertFalse(files.has("shown", Date(1), original("s")), "not shown since it was kept")
@@ -75,9 +75,9 @@ class ResourceFilesTest {
 
     @Test
     fun `files to keep stay while making room, even above the budget`() {
-        files.write("a", Date(1), original("a"), ByteArray(60))
+        files.write("a", Date(1), original("a"), ByteArray(60), shown = now)
         now += 10 * 60_000
-        files.write("b", Date(1), original("b"), ByteArray(60))
+        files.write("b", Date(1), original("b"), ByteArray(60), shown = now)
 
         assertFalse(files.evict(50, keep = setOf(ResourceFiles.keyOf("a", Date(1)))))
 
@@ -87,9 +87,9 @@ class ResourceFilesTest {
 
     @Test
     fun `showing a file again and again writes its time only every few minutes`() {
-        files.write("a", Date(1), original("a"), ByteArray(10))
+        files.write("a", Date(1), original("a"), ByteArray(10), shown = now)
         now += 1_000
-        files.write("b", Date(1), original("b"), ByteArray(10))
+        files.write("b", Date(1), original("b"), ByteArray(10), shown = now)
         now += 60_000
         files.markShown("a", Date(1))
         now += 60_000
@@ -103,7 +103,7 @@ class ResourceFilesTest {
 
     @Test
     fun `the time a file was shown does not count as its size`() {
-        files.write("a", Date(1), original("a"), ByteArray(10))
+        files.write("a", Date(1), original("a"), ByteArray(10), shown = now)
         now += 10 * 60_000
         files.markShown("a", Date(1))
 
@@ -111,8 +111,29 @@ class ResourceFilesTest {
     }
 
     @Test
+    fun `the total follows writes, new versions and evictions without reading the disk again`() {
+        files.write("a", Date(1), original("a"), ByteArray(10), shown = now)
+        assertEquals(10, files.totalBytes())
+        files.write("a", Date(2), original("a"), ByteArray(30), shown = now)
+        assertEquals(30, files.totalBytes())
+        files.write("b", Date(1), original("b"), ByteArray(5), shown = now)
+        files.evict(5, keep = setOf(ResourceFiles.keyOf("b", Date(1))))
+        assertEquals(5, files.totalBytes())
+        assertEquals(5, ResourceFiles(root, { null }).totalBytes(), "as on the disk")
+    }
+
+    @Test
+    fun `a removed directory takes no more files`() {
+        val incoming = files.incoming().apply { writeBytes(ByteArray(3)) }
+        ResourceFiles.remove(root)
+
+        assertEquals(null, files.moveIn("late", Date(1), original("l"), incoming, shown = now))
+        assertFalse(root.exists(), "a download that ended after the server was removed")
+    }
+
+    @Test
     fun `clearing drops everything`() {
-        files.write("a", Date(1), original("a"), ByteArray(10))
+        files.write("a", Date(1), original("a"), ByteArray(10), shown = now)
         files.clear()
 
         assertEquals(0, files.totalBytes())

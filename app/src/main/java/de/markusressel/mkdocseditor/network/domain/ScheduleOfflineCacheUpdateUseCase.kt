@@ -19,8 +19,18 @@ class ScheduleOfflineCacheUpdateUseCase @Inject constructor(
      */
     operator fun invoke() {
         WorkManager.getInstance(context).enqueueOfflineSync()
+        schedulePrefetch(replace = false)
+    }
+
+    /**
+     * Another server or account is selected: a prefetch for the one before ends without downloading more, so one for
+     * this one starts over
+     */
+    fun afterScopeChange() = schedulePrefetch(replace = true)
+
+    private fun schedulePrefetch(replace: Boolean) {
         if (ResourceBudget.of(preferencesHolder.offlineFilesBudget.persistedValue.value).prefetch) {
-            PrefetchResourcesWorker.schedule(context, preferencesHolder.offlineFilesMobileData.persistedValue.value)
+            PrefetchResourcesWorker.schedule(context, preferencesHolder.offlineFilesMobileData.persistedValue.value, replace)
         }
     }
 }

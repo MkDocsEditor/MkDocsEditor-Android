@@ -19,6 +19,7 @@ import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurre
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.MigrateBackendBasicAuthUseCase
 import de.markusressel.mkdocseditor.feature.preferences.data.KutePreferencesHolder
 import de.markusressel.mkdocseditor.feature.theme.domain.ApplyThemeUseCase
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WikiScope
 import de.markusressel.mkdocseditor.network.domain.ScheduleOfflineCacheUpdateUseCase
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import kotlinx.coroutines.MainScope
@@ -60,6 +61,9 @@ class App : Application(), Configuration.Provider, SingletonImageLoader.Factory 
 
     @Inject
     internal lateinit var unsyncedChangesScheduler: UnsyncedChangesScheduler
+
+    @Inject
+    internal lateinit var wikiScope: WikiScope
 
     @Inject
     internal lateinit var stagedFilesScheduler: StagedFilesScheduler
@@ -157,6 +161,13 @@ class App : Application(), Configuration.Provider, SingletonImageLoader.Factory 
                 scheduleOfflineCacheUpdateUseCase()
             }.onFailure {
                 Timber.e(it) { "Failed to schedule offline cache update" }
+            }
+        }
+        // the files of another server or account
+        MainScope().launch {
+            wikiScope.scopeChanges.collect {
+                runCatching { scheduleOfflineCacheUpdateUseCase.afterScopeChange() }
+                    .onFailure { Timber.e(it) { "Failed to schedule the prefetch of files" } }
             }
         }
     }

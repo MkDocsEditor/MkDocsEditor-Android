@@ -3,6 +3,7 @@
 package de.markusressel.mkdocseditor.feature.preferences.data
 
 import android.content.Context
+import com.github.ajalt.timberkt.Timber
 import com.mikepenz.iconics.typeface.library.materialdesigniconic.MaterialDesignIconic
 import de.markusressel.commons.android.material.toast
 import de.markusressel.kutepreferences.core.persistence.KutePreferenceDataProvider
@@ -27,6 +28,7 @@ import de.markusressel.mkdocseditor.storage.ResourceBudget
 import de.markusressel.mkdocseditor.storage.ResourceStore
 import de.markusressel.mkdocseditor.ui.IconHandler
 import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -92,7 +94,10 @@ class KutePreferencesHolder @Inject constructor(
             ),
             defaultValue = R.string.offline_files_budget_1000_value,
             dataProvider = dataProvider,
-            onPreferenceChangedListener = { _, new -> reschedulePrefetch(budget = new) })
+            onPreferenceChangedListener = { _, new ->
+                applyBudget(new)
+                reschedulePrefetch(budget = new)
+            })
     }
 
     /** prefetching files also without Wi-Fi */
@@ -115,6 +120,18 @@ class KutePreferencesHolder @Inject constructor(
             defaultValue = false,
             dataProvider = dataProvider,
             onPreferenceChangedListener = { _, _ -> reschedulePrefetch() })
+    }
+
+    /** a smaller budget drops files at once, not only with the next prefetch, which may wait for Wi-Fi */
+    private fun applyBudget(value: String) {
+        val bytes = ResourceBudget.of(value).bytes ?: return
+        MainScope().launch(Dispatchers.IO) {
+            try {
+                resourceStore.get().current().evict(bytes)
+            } catch (e: Exception) {
+                Timber.e(e) { "Could not apply the new space for files" }
+            }
+        }
     }
 
     /**

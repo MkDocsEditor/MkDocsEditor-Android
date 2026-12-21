@@ -6,6 +6,8 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Date
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** The forms in which a file of the server is kept on the device */
 sealed class ResourceVariant {
@@ -35,11 +37,15 @@ sealed class ResourceVariant {
 /**
  * The files of the server kept on this device for one server and account (docs/offline-resources.md section 18 in the
  * backend): what was opened, shown in the preview or prefetched. Each version of a file has its own directory
- * `<id>@<modtime>`, so a file that changed on the server is never taken for the new version; writing a version drops
+ * `<id>@<modtime>`, so a file that changed on the server is never taken for the new version; keeping a version drops
  * the older ones.
  *
  * Above the budget the files shown least recently go first. The time a file was last shown is kept in a file of its
- * own in the version's directory, because Android does not keep access times reliably.
+ * own in the version's directory, because Android does not keep access times reliably; prefetched files that were
+ * never shown have none and go first.
+ *
+ * Downloads go into a file of [incoming] outside the lock and are moved in when complete. All instances for one
+ * directory share a lock, and a directory removed with [remove] takes no files any more.
  *
  * @param root the directory of this scope
  * @param budgetBytes how much may be kept, null for no limit
@@ -49,7 +55,10 @@ class ResourceFiles(
     private val budgetBytes: () -> Long?,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    private val lock = Any()
+    private val lock: Any = locks.getOrPut(root.absolutePath) { Any() }
+
+    /** all bytes kept, read from the disk once, then kept up to date; guarded by [lock] */
+    private var total: Long? = null
 
     /** the file of a version, which need not exist */
     fun file(id: String, modtime: Date, variant: ResourceVariant): File =
@@ -58,34 +67,73 @@ class ResourceFiles(
     /** whether a version of a file is kept */
     fun has(id: String, modtime: Date, variant: ResourceVariant): Boolean = file(id, modtime, variant).isFile
 
+    /** a new file to download into, outside the lock; [moveIn] takes it, or the caller deletes it */
+    fun incoming(): File {
+        val directory = File(root, INCOMING)
+        directory.mkdirs()
+        return File(directory, UUID.randomUUID().toString())
+    }
+
     /**
-     * Keeps a version of a file, replacing it at once, so a kill while writing never leaves half a file behind. Older
-     * versions of the file go, and above the budget the files shown least recently.
+     * Keeps a complete file as a version, replacing it at once, so a kill while writing never leaves half a file
+     * behind. Older versions of the file go, and above the budget the files shown least recently.
      *
+     * @param source a file of [incoming]; it is moved, or deleted when the directory was removed meanwhile
+     * @param shown when the file was shown, null for not shown (prefetched)
      * @param keep versions that must stay while making room, see [evict]
+     * @return the kept file, null when the directory was removed meanwhile
      */
-    fun write(id: String, modtime: Date, variant: ResourceVariant, data: ByteArray, keep: Set<String> = emptySet()): File =
-        put(id, modtime, variant, keep) { temporary -> temporary.writeBytes(data) }
-
-    /** as [write], from a file */
-    fun copy(id: String, modtime: Date, variant: ResourceVariant, source: File, keep: Set<String> = emptySet()): File =
-        put(id, modtime, variant, keep) { temporary ->
-            Files.copy(source.toPath(), temporary.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }
-
-    private fun put(id: String, modtime: Date, variant: ResourceVariant, keep: Set<String>, fill: (File) -> Unit): File {
+    fun moveIn(
+        id: String,
+        modtime: Date,
+        variant: ResourceVariant,
+        source: File,
+        shown: Long?,
+        keep: Set<String> = emptySet(),
+    ): File? {
         val key = keyOf(id, modtime)
         val target = file(id, modtime, variant)
-        synchronized(lock) {
-            target.parentFile?.mkdirs()
-            val temporary = File(target.parentFile, ".${target.name}.tmp")
-            fill(temporary)
-            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-            if (!File(target.parentFile, SHOWN_FILE).exists()) writeShown(target.parentFile!!, now())
-            dropOlderVersions(id, key)
-            budgetBytes()?.let { evict(it, keep + key) }
+        try {
+            synchronized(lock) {
+                if (root.absolutePath in removed) return null
+                val directory = target.parentFile!!
+                directory.mkdirs()
+                val sizeBefore = if (target.isFile) target.length() else 0L
+                val added = source.length()
+                Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                if (shown != null) writeShown(directory, shown)
+                val dropped = dropOlderVersions(id, key)
+                total = total?.let { it + added - sizeBefore - dropped }
+                budgetBytes()?.let { evict(it, keep + key) }
+                return target
+            }
+        } finally {
+            if (source.exists() && !source.delete()) Timber.w { "Could not delete the download ${source.name}" }
         }
-        return target
+    }
+
+    /** as [moveIn], from bytes in memory; for stills and small files */
+    fun write(id: String, modtime: Date, variant: ResourceVariant, data: ByteArray, shown: Long?, keep: Set<String> = emptySet()): File? {
+        val incoming = incoming()
+        try {
+            incoming.writeBytes(data)
+        } catch (e: IOException) {
+            incoming.delete()
+            throw e
+        }
+        return moveIn(id, modtime, variant, incoming, shown, keep)
+    }
+
+    /** as [moveIn], from a copy of a file that stays where it is */
+    fun copy(id: String, modtime: Date, variant: ResourceVariant, source: File, shown: Long?, keep: Set<String> = emptySet()): File? {
+        val incoming = incoming()
+        try {
+            Files.copy(source.toPath(), incoming.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } catch (e: IOException) {
+            incoming.delete()
+            throw e
+        }
+        return moveIn(id, modtime, variant, incoming, shown, keep)
     }
 
     /**
@@ -102,7 +150,7 @@ class ResourceFiles(
     }
 
     /** all bytes kept */
-    fun totalBytes(): Long = synchronized(lock) { versions().sumOf { sizeOf(it) } }
+    fun totalBytes(): Long = synchronized(lock) { currentTotal() }
 
     /**
      * Drops the versions shown least recently until at most [budgetBytes] are kept
@@ -111,28 +159,39 @@ class ResourceFiles(
      * @return whether the budget is met
      */
     fun evict(budgetBytes: Long, keep: Set<String> = emptySet()): Boolean = synchronized(lock) {
-        val versions = versions().map { Triple(it, sizeOf(it), shownAt(it)) }
-        var total = versions.sumOf { it.second }
-        if (total <= budgetBytes) return true
-        for ((directory, size, _) in versions.filter { it.first.name !in keep }.sortedBy { it.third }) {
-            if (!directory.deleteRecursively()) Timber.w { "Could not delete the kept file ${directory.name}" }
-            total -= size
-            if (total <= budgetBytes) break
+        var current = currentTotal()
+        if (current <= budgetBytes) return true
+        // only when over the budget: this reads the time of every version
+        val candidates = versions().filter { it.name !in keep }.map { Triple(it, sizeOf(it), shownAt(it)) }.sortedBy { it.third }
+        for ((directory, size, _) in candidates) {
+            if (!directory.deleteRecursively()) {
+                Timber.w { "Could not delete the kept file ${directory.name}" }
+                continue
+            }
+            current -= size
+            if (current <= budgetBytes) break
         }
-        total <= budgetBytes
+        total = current
+        current <= budgetBytes
     }
 
     /** drops everything kept */
     fun clear() = synchronized(lock) {
-        if (!root.deleteRecursively()) Timber.w { "Could not delete all kept files in $root" }
+        versions().forEach { if (!it.deleteRecursively()) Timber.w { "Could not delete the kept file ${it.name}" } }
+        total = null
     }
 
-    private fun dropOlderVersions(id: String, key: String) {
-        root.listFiles { file -> file.name.startsWith("$id@") && file.name != key }
-            ?.forEach { if (!it.deleteRecursively()) Timber.w { "Could not delete the old version ${it.name}" } }
-    }
+    private fun currentTotal(): Long = total ?: versions().sumOf { sizeOf(it) }.also { total = it }
 
-    private fun versions(): List<File> = root.listFiles { file -> file.isDirectory }.orEmpty().toList()
+    /** @return the bytes dropped */
+    private fun dropOlderVersions(id: String, key: String): Long =
+        root.listFiles { file -> file.name.startsWith("$id@") && file.name != key }.orEmpty().sumOf { old ->
+            val size = sizeOf(old)
+            if (old.deleteRecursively()) size else 0L.also { Timber.w { "Could not delete the old version ${old.name}" } }
+        }
+
+    private fun versions(): List<File> =
+        root.listFiles { file -> file.isDirectory && !file.name.startsWith(".") }.orEmpty().toList()
 
     private fun sizeOf(directory: File): Long =
         directory.listFiles { file -> file.name != SHOWN_FILE }.orEmpty().sumOf { it.length() }
@@ -161,9 +220,25 @@ class ResourceFiles(
         const val MAX_ORIGINAL_BYTES = 10L * 1000 * 1000
 
         private const val SHOWN_FILE = ".shown"
+        private const val INCOMING = ".incoming"
         private const val SHOWN_RESOLUTION_MS = 5 * 60_000L
+
+        private val locks = ConcurrentHashMap<String, Any>()
+        private val removed = ConcurrentHashMap.newKeySet<String>()
 
         /** the directory of a version; ids are at most 64 characters of `[0-9a-z-]` (docs/stable-ids.md) */
         fun keyOf(id: String, modtime: Date): String = "$id@${modtime.time}"
+
+        /**
+         * Deletes the directory of a scope that is gone for good (a removed server), so that a download that ends
+         * afterwards does not bring it back
+         */
+        fun remove(root: File) {
+            val path = root.absolutePath
+            synchronized(locks.getOrPut(path) { Any() }) {
+                removed += path
+                if (!root.deleteRecursively()) Timber.w { "Could not delete all kept files in $root" }
+            }
+        }
     }
 }

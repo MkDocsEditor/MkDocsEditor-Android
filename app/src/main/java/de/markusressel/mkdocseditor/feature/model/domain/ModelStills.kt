@@ -57,7 +57,9 @@ internal class ModelStills(
                 files.file(resource.id, resource.modtime, STILL).takeIf { it.isFile }?.readBytes()
                     ?.also { files.markShown(resource.id, resource.modtime) }
             },
-            keep = { resource, bytes -> resourceStore.current().write(resource.id, resource.modtime, STILL, bytes) },
+            keep = { resource, bytes ->
+                resourceStore.current().write(resource.id, resource.modtime, STILL, bytes, shown = System.currentTimeMillis())
+            },
         )
 
     /** the OpenSCAD files whose still the server confirmed on this screen */

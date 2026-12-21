@@ -16,6 +16,8 @@ import de.markusressel.mkdocseditor.feature.preferences.data.KutePreferencesHold
 import de.markusressel.mkdocseditor.storage.PrefetchOutcome
 import de.markusressel.mkdocseditor.storage.PrefetchResources
 import de.markusressel.mkdocseditor.storage.ResourceStore
+import de.markusressel.mkdocseditor.storage.prefetchFrom
+import com.github.kittinunf.result.map
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import kotlinx.coroutines.CancellationException
 
@@ -57,28 +59,22 @@ internal class PrefetchResourcesWorker @AssistedInject constructor(
 
     private suspend fun work(): PrefetchOutcome {
         val budget = resourceStore.budget()
-        if (!budget.prefetch) return PrefetchOutcome.Skipped
         val files = resourceStore.current()
-        val resources = restClient.getLinkedResources().fold(
-            success = { it.resources },
-            failure = { error ->
-                when (error.response.statusCode) {
-                    // not signed in, or a server without the list
-                    401, 403, 404 -> return PrefetchOutcome.Skipped
-                    else -> throw error
-                }
+        return prefetchFrom(
+            budget = budget,
+            list = { restClient.getLinkedResources().map { it.resources } },
+            prefetch = { resources ->
+                PrefetchResources(
+                    files = files,
+                    budget = budget,
+                    allKinds = preferencesHolder.offlineFilesAllKinds.persistedValue.value,
+                    // into a file as it arrives: a large video would not fit into memory
+                    downloadOriginal = { resource, target -> restClient.downloadResourceTo(resource.id, target).get() },
+                    downloadStill = { resource, size -> restClient.getResourceThumbnail(resource.id, size).get().bytes },
+                    stillSelected = { resourceStore.current() === files },
+                ).run(resources)
             },
         )
-        return PrefetchResources(
-            files = files,
-            budget = budget,
-            allKinds = preferencesHolder.offlineFilesAllKinds.persistedValue.value,
-            downloadOriginal = { restClient.downloadResource(it.id).get() },
-            downloadStill = { resource, size ->
-                restClient.getResourceThumbnail(resource.id, size).get().bytes
-            },
-            stillSelected = { resourceStore.current() === files },
-        ).run(resources)
     }
 
     companion object {

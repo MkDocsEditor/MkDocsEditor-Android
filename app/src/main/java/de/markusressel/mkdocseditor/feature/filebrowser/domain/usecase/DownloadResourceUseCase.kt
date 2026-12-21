@@ -2,12 +2,16 @@ package de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase
 
 import de.markusressel.mkdocseditor.feature.common.data.TransferProgress
 import de.markusressel.mkdocseditor.feature.common.data.percentSteps
+import com.github.ajalt.timberkt.Timber
+import de.markusressel.mkdocseditor.storage.ResourceFiles
 import de.markusressel.mkdocseditor.storage.ResourceStore
 import de.markusressel.mkdocseditor.storage.ResourceVariant
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.nio.file.Path
 import java.util.Date
 import javax.inject.Inject
@@ -18,10 +22,15 @@ import javax.inject.Singleton
  * prefetched as a still is downloaded here in full.
  */
 @Singleton
-class DownloadResourceUseCase @Inject constructor(
+class DownloadResourceUseCase internal constructor(
     private val restClient: IMkDocsRestClient,
-    private val resourceStore: ResourceStore,
+    /** the files of the selected server and account */
+    private val currentFiles: () -> ResourceFiles,
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
+    @Inject
+    constructor(restClient: IMkDocsRestClient, resourceStore: ResourceStore) : this(restClient, resourceStore::current)
+
     /**
      * A version kept on the device is used without a download. Cancelling the coroutine ends the download.
      *
@@ -36,25 +45,33 @@ class DownloadResourceUseCase @Inject constructor(
         onProgress: (TransferProgress) -> Unit = {},
         orStored: Boolean = true,
     ): Path {
-        val files = resourceStore.current()
+        val files = currentFiles()
         val variant = ResourceVariant.Original(name)
         val stored = files.file(resourceId, modtime, variant)
         if (withContext(Dispatchers.IO) { stored.isFile }) {
             withContext(Dispatchers.IO) { files.markShown(resourceId, modtime) }
             return stored.toPath()
         }
+        // into a file as it arrives: a large video would not fit into memory
+        val incoming = withContext(Dispatchers.IO) { files.incoming() }
         return try {
             val progress = TransferProgress.start(name, upload = false)
             onProgress(progress)
-            val data = restClient.downloadResource(resourceId, percentSteps { done, total ->
+            restClient.downloadResourceTo(resourceId, incoming, percentSteps { done, total ->
                 onProgress(progress.copy(doneBytes = done, totalBytes = total))
             }).get()
-            withContext(Dispatchers.IO) { files.write(resourceId, modtime, variant, data) }.toPath()
+            val kept = withContext(Dispatchers.IO) { files.moveIn(resourceId, modtime, variant, incoming, shown = now()) }
+                ?: throw IOException("The files of this server were removed meanwhile")
+            kept.toPath()
         } catch (ex: CancellationException) {
             throw ex
         } catch (ex: Exception) {
             if (orStored && stored.isFile) return stored.toPath()
             throw ex
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) {
+                if (incoming.exists() && !incoming.delete()) Timber.w { "Could not delete the download ${incoming.name}" }
+            }
         }
     }
 }

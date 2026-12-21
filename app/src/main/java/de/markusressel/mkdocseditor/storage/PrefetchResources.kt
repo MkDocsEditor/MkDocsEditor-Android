@@ -29,9 +29,10 @@ enum class PrefetchOutcome {
  * - 3D models as their still;
  * - other kinds only with [allKinds].
  *
- * The files of newer pages stay while making room; above the budget, the files shown least recently go first.
+ * The files of newer pages stay while making room; above the budget, the files shown least recently go first. A file
+ * larger than the whole budget is left out. Prefetched files do not count as shown.
  *
- * @param downloadOriginal the file as it is; throws when it fails
+ * @param downloadOriginal writes the file as it is into the given file, as it arrives; throws when it fails
  * @param downloadStill a still the server renders, with its edge in pixels; throws when it fails
  * @param stillSelected false once another server or account is selected: the files would land in the wrong place
  */
@@ -39,7 +40,7 @@ class PrefetchResources(
     private val files: ResourceFiles,
     private val budget: ResourceBudget,
     private val allKinds: Boolean,
-    private val downloadOriginal: suspend (LinkedResourceModel) -> ByteArray,
+    private val downloadOriginal: suspend (LinkedResourceModel, target: java.io.File) -> Unit,
     private val downloadStill: suspend (LinkedResourceModel, sizePx: Int) -> ByteArray,
     private val stillSelected: () -> Boolean,
 ) {
@@ -61,16 +62,23 @@ class PrefetchResources(
             }
             // a still is small, its size is known after the download
             val expected = if (variant is ResourceVariant.Original) resource.filesize else 0L
+            // it would push out everything else, and still not fit
+            if (limit != null && expected > limit) continue
             if (limit != null && total + expected > limit) {
-                if (expected > limit || !files.evict(limit - expected, keep)) return PrefetchOutcome.Full
+                if (!files.evict(limit - expected, keep)) return PrefetchOutcome.Full
                 total = files.totalBytes()
             }
             if (!stillSelected()) return PrefetchOutcome.Skipped
-            val bytes = try {
+            val incoming = files.incoming()
+            try {
                 when (variant) {
-                    is ResourceVariant.Original -> downloadOriginal(resource)
-                    is ResourceVariant.Still -> downloadStill(resource, variant.sizePx)
+                    is ResourceVariant.Original -> downloadOriginal(resource, incoming)
+                    is ResourceVariant.Still -> incoming.writeBytes(downloadStill(resource, variant.sizePx))
                 }
+                failuresInARow = 0
+                if (!stillSelected()) return PrefetchOutcome.Skipped
+                keep += key
+                files.moveIn(resource.id, resource.modtime, variant, incoming, shown = null, keep = keep) ?: return PrefetchOutcome.Skipped
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -79,11 +87,9 @@ class PrefetchResources(
                 // offline, or the server is gone: the rest would fail too
                 if (++failuresInARow >= MAX_FAILURES_IN_A_ROW) return PrefetchOutcome.SomeFailed
                 continue
+            } finally {
+                if (incoming.exists() && !incoming.delete()) Timber.w { "Could not delete the download ${incoming.name}" }
             }
-            failuresInARow = 0
-            if (!stillSelected()) return PrefetchOutcome.Skipped
-            keep += key
-            files.write(resource.id, resource.modtime, variant, bytes, keep)
             total = files.totalBytes()
             if (limit != null && total > limit) return PrefetchOutcome.Full
         }
@@ -102,4 +108,28 @@ class PrefetchResources(
         private const val KIND_IMAGE = "image"
         internal const val MAX_FAILURES_IN_A_ROW = 3
     }
+}
+
+/**
+ * One run of prefetch: reads the list of the server and hands it to [prefetch]
+ *
+ * @param list `GET /references/resources/`
+ */
+internal suspend fun prefetchFrom(
+    budget: ResourceBudget,
+    list: suspend () -> com.github.kittinunf.result.Result<List<LinkedResourceModel>, com.github.kittinunf.fuel.core.FuelError>,
+    prefetch: suspend (List<LinkedResourceModel>) -> PrefetchOutcome,
+): PrefetchOutcome {
+    if (!budget.prefetch) return PrefetchOutcome.Skipped
+    val resources = list().fold(
+        success = { it },
+        failure = { error ->
+            when (error.response.statusCode) {
+                // not signed in, or a server without the list
+                401, 403, 404 -> return PrefetchOutcome.Skipped
+                else -> throw error
+            }
+        },
+    )
+    return prefetch(resources)
 }

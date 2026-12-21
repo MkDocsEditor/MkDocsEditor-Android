@@ -291,6 +291,22 @@ class RequestManager(
     }
 
     /**
+     * Downloads a file into [target] as it arrives. Cancelling the coroutine ends the download; [target] may then hold a
+     * part of the file.
+     *
+     * @param onProgress the bytes received so far and the size of the file, on a network thread
+     */
+    suspend fun downloadTo(
+        url: String,
+        target: File,
+        onProgress: (doneBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    ): Result<File, FuelError> {
+        val request = createRequest(url = url, method = Method.GET, kind = RequestKind.Transfer)
+        request.responseProgress(onProgress)
+        return awaitInterruptible { request.response(FileDeserializer(target)).third }
+    }
+
+    /**
      * Downloads a file, or only asks whether it changed when [cached] has an ETag: on 304 it returns [cached]. A file
      * larger than [maxBytes] fails with [ResponseTooLargeException].
      */

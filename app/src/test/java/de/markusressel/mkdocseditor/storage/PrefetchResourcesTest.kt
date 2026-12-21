@@ -1,14 +1,19 @@
 package de.markusressel.mkdocseditor.storage
 
+import com.github.kittinunf.fuel.core.FuelError
+import com.github.kittinunf.fuel.core.Response
+import com.github.kittinunf.result.Result
 import de.markusressel.mkdocsrestclient.reference.LinkedResourceModel
 import kotlinx.coroutines.test.runTest
 import java.io.File
 import java.io.IOException
+import java.net.URL
 import java.nio.file.Files
 import java.util.Date
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -33,10 +38,10 @@ class PrefetchResourcesTest {
             files = files,
             budget = budget,
             allKinds = allKinds,
-            downloadOriginal = { resource ->
+            downloadOriginal = { resource, target ->
                 if (resource.id in failing) throw IOException("offline")
                 originals += resource.id
-                ByteArray(resource.filesize.toInt())
+                target.writeBytes(ByteArray(resource.filesize.toInt()))
             },
             downloadStill = { resource, size ->
                 if (resource.id in failing) throw IOException("offline")
@@ -76,7 +81,7 @@ class PrefetchResourcesTest {
 
     @Test
     fun `files on the device already are not downloaded again`() = runTest {
-        files.write("small", Date(1), ResourceVariant.Original("small.jpg"), ByteArray(100))
+        files.write("small", Date(1), ResourceVariant.Original("small.jpg"), ByteArray(100), shown = now)
 
         prefetch().run(listOf(image("small")))
 
@@ -85,7 +90,7 @@ class PrefetchResourcesTest {
 
     @Test
     fun `the files of newer pages fill the budget, older files nobody looked at make room`() = runTest {
-        files.write("unrelated", Date(1), ResourceVariant.Original("u.jpg"), ByteArray(100))
+        files.write("unrelated", Date(1), ResourceVariant.Original("u.jpg"), ByteArray(100), shown = now)
 
         val outcome = prefetch(ResourceBudget(250, prefetch = true)).run(listOf(image("newest"), image("newer"), image("old")))
 
@@ -96,9 +101,58 @@ class PrefetchResourcesTest {
     }
 
     @Test
+    fun `a file larger than the whole budget is left out, the others still come`() = runTest {
+        val outcome = prefetch(ResourceBudget(250, prefetch = true), allKinds = true).run(
+            listOf(LinkedResourceModel(id = "video", name = "v.mp4", filesize = 1000, modtime = Date(1), kind = "video"), image("after"))
+        )
+
+        assertEquals(PrefetchOutcome.Complete, outcome)
+        assertEquals(listOf("after"), originals)
+    }
+
+    @Test
+    fun `prefetched files do not count as shown, so a file the user looked at stays longer`() = runTest {
+        files.write("viewed", Date(1), ResourceVariant.Original("viewed.jpg"), ByteArray(100), shown = now)
+        now += 60 * 60_000
+        prefetch().run(listOf(image("prefetched")))
+
+        files.evict(100)
+
+        assertTrue(files.has("viewed", Date(1), ResourceVariant.Original("viewed.jpg")))
+        assertFalse(files.has("prefetched", Date(1), ResourceVariant.Original("prefetched.jpg")))
+    }
+
+    @Test
+    fun `nothing is left behind of a failed download`() = runTest {
+        failing += "a"
+        prefetch().run(listOf(image("a")))
+
+        assertEquals(emptyList(), File(root, ".incoming").listFiles().orEmpty().toList())
+    }
+
+    @Test
+    fun `a run reads the list of the server, and skips without one`() = runTest {
+        val on = ResourceBudget(null, prefetch = true)
+        var ran: List<LinkedResourceModel>? = null
+        val run: suspend (List<LinkedResourceModel>) -> PrefetchOutcome = { ran = it; PrefetchOutcome.Complete }
+
+        assertEquals(PrefetchOutcome.Complete, prefetchFrom(on, { Result.success(listOf(image("a"))) }, run))
+        assertEquals(listOf("a"), ran?.map { it.id })
+
+        for (status in listOf(401, 403, 404)) {
+            assertEquals(PrefetchOutcome.Skipped, prefetchFrom(on, { Result.error(httpError(status)) }, run), "HTTP $status")
+        }
+        assertEquals(PrefetchOutcome.Skipped, prefetchFrom(ResourceBudget(1, prefetch = false), { error("not asked") }, run))
+        assertFailsWith<FuelError> { prefetchFrom(on, { Result.error(httpError(500)) }, run) }
+    }
+
+    private fun httpError(status: Int) =
+        FuelError.wrap(RuntimeException("HTTP $status"), Response(url = URL("http://localhost/"), statusCode = status))
+
+    @Test
     fun `a smaller budget drops files at the start`() = runTest {
-        files.write("a", Date(1), ResourceVariant.Original("a.jpg"), ByteArray(100))
-        files.write("b", Date(1), ResourceVariant.Original("b.jpg"), ByteArray(100))
+        files.write("a", Date(1), ResourceVariant.Original("a.jpg"), ByteArray(100), shown = now)
+        files.write("b", Date(1), ResourceVariant.Original("b.jpg"), ByteArray(100), shown = now)
 
         prefetch(ResourceBudget(150, prefetch = true)).run(emptyList())
 

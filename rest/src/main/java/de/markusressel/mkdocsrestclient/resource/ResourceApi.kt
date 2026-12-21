@@ -44,6 +44,18 @@ interface ResourceApi {
     ): Result<ByteArray, FuelError>
 
     /**
+     * Downloads a resource into [target] as it arrives, for files of any size. Cancelling the coroutine ends the
+     * download; [target] may then hold a part of the file.
+     *
+     * @param onProgress the bytes received so far and the size of the file, on a network thread
+     */
+    suspend fun downloadResourceTo(
+        id: String,
+        target: java.io.File,
+        onProgress: (doneBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    ): Result<java.io.File, FuelError>
+
+    /**
      * A PNG still of a resource the server can show: a 3D model (.stl, .scad), from servers with model previews.
      *
      * @param size the edge of the image in pixels
