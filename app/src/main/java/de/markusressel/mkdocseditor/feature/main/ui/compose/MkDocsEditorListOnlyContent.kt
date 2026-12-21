@@ -9,6 +9,7 @@ import cafe.adriel.voyager.transitions.SlideTransition
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.FileBrowserScreen
 import de.markusressel.mkdocseditor.feature.main.data.OpenJoinedDocument
 import de.markusressel.mkdocseditor.feature.main.data.OpenRequestedDocument
+import de.markusressel.mkdocseditor.feature.main.data.OpenRequestedResource
 import de.markusressel.mkdocseditor.feature.main.data.ShowRequestedFolder
 
 @Composable
@@ -20,6 +21,7 @@ internal fun MkDocsEditorListOnlyContent(
             ShowRequestedFolder(navigator)
             OpenJoinedDocument(navigator)
             OpenRequestedDocument(navigator)
+            OpenRequestedResource(navigator)
             SlideTransition(navigator)
         }
     }

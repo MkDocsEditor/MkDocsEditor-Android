@@ -92,7 +92,6 @@ class EditorTopBarActionsTest {
             TopAppBarAction.CodeEditor.MenuDivider,
             TopAppBarAction.CodeEditor.ShareLinkAction,
             TopAppBarAction.CodeEditor.PrintAction,
-            TopAppBarAction.CodeEditor.ShowInBrowserAction,
             TopAppBarAction.CodeEditor.RenameAction,
             TopAppBarAction.CodeEditor.MoveAction,
             TopAppBarAction.CodeEditor.PinAction,

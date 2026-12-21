@@ -11,7 +11,8 @@ import javax.inject.Singleton
 /**
  * The optional API features of the selected server (`features` of `GET /server-info/`, see `ServerFeature`), and its
  * upload limit. The answer is kept for the app's lifetime, so a page opened offline still shows what the server had
- * once it was reached.
+ * once it was reached. The web client it names is stored with the server, for links into it also after a restart
+ * offline.
  */
 @Singleton
 internal class ServerFeatures @Inject constructor(
@@ -33,6 +34,8 @@ internal class ServerFeatures @Inject constructor(
         known[backend.baseUrl]?.let { return it }
         return try {
             val info = authRepository.serverInfo(backend)
+            // a server that does not know its web client keeps the one found at onboarding
+            info.webClientUrl?.takeIf { it.isNotBlank() }?.let { backends.setWebClientUrl(backend.id, it) }
             Known(info.features.toSet(), info.maxUploadBytes?.takeIf { it > 0 }).also { known[backend.baseUrl] = it }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e

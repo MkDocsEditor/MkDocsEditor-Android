@@ -6,7 +6,7 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionData
 import java.util.Date
 
 internal fun documentData(id: String, name: String = id) =
-    DocumentData(0, id, name, 0, Date(0), "", null, false)
+    DocumentData(0, id, name, 0, Date(0), null, false)
 
 internal fun resourceData(id: String, name: String = id) =
     ResourceData(0, id, name, 0, Date(0), false)

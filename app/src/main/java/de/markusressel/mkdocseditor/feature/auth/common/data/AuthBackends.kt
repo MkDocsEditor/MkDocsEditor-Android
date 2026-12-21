@@ -7,7 +7,6 @@ import dagger.hilt.components.SingletonComponent
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfigRepository
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendServerConfig
-import de.markusressel.mkdocseditor.feature.backendconfig.common.data.MkDocsWebConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.baseUrl
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.LoginHintStore
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.toBackendConfig
@@ -37,6 +36,9 @@ interface AuthBackends {
      * and selects it. Used by the connect link and the "Server address" onboarding.
      */
     suspend fun connect(setup: ServerSetup): BackendConfig
+
+    /** stores the web client the server names in `GET /server-info/` */
+    suspend fun setWebClientUrl(id: Long, webClientUrl: String)
 
     fun usernameHint(id: Long): String?
 
@@ -89,15 +91,16 @@ data class ParsedBackendUrl(
  * @param backendUrl the API base URL
  * @param name the user's name for it, else [suggestedName]
  * @param suggestedName the instance name from /server-info/
+ * @param webClientUrl the web client of the server, when known
  */
 data class ServerSetup(
     val backendUrl: String,
     val suggestedName: String? = null,
     val name: String? = null,
     val description: String? = null,
-    val wikiUrl: String? = null,
+    val webClientUrl: String? = null,
 ) {
-    override fun toString() = "ServerSetup(backendUrl=$backendUrl, name=${name ?: suggestedName}, wikiUrl=$wikiUrl)"
+    override fun toString() = "ServerSetup(backendUrl=$backendUrl, name=${name ?: suggestedName}, webClientUrl=$webClientUrl)"
 }
 
 /**
@@ -112,14 +115,15 @@ internal object BackendConfigPlanner {
     fun plan(existing: List<BackendConfig>, setup: ServerSetup): BackendConfig? {
         val url = ParsedBackendUrl.parse(setup.backendUrl) ?: return null
         val server = BackendServerConfig(domain = url.host, port = url.port, useSsl = url.useSsl)
-        val wiki = setup.wikiUrl?.let(ParsedBackendUrl::parse)?.let { MkDocsWebConfig(domain = it.host, port = it.port, useSsl = it.useSsl) }
+        val webClientUrl = setup.webClientUrl?.takeIf { it.isNotBlank() }
 
         val match = existing.firstOrNull { it.serverConfig?.baseUrl == server.baseUrl }
         if (match != null) {
             return match.copy(
                 name = setup.name?.takeIf { it.isNotBlank() } ?: match.name,
                 description = setup.description?.takeIf { it.isNotBlank() } ?: match.description,
-                mkDocsWebConfig = match.mkDocsWebConfig ?: wiki,
+                // the server's word is newer than the stored one
+                webClientUrl = webClientUrl ?: match.webClientUrl,
             )
         }
 
@@ -134,8 +138,8 @@ internal object BackendConfigPlanner {
             name = name,
             description = setup.description?.trim().orEmpty(),
             serverConfig = server,
-            mkDocsWebConfig = wiki,
             isSelected = false,
+            webClientUrl = webClientUrl,
         )
     }
 }
@@ -163,6 +167,8 @@ internal class DefaultAuthBackends @Inject constructor(
     }
 
     override suspend fun select(config: BackendConfig) = repository.selectBackendConfig(config)
+
+    override suspend fun setWebClientUrl(id: Long, webClientUrl: String) = repository.updateWebClientUrl(id, webClientUrl)
 
     override fun usernameHint(id: Long): String? = loginHintStore.username(id)
 

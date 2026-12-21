@@ -284,7 +284,6 @@
     <string name="file_browser_resources_headline">Resources</string>
 
     <string name="refresh">Refresh</string>
-    <string name="open_in_browser">Open in browser</string>
     <string name="more_actions">More</string>
     <string name="follow_user">Follow %1$s</string>
     <string name="online_agent">%1$s (agent of %2$s)</string>
@@ -431,7 +430,6 @@
     <string name="account_manage_servers">Manage servers</string>
     <string name="server_edit_title">Edit server</string>
     <string name="server_address">Server address</string>
-    <string name="server_web_address">Web client address</string>
     <string name="server_address_invalid">This doesn\'t look like an address, for example https://wiki.example.com</string>
     <string name="server_save_failed">The server could not be saved.</string>
     <string name="server_delete">Remove server</string>

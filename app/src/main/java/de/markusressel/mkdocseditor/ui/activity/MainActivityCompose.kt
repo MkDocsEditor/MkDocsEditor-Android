@@ -53,6 +53,8 @@ import de.markusressel.mkdocseditor.BuildConfig
 import de.markusressel.mkdocseditor.feature.main.ui.DevicePosture
 import de.markusressel.mkdocseditor.feature.main.ui.compose.MainScreen
 import de.markusressel.mkdocseditor.feature.notifications.domain.OpenNotifiedDocumentUseCase
+import de.markusressel.mkdocseditor.feature.common.data.WebClientLinks
+import de.markusressel.mkdocseditor.feature.main.domain.OpenWebClientLinkUseCase
 import de.markusressel.mkdocseditor.feature.main.ui.isBookPosture
 import de.markusressel.mkdocseditor.feature.main.ui.isSeparating
 import de.markusressel.mkdocseditor.feature.theme.MkDocsEditorTheme
@@ -110,6 +112,9 @@ class MainActivityCompose : AppCompatActivity() {
 
     @Inject
     internal lateinit var openNotifiedDocument: OpenNotifiedDocumentUseCase
+
+    @Inject
+    internal lateinit var openWebClientLink: OpenWebClientLinkUseCase
 
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -184,7 +189,10 @@ class MainActivityCompose : AppCompatActivity() {
         }
         if (intent?.action != Intent.ACTION_VIEW) return
         val data = intent.dataString ?: return
-        if (AuthLinkParser.parse(data) != null || ConnectLinkParser.isConnectLink(data) || JoinLinkParser.parse(data) != null ||
+        val webClientTarget = WebClientLinks.parse(data)
+        if (webClientTarget != null) {
+            lifecycleScope.launch { openWebClientLink(webClientTarget) }
+        } else if (AuthLinkParser.parse(data) != null || ConnectLinkParser.isConnectLink(data) || JoinLinkParser.parse(data) != null ||
             QrLink.parse(data) != null
         ) {
             pendingAuthLink.open(data)

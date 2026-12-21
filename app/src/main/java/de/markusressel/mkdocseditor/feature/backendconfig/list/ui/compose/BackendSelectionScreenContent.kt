@@ -19,7 +19,6 @@ import de.markusressel.mkdocseditor.BuildConfig
 import de.markusressel.mkdocseditor.feature.auth.onboarding.ui.ConnectServerViewModel
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendServerConfig
-import de.markusressel.mkdocseditor.feature.backendconfig.common.data.MkDocsWebConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.list.ui.BackendSelectionViewModel
 import de.markusressel.mkdocseditor.feature.common.ui.compose.ExpandableFab
 import de.markusressel.mkdocseditor.feature.common.ui.compose.TabContentScaffold
@@ -97,11 +96,6 @@ private fun BackendSelectionScreenContentPreview() {
                         isSelected = true,
                         serverConfig = BackendServerConfig(
                             domain = "mkdocksrest.backend.com",
-                            port = 443,
-                            useSsl = true,
-                        ),
-                        mkDocsWebConfig = MkDocsWebConfig(
-                            domain = "mkdocksweb.backend.com",
                             port = 443,
                             useSsl = true,
                         ),

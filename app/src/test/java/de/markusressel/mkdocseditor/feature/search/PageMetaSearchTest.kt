@@ -55,7 +55,7 @@ class PageMetaSearchTest {
     @Test
     fun `a page that asks not to be searched shows no excerpts of its text`() {
         val content = DocumentContentData(0, 0, "The router is in the hall", 0, 1f, 0f, 0f)
-        val page = DocumentData(0, "d1", "setup", 0, Date(0), "", content, isOfflineAvailable = true)
+        val page = DocumentData(0, "d1", "setup", 0, Date(0), content, isOfflineAvailable = true)
         assertEquals("The router is in the hall", page.searchableText)
         assertEquals("", page.copy(searchExclude = true).searchableText)
         assertEquals(0, SearchExcerpts.find(page.copy(searchExclude = true).searchableText, "router").matchCount)

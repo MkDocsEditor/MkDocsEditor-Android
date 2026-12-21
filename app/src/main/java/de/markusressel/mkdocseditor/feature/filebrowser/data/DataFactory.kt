@@ -31,7 +31,6 @@ class DataFactory @Inject constructor(
             name = name,
             filesize = filesize,
             modtime = modtime,
-            url = url,
             content = content.target.toDocumentContentData(),
             isOfflineAvailable = content.target != null,
             title = title,

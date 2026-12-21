@@ -12,7 +12,6 @@ import de.markusressel.mkdocseditor.extensions.common.android.launch
 import de.markusressel.mkdocseditor.feature.auth.common.data.ParsedBackendUrl
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendServerConfig
-import de.markusressel.mkdocseditor.feature.backendconfig.common.data.MkDocsWebConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WaitingForSync
 import de.markusressel.mkdocseditor.feature.uploads.domain.WaitingForSyncCounter
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.displayAddress
@@ -76,9 +75,7 @@ internal class BackendConfigEditViewModel @Inject constructor(
                 is UiEvent.NameChanged -> edit { it.copy(name = event.text) }
                 is UiEvent.DescriptionChanged -> edit { it.copy(description = event.text) }
                 is UiEvent.AddressChanged -> edit { it.copy(address = event.text) }
-                is UiEvent.WebAddressChanged -> edit { it.copy(webAddress = event.text) }
 
-                is UiEvent.AdvancedToggled -> _uiState.update { it.copy(advancedExpanded = !it.advancedExpanded) }
                 is UiEvent.MessageShown -> _uiState.update { it.copy(message = null) }
 
                 is UiEvent.SaveClicked -> save()
@@ -121,7 +118,6 @@ internal class BackendConfigEditViewModel @Inject constructor(
         val state = uiState.value
         val config = state.config ?: return
         val url = ParsedBackendUrl.parse(state.address) ?: return
-        val webUrl = state.webAddress.takeIf { it.isNotBlank() }?.let { ParsedBackendUrl.parse(it) ?: return }
         try {
             val saved = config.copy(
                 name = state.name.trim(),
@@ -132,14 +128,6 @@ internal class BackendConfigEditViewModel @Inject constructor(
                     port = url.port,
                     useSsl = url.useSsl,
                 ),
-                mkDocsWebConfig = webUrl?.let {
-                    MkDocsWebConfig(
-                        id = config.mkDocsWebConfig?.id ?: 0,
-                        domain = it.host,
-                        port = it.port,
-                        useSsl = it.useSsl,
-                    )
-                },
             )
             saveBackendConfigUseCase(saved)
             draft = null
@@ -207,13 +195,11 @@ internal class BackendConfigEditViewModel @Inject constructor(
         data object SignOutClicked : UiEvent()
         data object SignOutConfirmed : UiEvent()
         data object SignOutDismissed : UiEvent()
-        data object AdvancedToggled : UiEvent()
         data object MessageShown : UiEvent()
 
         data class NameChanged(val text: String) : UiEvent()
         data class DescriptionChanged(val text: String) : UiEvent()
         data class AddressChanged(val text: String) : UiEvent()
-        data class WebAddressChanged(val text: String) : UiEvent()
     }
 
     /**
@@ -226,9 +212,7 @@ internal class BackendConfigEditViewModel @Inject constructor(
         val name: String = "",
         val description: String = "",
         val address: String = "",
-        val webAddress: String = "",
         val signedInUsername: String? = null,
-        val advancedExpanded: Boolean = false,
         val confirmingDelete: Boolean = false,
         val unsyncedPagesOnDelete: Int = 0,
         val stagedFilesOnDelete: Int = 0,
@@ -237,10 +221,9 @@ internal class BackendConfigEditViewModel @Inject constructor(
         @param:StringRes val message: Int? = null,
     ) {
         val addressIsValid: Boolean get() = ParsedBackendUrl.parse(address) != null
-        val webAddressIsValid: Boolean get() = webAddress.isBlank() || ParsedBackendUrl.parse(webAddress) != null
-        val canSave: Boolean get() = config != null && name.isNotBlank() && addressIsValid && webAddressIsValid
+        val canSave: Boolean get() = config != null && name.isNotBlank() && addressIsValid
 
-        override fun toString() = "UiState(name=$name, address=$address, webAddress=$webAddress)"
+        override fun toString() = "UiState(name=$name, address=$address)"
     }
 
     internal sealed class BackendEditEvent {
@@ -258,5 +241,4 @@ internal fun BackendConfigEditViewModel.UiState.withConfig(config: BackendConfig
     name = config.name,
     description = config.description,
     address = config.serverConfig?.run { displayAddress(domain, port, useSsl) }.orEmpty(),
-    webAddress = config.mkDocsWebConfig?.run { displayAddress(domain, port, useSsl) }.orEmpty(),
 )

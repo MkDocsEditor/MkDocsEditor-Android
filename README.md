@@ -122,10 +122,11 @@ documents. The code works once and for 5 minutes.
 
 Without the web client at hand, open the app and enter the **Server address**: the address of
 the web client (like `wiki.example.com`) or of the backend. The app finds the backend, also
-under `/api/` of the web client's host, and the server's name and the wiki on its own; name and description are under
+under `/api/` of the web client's host, and the server's name on its own; name and description are under
 **Advanced**. Then sign in with a passkey or your password; password managers
 like Bitwarden fill in and save the login. Invite, setup and reset links from the web client
-open in the app, too.
+open in the app, too, and so do its links to pages, folders and files (`/document/<id>`,
+`/section/<id>`, `/resource/<id>`), like the header link of a printed page.
 
 For the links to open the app directly (Android App Links), the web client's host must serve
 `/.well-known/assetlinks.json` for the app, see `docs/auth.md` of the backend.

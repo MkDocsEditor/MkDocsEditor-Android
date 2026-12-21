@@ -3,7 +3,6 @@ package de.markusressel.mkdocseditor.feature.auth.onboarding
 import de.markusressel.mkdocseditor.feature.auth.backendConfig
 import de.markusressel.mkdocseditor.feature.auth.common.data.BackendConfigPlanner
 import de.markusressel.mkdocseditor.feature.auth.common.data.ServerSetup
-import de.markusressel.mkdocseditor.feature.backendconfig.common.data.MkDocsWebConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.baseUrl
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -12,15 +11,15 @@ import kotlin.test.assertNull
 class BackendConfigPlannerTest {
 
     @Test
-    fun `a new server gets its instance name, port, SSL and wiki from discovery`() {
+    fun `a new server gets its instance name, port, SSL and web client from discovery`() {
         val config = BackendConfigPlanner.plan(
             emptyList(),
-            ServerSetup(backendUrl = "https://backend.wiki.example.com/", suggestedName = "Markus' Wiki", wikiUrl = "https://wiki.example.com"),
+            ServerSetup(backendUrl = "https://backend.wiki.example.com/", suggestedName = "Markus' Wiki", webClientUrl = "https://wiki.example.com/"),
         )!!
         assertEquals(0L, config.id)
         assertEquals("Markus' Wiki", config.name)
         assertEquals("https://backend.wiki.example.com:443/", config.serverConfig!!.baseUrl)
-        assertEquals(MkDocsWebConfig(domain = "wiki.example.com", port = 443, useSsl = true), config.mkDocsWebConfig)
+        assertEquals("https://wiki.example.com/", config.webClientUrl)
     }
 
     @Test
@@ -39,11 +38,11 @@ class BackendConfigPlannerTest {
         )
         val config = BackendConfigPlanner.plan(
             existing,
-            ServerSetup(backendUrl = "https://backend.wiki.example.com", suggestedName = "Server name", wikiUrl = "https://wiki.example.com"),
+            ServerSetup(backendUrl = "https://backend.wiki.example.com", suggestedName = "Server name", webClientUrl = "https://wiki.example.com/"),
         )!!
         assertEquals(7L, config.id)
         assertEquals("My wiki", config.name)
-        assertEquals("wiki.example.com", config.mkDocsWebConfig?.domain, "fills in a missing wiki")
+        assertEquals("https://wiki.example.com/", config.webClientUrl, "takes the web client the server names")
     }
 
     @Test

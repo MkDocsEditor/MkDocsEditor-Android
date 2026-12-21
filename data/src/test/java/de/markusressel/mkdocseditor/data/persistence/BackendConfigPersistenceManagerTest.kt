@@ -21,7 +21,6 @@ class BackendConfigPersistenceManagerTest : PersistenceTestBase() {
             boxStore,
             auths,
             BackendServerConfigPersistenceManager(boxStore),
-            MkdDocsWebConfigPersistenceManager(boxStore),
         )
     }
 

@@ -144,7 +144,7 @@ class FileBrowserContentTest {
         composeRule.onNodeWithContentDescription("Activity shown to nobody").assertExists()
     }
 
-    private fun page(name: String) = DocumentData(0, "d-$name", name, 0, java.util.Date(), "", null, false)
+    private fun page(name: String) = DocumentData(0, "d-$name", name, 0, java.util.Date(), null, false)
 
     @Test
     fun `a page with a setting of its own is marked, even when it is everyone`() {

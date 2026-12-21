@@ -8,7 +8,7 @@ import kotlin.test.assertNull
 class WikiTreeTest {
 
     companion object {
-        fun doc(id: String, name: String) = DocumentData(0, id, name, 0, Date(0), "$name/", null, false)
+        fun doc(id: String, name: String) = DocumentData(0, id, name, 0, Date(0), null, false)
         fun res(id: String, name: String) = ResourceData(0, id, name, 0, Date(0), false)
         fun section(
             id: String,

@@ -22,21 +22,14 @@ data class BackendServerConfigEntity(
 )
 
 @Entity
-data class MkDocsWebConfigEntity(
-    @Id var entityId: Long = 0,
-    var domain: String = "",
-    var port: Int = 0,
-    var useSsl: Boolean = false,
-)
-
-@Entity
 data class BackendConfigEntity(
     @Id var entityId: Long = 0,
     @Unique var name: String = "",
     var description: String = "",
     var isSelected: Boolean = false,
+    /** the web client of the server (`webClientUrl` of `GET /server-info/`), null while it is not known */
+    var webClientUrl: String? = null,
 ) {
     lateinit var serverConfig: ToOne<BackendServerConfigEntity>
     lateinit var authConfig: ToOne<UserPasswordAuthConfigEntity>
-    lateinit var mkDocsWebConfig: ToOne<MkDocsWebConfigEntity>
 }

@@ -35,7 +35,6 @@ class ConnectServerViewModelTest {
         DiscoveredServer(
             backendUrl = "https://backend.wiki.example.com/",
             info = info,
-            wikiUrl = "https://wiki.example.com",
             webClientUrl = "https://edit.wiki.example.com/",
         )
     )
@@ -69,7 +68,7 @@ class ConnectServerViewModelTest {
         assertEquals(listOf("edit.wiki.example.com"), asked)
         val config = backends.configs.single()
         assertEquals("Markus' Wiki", config.name)
-        assertEquals("wiki.example.com", config.mkDocsWebConfig?.domain)
+        assertEquals("https://edit.wiki.example.com/", config.webClientUrl)
         assertEquals(config.id, backends.selectedId)
         assertEquals(ConnectServerEvent.OpenLogin(config.id), events.single())
     }

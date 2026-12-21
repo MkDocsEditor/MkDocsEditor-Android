@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
@@ -97,8 +98,8 @@ internal class MainViewModel @Inject constructor(
             }
         }
         launch {
-            // a document from a notification opens on top of the file browser
-            mainNavigationRequests.documentToOpen.filterNotNull().collect {
+            // a document from a notification or a link, and a file from a link, open on top of the file browser
+            merge(mainNavigationRequests.documentToOpen.filterNotNull(), mainNavigationRequests.resourceToOpen.filterNotNull()).collect {
                 getCurrentBackendConfigFlowUseCase().first()?.let { config -> updateNavItems(config) }
                 _fileBrowserRequests.send(Unit)
             }

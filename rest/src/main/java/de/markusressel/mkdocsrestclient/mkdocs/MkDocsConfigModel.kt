@@ -25,12 +25,8 @@ data class MkDocsConfigModel(
     val siteAuthor: String,
     @Json(name = "site_description")
     val siteDescription: String,
-    @Json(name = "site_dir")
-    val siteDir: String,
     @Json(name = "site_name")
     val siteName: String,
-    @Json(name = "site_url")
-    val siteUrl: String,
 
     @Json(name = "theme")
     val theme: MkDocsConfigThemeModel,

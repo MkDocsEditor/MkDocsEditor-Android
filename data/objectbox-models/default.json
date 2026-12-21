@@ -5,7 +5,7 @@
   "entities": [
     {
       "id": "1:5232764248578190389",
-      "lastPropertyId": "8:8522458317875095964",
+      "lastPropertyId": "9:3650788672426374973",
       "name": "BackendConfigEntity",
       "properties": [
         {
@@ -48,12 +48,9 @@
           "relationTarget": "UserPasswordAuthConfigEntity"
         },
         {
-          "id": "7:5158304835400043258",
-          "name": "mkDocsWebConfigId",
-          "indexId": "4:2628553225420407535",
-          "type": 11,
-          "flags": 520,
-          "relationTarget": "MkDocsWebConfigEntity"
+          "id": "9:3650788672426374973",
+          "name": "webClientUrl",
+          "type": 9
         }
       ],
       "relations": []
@@ -190,11 +187,6 @@
           "type": 10
         },
         {
-          "id": "7:4514795691621417752",
-          "name": "url",
-          "type": 9
-        },
-        {
           "id": "8:3816925323318827939",
           "name": "parentSectionId",
           "indexId": "9:8503363873347292794",
@@ -243,35 +235,6 @@
         {
           "id": "16:8059766189822353716",
           "name": "searchExclude",
-          "type": 1
-        }
-      ],
-      "relations": []
-    },
-    {
-      "id": "5:6178998657988909974",
-      "lastPropertyId": "4:8740471100009460681",
-      "name": "MkDocsWebConfigEntity",
-      "properties": [
-        {
-          "id": "1:1962548543377896348",
-          "name": "entityId",
-          "type": 6,
-          "flags": 1
-        },
-        {
-          "id": "2:1988646596295156777",
-          "name": "domain",
-          "type": 9
-        },
-        {
-          "id": "3:8899801976870595383",
-          "name": "port",
-          "type": 5
-        },
-        {
-          "id": "4:8740471100009460681",
-          "name": "useSsl",
           "type": 1
         }
       ],
@@ -616,12 +579,21 @@
   "lastSequenceId": "0:0",
   "modelVersion": 5,
   "modelVersionParserMinimum": 5,
-  "retiredEntityUids": [],
+  "retiredEntityUids": [
+    6178998657988909974
+  ],
   "retiredIndexUids": [
-    8308307037444076770
+    8308307037444076770,
+    2628553225420407535
   ],
   "retiredPropertyUids": [
-    8522458317875095964
+    8522458317875095964,
+    1962548543377896348,
+    1988646596295156777,
+    8899801976870595383,
+    8740471100009460681,
+    5158304835400043258,
+    4514795691621417752
   ],
   "retiredRelationUids": [],
   "version": 1

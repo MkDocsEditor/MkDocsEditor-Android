@@ -135,7 +135,7 @@ internal class JoinLinkViewModel @Inject constructor(
         val found = server ?: return null
         val link = link ?: return null
         val config = known(found) ?: backends.connect(
-            ServerSetup(backendUrl = found.backendUrl, suggestedName = found.displayName, wikiUrl = found.wikiUrl)
+            ServerSetup(backendUrl = found.backendUrl, suggestedName = found.displayName, webClientUrl = found.webClientUrl)
         )
         pendingJoin.remember(JoinTarget(config.id, link.documentId, link.from, link.instance))
         return config

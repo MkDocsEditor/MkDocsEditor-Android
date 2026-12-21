@@ -8,13 +8,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
@@ -126,20 +122,6 @@ internal fun BackendConfigEditScreenContent(
                 )
             }
 
-            TextButton(onClick = { onUiEvent(UiEvent.AdvancedToggled) }) {
-                Icon(
-                    imageVector = if (uiState.advancedExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                    contentDescription = null,
-                )
-                Text(
-                    modifier = Modifier.padding(start = 8.dp),
-                    text = stringResource(R.string.onboarding_advanced),
-                )
-            }
-            if (uiState.advancedExpanded) {
-                AdvancedFields(uiState, onUiEvent)
-            }
-
             Button(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = uiState.canSave,
@@ -183,16 +165,6 @@ private fun ServerFields(uiState: UiState, onUiEvent: (UiEvent) -> Unit) {
 }
 
 @Composable
-private fun AdvancedFields(uiState: UiState, onUiEvent: (UiEvent) -> Unit) {
-    AddressField(
-        value = uiState.webAddress,
-        onValueChange = { onUiEvent(UiEvent.WebAddressChanged(it)) },
-        label = stringResource(R.string.server_web_address),
-        isError = !uiState.webAddressIsValid,
-    )
-}
-
-@Composable
 private fun AddressField(value: String, onValueChange: (String) -> Unit, label: String, isError: Boolean) {
     OutlinedTextField(
         modifier = Modifier.fillMaxWidth(),
@@ -224,7 +196,6 @@ private fun BackendConfigEditScreenContentPreview() {
                 description = "The wiki",
                 address = "https://domain.com",
                 signedInUsername = "markus",
-                advancedExpanded = true,
             ),
             onUiEvent = {},
         )

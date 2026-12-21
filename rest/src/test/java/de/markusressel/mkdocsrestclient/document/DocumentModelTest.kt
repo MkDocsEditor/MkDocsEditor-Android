@@ -57,4 +57,19 @@ class DocumentModelTest {
         assertNull(document.title)
         assertNull(document.meta)
     }
+
+    @Test
+    fun `the tree of a backend without the published site has no url and is read`() {
+        val tree = """
+            {"id": "root", "name": "docs", "subsections": [], "resources": [], "documents": [
+              {"type": "document", "id": "d1", "name": "setup", "filesize": 42, "modtime": "2026-11-06T10:00:00Z",
+               "path": "setup.md", "title": "Setup",
+               "meta": {"title": null, "description": null, "icon": null, "status": null, "tags": [], "searchExclude": false}}
+            ]}
+        """.trimIndent().toEntity<SectionModel>()
+
+        val document = tree.documents.single()
+        assertEquals("d1", document.id)
+        assertEquals("Setup", document.title)
+    }
 }

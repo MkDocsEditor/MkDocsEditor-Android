@@ -39,7 +39,8 @@
 
             <!--
                 Setup, invite, reset and connect links of the web client (docs/auth.md of the
-                backend): https://<client host>/invite#mdl_…, …/connect#<payload>. Verified App Links need
+                backend): https://<client host>/invite#mdl_…, …/connect#<payload>, and its links to
+                pages, folders and files. Verified App Links need
                 https://<client host>/.well-known/assetlinks.json listing this app.
             -->
             <intent-filter android:autoVerify="true">
@@ -58,6 +59,10 @@
                 <data android:pathPrefix="/join/" />
                 <!-- a QR code sticker on something in the house (docs/qr.md of the backend) -->
                 <data android:pathPrefix="/q/" />
+                <!-- a page, folder or file of the web client, like the header link of a printed page -->
+                <data android:pathPrefix="/document/" />
+                <data android:pathPrefix="/section/" />
+                <data android:pathPrefix="/resource/" />
             </intent-filter>
 
             <!-- fallback: mkdocseditor://invite#mdl_…, mkdocseditor://connect#<payload> -->

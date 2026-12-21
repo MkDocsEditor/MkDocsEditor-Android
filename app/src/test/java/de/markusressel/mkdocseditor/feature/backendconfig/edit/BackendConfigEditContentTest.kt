@@ -17,7 +17,6 @@ import de.markusressel.mkdocseditor.feature.backendconfig.edit.ui.BackendConfigE
 import de.markusressel.mkdocseditor.feature.backendconfig.edit.ui.BackendConfigEditViewModel.UiState
 import de.markusressel.mkdocseditor.feature.backendconfig.edit.ui.compose.BackendConfigEditScreenContent
 import de.markusressel.mkdocseditor.feature.auth.common.data.ParsedBackendUrl
-import de.markusressel.mkdocseditor.feature.editor.domain.hostWithPort
 import de.markusressel.mkdocseditor.feature.theme.MkDocsEditorTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -45,7 +44,6 @@ class BackendConfigEditContentTest {
         description = "",
         isSelected = true,
         serverConfig = null,
-        mkDocsWebConfig = null,
     )
 
     private fun show(state: UiState) {
@@ -104,13 +102,5 @@ class BackendConfigEditContentTest {
     fun `the usual port does not show`() {
         assertEquals("https://wiki.example.org", displayAddress("wiki.example.org", 443, true))
         assertEquals("", displayAddress("", 80, false))
-    }
-
-    @Test
-    fun `the web port is used, except the 80 of the old form with https`() {
-        assertEquals("a.org", hostWithPort("a.org", 443, true))
-        assertEquals("a.org", hostWithPort("a.org", 80, true))
-        assertEquals("a.org:8443", hostWithPort("a.org", 8443, true))
-        assertEquals("a.org:8000/wiki", hostWithPort("a.org/wiki", 8000, false))
     }
 }

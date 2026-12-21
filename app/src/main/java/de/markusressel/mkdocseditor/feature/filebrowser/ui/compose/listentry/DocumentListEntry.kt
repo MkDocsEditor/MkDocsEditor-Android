@@ -147,7 +147,6 @@ private fun DocumentListEntryPreview() {
                 name = "sample-file",
                 filesize = 1234,
                 modtime = Date(),
-                url = "https://example.com/sample-file.md",
                 content = null,
                 isOfflineAvailable = true,
                 title = "Getting started",

@@ -154,7 +154,6 @@ class DataRepository @Inject constructor(
             name = name,
             filesize = filesize,
             modtime = modtime,
-            url = url,
             title = title,
             metaTitle = meta?.title,
             description = meta?.description,

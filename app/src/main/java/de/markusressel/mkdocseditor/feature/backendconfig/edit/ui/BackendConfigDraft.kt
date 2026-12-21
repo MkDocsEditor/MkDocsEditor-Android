@@ -12,19 +12,16 @@ internal data class BackendConfigDraft(
     val name: String = "",
     val description: String = "",
     val address: String = "",
-    val webAddress: String = "",
 )
 
 internal fun BackendConfigEditViewModel.UiState.toDraft() = BackendConfigDraft(
     name = name,
     description = description,
     address = address,
-    webAddress = webAddress,
 )
 
 internal fun BackendConfigEditViewModel.UiState.withDraft(draft: BackendConfigDraft) = copy(
     name = draft.name,
     description = draft.description,
     address = draft.address,
-    webAddress = draft.webAddress,
 )
