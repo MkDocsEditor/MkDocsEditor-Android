@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.preview.PreviewResourceLoader
 import de.markusressel.mkdocseditor.feature.print.domain.FolderPrint
+import de.markusressel.mkdocseditor.feature.print.domain.PrintLinks
 import de.markusressel.mkdocseditor.feature.print.domain.PrintFolderUseCase
 import de.markusressel.mkdocseditor.feature.print.domain.PrintHeader
 import de.markusressel.mkdocseditor.feature.print.domain.UnavailablePage
@@ -58,7 +59,7 @@ class FolderPrinterTest {
         allPages = 1,
         subfolders = false,
         overPages = false,
-        wikiUrl = null,
+        links = PrintLinks.NONE,
         resourceLoader = PreviewResourceLoader { null },
         resources = AutoCloseable { closed += "s1" },
     )

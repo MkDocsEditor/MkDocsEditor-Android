@@ -7,6 +7,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.preview.PreviewResourceLoader
+import de.markusressel.mkdocseditor.feature.print.domain.PrintLinks
 import de.markusressel.mkdocseditor.feature.print.domain.PrintPage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,8 +46,7 @@ class PagePrinterTest {
         fileName = "pie",
         pagePath = "pie.md",
         changed = null,
-        url = null,
-        wikiUrl = null,
+        links = PrintLinks.NONE,
         resourceLoader = PreviewResourceLoader { null },
         resources = AutoCloseable { closed += documentId },
     )

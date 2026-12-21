@@ -13,8 +13,7 @@ import org.json.JSONObject
  * @param fileName the file name of the page without `.md`, for a job name when the title has no usable letters
  * @param pagePath the path of the page in the wiki (`a/b/page.md`), which its relative links start from
  * @param changed the last change, ISO 8601, null if unknown
- * @param url the published address of the page, null without a wiki address in the server settings
- * @param wikiUrl the published address of the wiki: links to other pages point there
+ * @param links where the header and links to other pages and files go
  * @param resourceLoader the images and stills of 3D models of the page
  * @param resources closed when the print has ended
  */
@@ -26,8 +25,7 @@ internal class PrintPage(
     val fileName: String,
     val pagePath: String,
     val changed: String?,
-    val url: String?,
-    val wikiUrl: String?,
+    val links: PrintLinks,
     val resourceLoader: PreviewResourceLoader,
     private val resources: AutoCloseable,
 ) : AutoCloseable {
@@ -40,11 +38,12 @@ internal class PrintPage(
             .put("title", title)
             .put("path", pagePath)
         changed?.let { header.put("changed", it) }
-        url?.let { header.put("url", it) }
+        // the header links to <web client>/document/<id>
+        header.put("id", documentId)
         val options = JSONObject()
             .put("header", header)
             .put("pagePath", pagePath)
-        wikiUrl?.let { options.put("wikiUrl", it) }
+        links.putInto(options)
         return options.toString()
     }
 
