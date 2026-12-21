@@ -90,7 +90,7 @@ internal class StagedFilesScheduler @Inject constructor(
 
     private suspend fun hasWaitingFiles(): Boolean = withContext(Dispatchers.IO) {
         val owner = owners.current()?.owner ?: return@withContext false
-        store.ofOwner(owner).any { it.state != StagedState.Rejected }
+        store.ofOwner(owner).any { it.state != StagedState.Rejected || it.retriesLater }
     }
 
     /** reads the final paths and ids of the own files, they change when a folder of them moves */

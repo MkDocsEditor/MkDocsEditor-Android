@@ -1,6 +1,7 @@
 package de.markusressel.mkdocseditor.feature.uploads.data
 
 import com.squareup.moshi.JsonClass
+import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 
 /**
  * The server and account a staged file belongs to. Only that account on that server registers and sends it, other
@@ -75,6 +76,9 @@ internal data class StagedUpload(
     val name: String get() = (finalPath ?: path).substringAfterLast('/')
 
     val isImage: Boolean get() = mimeType.startsWith("image/")
+
+    /** rejected because the server holds too many pending files right now: registers again later on its own */
+    val retriesLater: Boolean get() = state == StagedState.Rejected && reason == ReservationReason.QUOTA
 
     /** needs a new registration: the server learns about the change before the pages sync */
     fun restaged(): StagedUpload = copy(state = StagedState.Staged, revision = revision + 1)

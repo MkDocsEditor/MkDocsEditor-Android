@@ -128,7 +128,8 @@ internal class PendingRegistrations(
                 val status = answer.error.response.statusCode
                 if (status == 401) return RegistrationOutcome.SignedOut
                 if (status !in REFUSED_CALL) return RegistrationOutcome.Failed(answer.error)
-                // the server refused the whole call: one file must not keep the others from the server
+                // a malformed item or a body above the limit refuses the whole call: registered one by one, a bad
+                // file only rejects itself and never keeps the others from the server
                 Timber.e(answer.error) { "The server refused a registration of ${batch.size} files" }
                 if (batch.size == 1) {
                     refuse(batch.single(), answer.error)
@@ -203,11 +204,14 @@ internal class PendingRegistrations(
         /** the gate opens after this long without an answer */
         const val GATE_TIMEOUT_MS = 10_000L
 
-        /** set by this client: the server refused the registration as a whole (`400` or `409`) */
+        /** set by this client: the server refused the registration of a single file as a whole (`400` or `413`) */
         const val REASON_REFUSED = "refused"
 
-        /** `foreign-reservation` and `changed` (409) and a bad item (400) refuse the whole call, nothing was changed */
-        private val REFUSED_CALL = setOf(400, 409, 413, 422)
+        /**
+         * a malformed request (400) or a body above the limit (413) refuses the whole call, nothing was changed. Every
+         * other problem of a single file (`foreign-reservation`, `changed`, `quota`, ...) is a `rejected` result.
+         */
+        private val REFUSED_CALL = setOf(400, 413)
     }
 }
 

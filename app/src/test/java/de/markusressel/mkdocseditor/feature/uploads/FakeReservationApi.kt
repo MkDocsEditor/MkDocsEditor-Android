@@ -90,14 +90,14 @@ internal class FakeReservationApi : ReservationApi {
         ResourceModel(type = "resource", id = "id-$reservationId", name = "$reservationId.bin", filesize = size, modtime = Date(0))
 
     companion object {
-        fun errorOf(status: Int): FuelError =
+        fun errorOf(status: Int, reason: String? = null): FuelError =
             if (status == 0) FuelError.wrap(IOException("no network"))
             else FuelError.wrap(
                 HttpStatusException(status),
                 Response(
                     URL("http://localhost/reservations/"),
                     statusCode = status,
-                    body = DefaultBody.from({ """{"code": "conflict", "message": "no", "details": {"reason": "foreign-reservation"}}""".byteInputStream() }, null),
+                    body = DefaultBody.from({ """{"code": "bad-request", "message": "no", "details": {"reason": ${reason?.let { "\"$it\"" }}}}""".byteInputStream() }, null),
                 ),
             )
     }

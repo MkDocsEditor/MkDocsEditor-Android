@@ -38,6 +38,8 @@ internal class SendStagedFiles(
         onProgress: (upload: StagedUpload, doneBytes: Long, totalBytes: Long) -> Unit = { _, _, _ -> },
     ): Result {
         val deadline = clock() + maxRunMs
+        // the server had no room for these at the last try; the answer to this registration says whether it has now
+        store.ofOwner(owner).filter { it.retriesLater }.forEach { upload -> store.update(upload.reservationId) { it.restaged() } }
         // a page that got a new actor, or a reservation the server lost, needs another registration in between
         repeat(MAX_REGISTRATIONS_PER_RUN) {
             val attempted = mutableSetOf<String>()
@@ -62,7 +64,10 @@ internal class SendStagedFiles(
                     Sent.Unreachable, Sent.OutOfTime -> return Result.TryAgainLater
                 }
             }
-            if (store.ofOwner(owner).none { it.state == StagedState.Staged }) return Result.Finished
+            val left = store.ofOwner(owner)
+            if (left.none { it.state == StagedState.Staged }) {
+                return if (left.any { it.retriesLater }) Result.TryAgainLater else Result.Finished
+            }
         }
         return Result.TryAgainLater
     }

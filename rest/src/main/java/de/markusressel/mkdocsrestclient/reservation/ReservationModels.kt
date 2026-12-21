@@ -143,13 +143,13 @@ object ReservationReason {
     /** `409` to a chunk: the registration was rejected, expired or cancelled; register again */
     const val STATE = "state"
 
-    /** `409`: the registration changed meanwhile, or has other bytes than registered */
+    /** a rejected registration result: other bytes than the server received already; or a `409` to a chunk */
     const val CHANGED = "changed"
 
     /** `409` to a chunk: another total than registered */
     const val SIZE = "size"
 
-    /** `409` to a registration: the reservation id belongs to another account */
+    /** a rejected registration result: the reservation id belongs to another account */
     const val FOREIGN_RESERVATION = "foreign-reservation"
 }
 

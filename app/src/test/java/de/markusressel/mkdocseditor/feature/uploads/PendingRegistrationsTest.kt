@@ -210,16 +210,50 @@ class PendingRegistrationsTest {
     }
 
     @Test
-    fun `one file the server refuses does not keep the others from it`() = runTest {
+    fun `a file rejected for a conflict does not keep the others from the server`() = runTest {
+        stage("good")
+        stage("foreign")
+        stage("changed")
+        api.register = { item ->
+            when (item.reservationId) {
+                "good" -> ReservationResultModel(item.reservationId, ReservationState.REGISTERED, path = item.path, id = "id", received = 0)
+                else -> ReservationResultModel(item.reservationId, ReservationState.REJECTED, reason = item.reservationId.let {
+                    if (it == "foreign") "foreign-reservation" else "changed"
+                }, message = "no")
+            }
+        }
+
+        gate(backgroundScope).awaitRegistered(owner)
+
+        assertEquals(1, api.registrations.size, "one call for all files")
+        assertEquals(StagedState.Registered, store.get("good")!!.state)
+        assertEquals("foreign-reservation", store.get("foreign")!!.reason)
+        assertEquals("changed", store.get("changed")!!.reason)
+        assertTrue(listOf("foreign", "changed").all { store.get(it)!!.state == StagedState.Rejected })
+    }
+
+    @Test
+    fun `a malformed file refuses the whole call, then only itself`() = runTest {
         stage("good")
         stage("bad")
-        api.registrationFailure = { items -> if (items.any { it.reservationId == "bad" }) 409 else null }
+        api.registrationFailure = { items -> if (items.any { it.reservationId == "bad" }) 400 else null }
 
         gate(backgroundScope).awaitRegistered(owner)
 
         assertEquals(StagedState.Registered, store.get("good")!!.state)
         assertEquals(StagedState.Rejected, store.get("bad")!!.state)
-        assertEquals("foreign-reservation", store.get("bad")!!.reason)
+        assertEquals(PendingRegistrations.REASON_REFUSED, store.get("bad")!!.reason)
+    }
+
+    @Test
+    fun `a conflict of the whole call rejects nothing, the files register at the next try`() = runTest {
+        stage("a")
+        api.registrationFailure = { 409 }
+
+        assertIs<RegistrationOutcome.Failed>(gate(backgroundScope).registerNow(owner))
+
+        assertEquals(1, api.registrations.size)
+        assertEquals(StagedState.Staged, store.get("a")!!.state)
     }
 
     @Test

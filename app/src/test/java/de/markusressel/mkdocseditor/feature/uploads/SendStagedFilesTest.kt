@@ -7,6 +7,9 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.PendingRegistrations
 import de.markusressel.mkdocseditor.feature.uploads.domain.SendStagedFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.UploadCompletion
 import de.markusressel.mkdocsrestclient.reservation.ReservationContentAnswer
+import de.markusressel.mkdocsrestclient.reservation.ReservationReason
+import de.markusressel.mkdocsrestclient.reservation.ReservationResultModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import de.markusressel.mkdocsrestclient.resource.ResourceModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.runTest
@@ -176,6 +179,28 @@ class SendStagedFilesTest {
         sender(backgroundScope)(owner)
 
         assertEquals("parent-is-file", store.get("a")!!.reason)
+    }
+
+    @Test
+    fun `a file the server has no room for now registers again at a later run, the others go on`() = runTest {
+        stage("full")
+        stage("fits")
+        var full = true
+        api.register = { item ->
+            if (item.reservationId == "full" && full) {
+                ReservationResultModel(item.reservationId, ReservationState.REJECTED, reason = ReservationReason.QUOTA, message = "full")
+            } else {
+                ReservationResultModel(item.reservationId, ReservationState.REGISTERED, path = item.path, id = "id", received = 0)
+            }
+        }
+
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+        assertEquals(listOf("fits"), completed.map { it.first })
+        assertEquals(StagedState.Rejected, store.get("full")!!.state)
+
+        full = false
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+        assertEquals(listOf("fits", "full"), completed.map { it.first })
     }
 
     @Test
