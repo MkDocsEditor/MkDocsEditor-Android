@@ -75,6 +75,8 @@ data class ReservationResponseModel(
  * @param received files in state `registered`: the bytes the server already has
  * @param resource files in state `done`: the file on the server
  * @param reason why the item was rejected, see [ReservationReason]
+ * @param field with the reason [ReservationReason.INVALID]: the field of the item that is wrong (`size`, `path`,
+ * `documents[2].actorId`, ...)
  */
 @JsonClass(generateAdapter = true)
 data class ReservationResultModel(
@@ -87,6 +89,7 @@ data class ReservationResultModel(
     val resource: ResourceModel? = null,
     val reason: String? = null,
     val message: String? = null,
+    val field: String? = null,
 )
 
 /**
@@ -130,6 +133,13 @@ object ReservationState {
 /** the values of [ReservationResultModel.reason], see docs/offline-resources.md section 13 */
 object ReservationReason {
     const val FORBIDDEN = "forbidden"
+
+    /**
+     * a malformed item, [ReservationResultModel.field] names the wrong field. Nothing is stored, and the same item
+     * gets the same answer again: a bug of this app
+     */
+    const val INVALID = "invalid"
+
     const val TOO_LARGE = "too-large"
     const val QUOTA = "quota"
     const val INVALID_NAME = "invalid-name"
@@ -153,7 +163,10 @@ object ReservationReason {
     /** `409` to a chunk: another total than registered, or more bytes; register again */
     const val SIZE = "size"
 
-    /** a rejected registration result: the reservation id belongs to another account */
+    /**
+     * a rejected registration result, or the `details.reason` of a `403` to a chunk: the reservation id belongs to
+     * another account. The file needs a new reservation id
+     */
     const val FOREIGN_RESERVATION = "foreign-reservation"
 }
 

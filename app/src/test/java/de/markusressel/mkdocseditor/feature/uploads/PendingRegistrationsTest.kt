@@ -141,6 +141,55 @@ class PendingRegistrationsTest {
     }
 
     @Test
+    fun `a malformed file is rejected with the field the server names`() = runTest {
+        stage("a")
+        api.register = { item ->
+            ReservationResultModel(item.reservationId, ReservationState.REJECTED, reason = "invalid", message = "bad", field = "size")
+        }
+
+        gate(backgroundScope).awaitRegistered(owner)
+
+        assertEquals(StagedState.Rejected, store.get("a")!!.state)
+        assertEquals("invalid", store.get("a")!!.reason)
+        assertEquals("size", store.get("a")!!.message)
+    }
+
+    @Test
+    fun `a malformed file without a field keeps no message, the server's text is only logged`() = runTest {
+        stage("a")
+        api.register = { item -> ReservationResultModel(item.reservationId, ReservationState.REJECTED, reason = "invalid", message = "bad") }
+
+        gate(backgroundScope).awaitRegistered(owner)
+
+        assertEquals("invalid", store.get("a")!!.reason)
+        assertNull(store.get("a")!!.message)
+    }
+
+    @Test
+    fun `the results of a mixed call apply by their order, also one that does not name its file`() = runTest {
+        stage("ok")
+        stage("bad")
+        stage("big")
+        api.register = { item ->
+            when (item.reservationId) {
+                // the server could not read the id of a malformed item
+                "bad" -> ReservationResultModel("", ReservationState.REJECTED, reason = "invalid", field = "reservationId")
+                "big" -> ReservationResultModel(item.reservationId, ReservationState.REJECTED, reason = "too-large")
+                else -> ReservationResultModel(item.reservationId, ReservationState.REGISTERED, path = item.path, id = "id", received = 0)
+            }
+        }
+
+        gate(backgroundScope).awaitRegistered(owner)
+
+        assertEquals(StagedState.Registered, store.get("ok")!!.state)
+        assertEquals(StagedState.Rejected, store.get("bad")!!.state)
+        assertEquals("invalid", store.get("bad")!!.reason)
+        assertEquals("reservationId", store.get("bad")!!.message)
+        assertEquals("too-large", store.get("big")!!.reason)
+        assertEquals(1, api.registrations.size, "one call")
+    }
+
+    @Test
     fun `without an answer the gate opens after 10 seconds, and stays open until a reset`() = runTest {
         stage("a")
         val never = CompletableDeferred<Unit>()
