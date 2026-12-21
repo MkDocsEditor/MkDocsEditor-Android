@@ -36,6 +36,12 @@ class UnsyncedUploadWatcherTest {
     }
 
     @Test
+    fun `changes the server refuses as too large are reported, so they are not sent again`() {
+        result { onConnectionStatusChanged(false, CloseCode.TOO_LARGE) }
+        assertEquals(Result.TooLarge, lastResult)
+    }
+
+    @Test
     fun `a refused session is reported`() {
         result { onConnectionStatusChanged(false, 401) }
         assertEquals(Result.SignedOut, lastResult)

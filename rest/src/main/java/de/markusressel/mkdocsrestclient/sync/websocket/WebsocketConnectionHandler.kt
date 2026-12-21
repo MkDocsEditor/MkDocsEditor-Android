@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
  * Listener callbacks run on an OkHttp thread. Callbacks of a socket that was replaced
  * by a newer [connect] or closed with [disconnect] are dropped.
  */
-class WebsocketConnectionHandler(
+open class WebsocketConnectionHandler(
     /**
      * Supplies the Authorization header of the upgrade request (a bearer session), evaluated
      * on every connect. Without one the server waits for a ticket in the hello message.
@@ -56,10 +56,10 @@ class WebsocketConnectionHandler(
      * Indicates if the websocket is connected
      */
     @Volatile
-    var isConnected = false
-        private set
+    open var isConnected = false
+        protected set
 
-    fun setListener(listener: WebsocketConnectionListener?) {
+    open fun setListener(listener: WebsocketConnectionListener?) {
         this.listener = listener
     }
 
@@ -67,7 +67,7 @@ class WebsocketConnectionHandler(
      * Connects to the given URL, replacing any previous connection
      */
     @Synchronized
-    fun connect(url: String) {
+    open fun connect(url: String) {
         webSocket?.close(1000, "Reconnecting")
         isConnected = false
 
@@ -118,24 +118,44 @@ class WebsocketConnectionHandler(
         return true
     }
 
+    /** how [send] went */
+    enum class SendResult {
+        SENT,
+
+        /** there is no open connection */
+        NOT_CONNECTED,
+
+        /** the message alone is above what OkHttp queues: it can never be sent */
+        TOO_LARGE,
+
+        /** the message fits, but not on top of what OkHttp still has to send: try again later */
+        QUEUE_FULL,
+
+        /** OkHttp did not take it although the socket counted as open: it is closing */
+        REFUSED,
+    }
+
     /**
-     * Send a message over the websocket.
+     * Send a message over the websocket. OkHttp closes the socket instead of queueing more than
+     * [MAX_QUEUE_BYTES], so a message that does not fit is not handed to it.
      *
-     * @return false if there is no open connection
+     * @param size the size of [message] in UTF-8, see [utf8Size]
      */
-    fun send(message: String): Boolean {
+    open fun send(message: String, size: Long = utf8Size(message)): SendResult {
         val socket = webSocket
         if (!isConnected || socket == null) {
-            return false
+            return SendResult.NOT_CONNECTED
         }
-        return socket.send(message)
+        if (size > MAX_QUEUE_BYTES) return SendResult.TOO_LARGE
+        if (socket.queueSize() + size > MAX_QUEUE_BYTES) return SendResult.QUEUE_FULL
+        return if (socket.send(message)) SendResult.SENT else SendResult.REFUSED
     }
 
     /**
      * Closes the connection. The listener is not called.
      */
     @Synchronized
-    fun disconnect(code: Int, reason: String) {
+    open fun disconnect(code: Int, reason: String) {
         webSocket?.close(code, reason)
         webSocket = null
         current = null
@@ -144,6 +164,29 @@ class WebsocketConnectionHandler(
 
     companion object {
         private const val UPGRADE_TIMEOUT_MS = 15_000L
+
+        /** what OkHttp queues for sending at most (`RealWebSocket.MAX_QUEUE_SIZE`) */
+        const val MAX_QUEUE_BYTES = 16L * 1024 * 1024
+
+        /** the size of [text] in UTF-8, as OkHttp sends it; sync messages are ASCII, where it is the length */
+        internal fun utf8Size(text: String): Long {
+            var size = 0L
+            var i = 0
+            while (i < text.length) {
+                val c = text[i]
+                size += when {
+                    c.code < 0x80 -> 1
+                    c.code < 0x800 -> 2
+                    Character.isHighSurrogate(c) && i + 1 < text.length && Character.isLowSurrogate(text[i + 1]) -> {
+                        i++
+                        4
+                    }
+                    else -> 3
+                }
+                i++
+            }
+            return size
+        }
 
         private val defaultClient: OkHttpClient by lazy { newDefaultClient() }
 

@@ -17,6 +17,12 @@ class UnsyncedUploadWatcher : AutomergeDocumentSyncManager.Listener {
         /** the server will not take them: another try does not help, the copy keeps them */
         Refused,
 
+        /**
+         * the changes are above the limits of the server (close code 1009): they stay in the copy, and
+         * another try would send them again
+         */
+        TooLarge,
+
         /** the session of the account is gone, nothing can be uploaded until the next sign-in */
         SignedOut,
     }
@@ -41,6 +47,7 @@ class UnsyncedUploadWatcher : AutomergeDocumentSyncManager.Listener {
     override fun onConnectionStatusChanged(connected: Boolean, closeCode: Int?, throwable: Throwable?) {
         when (closeCode) {
             HTTP_UNAUTHORIZED, CloseCode.UNAUTHORIZED -> result.complete(Result.SignedOut)
+            CloseCode.TOO_LARGE -> result.complete(Result.TooLarge)
             HTTP_FORBIDDEN, HTTP_NOT_FOUND, CloseCode.NOT_FOUND, CloseCode.PROTOCOL_ERROR -> result.complete(Result.Refused)
             // the first one may be a changed role, which the manager answers with one reconnect
             CloseCode.FORBIDDEN -> if (++forbidden > 1) result.complete(Result.Refused)

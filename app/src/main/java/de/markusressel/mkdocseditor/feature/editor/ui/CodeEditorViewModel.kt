@@ -407,6 +407,7 @@ internal class CodeEditorViewModel @Inject constructor(
                         storedPageMetaTitle = state.pageMetaTitle,
                         isDocumentDeletedOnServer = state.deletedOnServer,
                         isNoOfflineVersionVisible = state.noOfflineVersion,
+                        isTooLargeForServer = state.tooLargeForServer,
                     )
                 }
             }
@@ -790,7 +791,7 @@ internal class CodeEditorViewModel @Inject constructor(
 
                 is UiEvent.SnackbarActionClicked -> onSnackbarAction(event.snackbar)
                 is UiEvent.StopFollowingClicked -> stopFollowing()
-                is UiEvent.RetryOpeningClicked -> session.retry()
+                is UiEvent.RetryOpeningClicked, is UiEvent.RetryTooLargeClicked -> session.retry()
                 // the view sheet stays open, the editor behind it shows each change
                 is UiEvent.CursorColorChosen -> localCursorColor.set(event.color)
                 is UiEvent.AuthorHighlightChosen -> preferencesHolder.editorAuthorHighlightPreference.persistValue(event.mode.value)
@@ -951,6 +952,12 @@ internal class CodeEditorViewModel @Inject constructor(
 
     /** says what the state means, and does not wait for the next try to connect */
     private fun onConnectionIconClicked(indicator: ConnectionIndicator) {
+        if (indicator == ConnectionIndicator.TooLarge) {
+            // only the user tries again: another connection sends the same changes
+            showMessage(context.getString(R.string.document_changes_too_large_retrying))
+            session.retry()
+            return
+        }
         showMessage(
             context.getString(
                 when {
@@ -1677,6 +1684,9 @@ internal class CodeEditorViewModel @Inject constructor(
          */
         val isNoOfflineVersionVisible: Boolean = false,
 
+        /** the server does not take the changes of the local copy, see [DocumentSession.State.tooLargeForServer] */
+        val isTooLargeForServer: Boolean = false,
+
         /** whether the server has QR codes, see [QrCodesSupport] */
         val qrCodesAvailable: Boolean = false,
 
@@ -1754,6 +1764,9 @@ internal class CodeEditorViewModel @Inject constructor(
 
         /** the page is not on this device yet, and the user asks the server again */
         data object RetryOpeningClicked : UiEvent()
+
+        /** the server refused the changes as too large, and the user wants it to try again */
+        data object RetryTooLargeClicked : UiEvent()
 
         /** @param color `#rrggbb`, null for the color of the account */
         data class CursorColorChosen(val color: String?) : UiEvent()

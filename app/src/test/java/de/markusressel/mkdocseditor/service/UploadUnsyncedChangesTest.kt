@@ -14,6 +14,7 @@ class UploadUnsyncedChangesTest {
     private var moves = 0
     private var origin: String? = "server"
     private var outcome: (String) -> Outcome = { Outcome.Done }
+    private val tooLarge = mutableListOf<String>()
 
     private fun documents(vararg ids: String) {
         ids.forEach {
@@ -31,6 +32,7 @@ class UploadUnsyncedChangesTest {
             uploaded += it
             outcome(it)
         },
+        onTooLarge = { tooLarge += it },
     )
 
     @Test
@@ -64,6 +66,15 @@ class UploadUnsyncedChangesTest {
         outcome = { Outcome.SignedOut }
         assertEquals(Result.Finished, upload())
         assertEquals(listOf("a"), uploaded)
+    }
+
+    @Test
+    fun `changes refused as too large are remembered, and the other documents still go`() = runTest {
+        documents("big", "small")
+        outcome = { id -> if (id == "big") Outcome.TooLarge else Outcome.Done }
+        assertEquals(Result.Finished, upload())
+        assertEquals(listOf("big", "small"), uploaded)
+        assertEquals(listOf("big"), tooLarge)
     }
 
     @Test

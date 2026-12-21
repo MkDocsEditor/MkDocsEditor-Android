@@ -8,6 +8,7 @@ import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurre
 import de.markusressel.mkdocseditor.feature.editor.domain.GetDocumentUseCase
 import de.markusressel.mkdocseditor.feature.editor.domain.OpenDocuments
 import de.markusressel.mkdocseditor.feature.editor.domain.SyncedDocumentFactory
+import de.markusressel.mkdocseditor.feature.editor.domain.TooLargeCopies
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DataRepository
 import de.markusressel.mkdocseditor.network.NetworkManager
 import de.markusressel.mkdocseditor.network.newValues
@@ -33,6 +34,7 @@ internal class AndroidDocumentSessionEnvironment @Inject constructor(
     private val syncedDocumentFactory: SyncedDocumentFactory,
     private val openDocuments: OpenDocuments,
     private val syncStatusStore: SyncStatusStore,
+    private val tooLargeCopies: TooLargeCopies,
 ) : DocumentSessionEnvironment {
 
     override val ioDispatcher = Dispatchers.IO
@@ -46,6 +48,8 @@ internal class AndroidDocumentSessionEnvironment @Inject constructor(
     override fun onUnauthenticated(backendId: Long) = authRepository.onUnauthenticated(backendId)
 
     override fun onServerAnswered(backendId: Long) = syncStatusStore.setLastSync(backendId, Date())
+
+    override fun onTooLarge(documentId: String, tooLarge: Boolean) = tooLargeCopies.set(documentId, tooLarge)
 
     override suspend fun currentBackend(): BackendConfig? = getCurrentBackendConfigUseCase()
 

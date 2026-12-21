@@ -26,6 +26,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -294,7 +295,7 @@ internal fun CodeEditorScreenContent(
                 .observeDragDown { chrome.onDraggedDown() },
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                EditorBanners(uiState)
+                EditorBanners(uiState, onUiEvent)
                 notices()
                 uiState.changesSinceSeen?.let { changes ->
                     ChangesSinceSeenBanner(
@@ -597,18 +598,23 @@ internal fun ConnectionAction(
                 ConnectionIndicator.Connected -> MaterialDesignIconic.Icon.gmi_cloud_done
                 ConnectionIndicator.UnsyncedChanges -> MaterialDesignIconic.Icon.gmi_cloud_upload
                 ConnectionIndicator.NotConnected -> MaterialDesignIconic.Icon.gmi_cloud_off
+                ConnectionIndicator.TooLarge -> MaterialDesignIconic.Icon.gmi_alert_circle
             },
             contentDescription = stringResource(
                 when (indicator) {
                     ConnectionIndicator.Connected -> R.string.connection_connected
                     ConnectionIndicator.UnsyncedChanges -> R.string.unsynced_changes
                     ConnectionIndicator.NotConnected -> R.string.connection_not_connected
+                    ConnectionIndicator.TooLarge -> R.string.connection_too_large
                 }
             ),
             // the one state the user may want to know about
             colorFilter = ColorFilter.tint(
-                if (indicator == ConnectionIndicator.UnsyncedChanges) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant
+                when (indicator) {
+                    ConnectionIndicator.UnsyncedChanges -> MaterialTheme.colorScheme.primary
+                    ConnectionIndicator.TooLarge -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
             ),
         )
     }
@@ -741,8 +747,15 @@ internal fun CodeEditorSackbar(
 
 /** what the user has to know about the open document */
 @Composable
-private fun EditorBanners(uiState: CodeEditorViewModel.UiState) {
+private fun EditorBanners(uiState: CodeEditorViewModel.UiState, onUiEvent: (CodeEditorViewModel.UiEvent) -> Unit) {
     if (uiState.isDocumentDeletedOnServer) EditorBanner(stringResource(R.string.document_deleted_on_server))
+    if (uiState.isTooLargeForServer) {
+        EditorBanner(
+            text = stringResource(R.string.document_changes_too_large),
+            action = stringResource(R.string.retry),
+            onAction = { onUiEvent(CodeEditorViewModel.UiEvent.RetryTooLargeClicked) },
+        )
+    }
 }
 
 /**
@@ -766,9 +779,10 @@ private fun NotOnDeviceView(onRetry: () -> Unit) {
     }
 }
 
+/** @param action the label of a button at the end, with [onAction] */
 @Composable
-private fun EditorBanner(text: String) {
-    Text(
+private fun EditorBanner(text: String, action: String? = null, onAction: () -> Unit = {}) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(
@@ -778,9 +792,19 @@ private fun EditorBanner(text: String) {
                 }
             )
             .padding(horizontal = 8.dp, vertical = 4.dp),
-        text = text,
-        textAlign = TextAlign.Center,
-    )
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            modifier = Modifier.weight(1f),
+            text = text,
+            textAlign = if (action == null) TextAlign.Center else TextAlign.Start,
+        )
+        if (action != null) {
+            TextButton(onClick = onAction) {
+                Text(text = action)
+            }
+        }
+    }
 }
 
 @CombinedPreview

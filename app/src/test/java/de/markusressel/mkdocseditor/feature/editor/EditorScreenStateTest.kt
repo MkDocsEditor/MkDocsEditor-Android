@@ -98,6 +98,14 @@ class EditorScreenStateTest {
     }
 
     @Test
+    fun `changes the server refused as too large are explained, and the user can try again`() {
+        show(CodeEditorViewModel.UiState(isTooLargeForServer = true))
+        composeRule.onNodeWithText("they are too large", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Retry").performClick()
+        assertEquals(listOf<CodeEditorViewModel.UiEvent>(CodeEditorViewModel.UiEvent.RetryTooLargeClicked), events)
+    }
+
+    @Test
     fun `a page without an offline version says so`() {
         show(CodeEditorViewModel.UiState(isNoOfflineVersionVisible = true))
         composeRule.onNodeWithText("not on this device yet", substring = true).assertIsDisplayed()
