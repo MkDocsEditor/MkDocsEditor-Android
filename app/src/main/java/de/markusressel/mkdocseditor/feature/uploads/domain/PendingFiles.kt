@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.scan
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
@@ -151,16 +152,21 @@ internal class PendingFiles(
         scope = scope,
     )
 
+    /** the last list and whom it was read for: a screen that comes back starts with it, the placeholders don't flicker */
+    @Volatile
+    private var lastListed: Pair<UploadOwner?, List<ReservationModel>>? = null
+
     /** the registrations of the server, for the selected server and account only */
     @OptIn(ExperimentalCoroutinesApi::class)
     private val reservations: Flow<List<ReservationModel>> = owners.distinctUntilChanged().flatMapLatest { owner ->
+        val seed = lastListed?.takeIf { (listedFor) -> listedFor == owner }?.second.orEmpty()
         refreshes
             .onStart { emit(Unit) }
             .conflate()
             .map { read() }
             // a list read while the selection changed belongs to the other one
             .filter { it.owner == owner }
-            .scan(emptyList<ReservationModel>()) { last, read ->
+            .scan(seed) { last, read ->
                 read.result.fold(
                     success = { it },
                     failure = { error ->
@@ -169,6 +175,7 @@ internal class PendingFiles(
                     },
                 )
             }
+            .onEach { lastListed = owner to it }
     }
 
     /** own files first, then those of others; an own file the server lists too is shown once, as the own one */

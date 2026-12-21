@@ -5,6 +5,7 @@ import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.feature.uploads.domain.OtherAccountFiles
 import de.markusressel.mkdocseditor.feature.uploads.ui.FileExporter
 import de.markusressel.mkdocseditor.feature.uploads.ui.UploadsViewModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
@@ -53,7 +54,7 @@ class UploadsViewModelTest {
         override suspend fun retry(reservationId: String) { calls += "retry $reservationId" }
         override suspend fun tryNow(reservationId: String) { calls += "now $reservationId" }
         override suspend fun discard(reservationId: String) { calls += "discard $reservationId" }
-        override suspend fun discardOtherAccount(account: String) { calls += "discard all of $account" }
+        override suspend fun discardOtherAccount(files: OtherAccountFiles) { calls += "discard all of ${files.account}" }
     }
 
     private fun viewModel(
@@ -87,7 +88,7 @@ class UploadsViewModelTest {
         viewModel.retry("a")
         viewModel.tryNow("a")
         viewModel.discard("a")
-        viewModel.discardOtherAccount("ben")
+        viewModel.discardOtherAccount(OtherAccountFiles(1, "wiki:443", "ben", count = 2, waiting = 2))
 
         assertEquals(listOf("retry a", "now a", "discard a", "discard all of ben"), actions.calls)
     }

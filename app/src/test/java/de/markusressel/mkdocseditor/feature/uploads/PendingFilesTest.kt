@@ -14,7 +14,9 @@ import de.markusressel.mkdocsrestclient.reservation.ReservationModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import de.markusressel.mkdocsrestclient.reservation.ReservationUploaderModel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -107,6 +109,37 @@ class PendingFilesTest {
         refreshes.emit(Unit)
         assertEquals(listOf("mine", "bens", "carlas"), pending.files.first { it.size == 3 }.map { it.reservationId })
         assertEquals(2, reads)
+    }
+
+    @Test
+    fun `a screen that comes back starts with the last list of the same server`() = runTest {
+        val refreshes = MutableSharedFlow<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        var reads = 0
+        val pending = PendingFiles(
+            own = MutableStateFlow(emptyList()),
+            bytesOf = { File(it.reservationId) },
+            owners = MutableStateFlow(owner),
+            refreshes = refreshes,
+            read = {
+                // the second read, when the screen comes back, takes its time
+                if (++reads == 2) answer.await()
+                ReservationsRead(owner, Result.success(listOf(reservation("bens", ReservationState.REGISTERED))))
+            },
+            scope = backgroundScope,
+        )
+        val watching = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { pending.files.collect {} }
+        pending.files.first { it.size == 1 }
+        watching.cancel()
+        advanceTimeBy(10_000)
+
+        val seen = mutableListOf<List<String>>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { pending.files.collect { seen += it.map { f -> f.reservationId } } }
+        testScheduler.runCurrent()
+
+        assertEquals(2, reads)
+        assertEquals(listOf("bens"), seen.last())
+        answer.complete(Unit)
     }
 
     @Test

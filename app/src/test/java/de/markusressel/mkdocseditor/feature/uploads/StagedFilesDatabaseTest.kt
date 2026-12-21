@@ -138,6 +138,20 @@ class StagedFilesDatabaseTest {
     }
 
     @Test
+    fun `files staged before the first sign-in go to the account that signed in`() {
+        stage("before", owner = UploadOwner("wiki:443", ""))
+        stage("other-server", owner = UploadOwner("other:443", ""))
+        stage("bobs", owner = UploadOwner("wiki:443", "bob"))
+
+        assertEquals(1, ScopeStagedFiles.adopt(boxStore, "wiki:443", "anna"))
+
+        assertEquals(UploadOwner("wiki:443", "anna"), store.get("before")!!.owner)
+        assertEquals(UploadOwner("other:443", ""), store.get("other-server")!!.owner)
+        assertEquals(UploadOwner("wiki:443", "bob"), store.get("bobs")!!.owner)
+        assertEquals(0, ScopeStagedFiles.adopt(boxStore, "wiki:443", "anna"))
+    }
+
+    @Test
     fun `the existing storage counts and forgets only the files of one server`() {
         stage("a", content = "shared")
         stage("b", content = "own")

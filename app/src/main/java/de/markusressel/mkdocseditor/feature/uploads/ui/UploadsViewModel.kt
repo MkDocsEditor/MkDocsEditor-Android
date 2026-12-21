@@ -65,7 +65,7 @@ internal class UploadsViewModel(
         suspend fun retry(reservationId: String)
         suspend fun tryNow(reservationId: String)
         suspend fun discard(reservationId: String)
-        suspend fun discardOtherAccount(account: String)
+        suspend fun discardOtherAccount(files: OtherAccountFiles)
     }
 
     @Inject
@@ -85,7 +85,7 @@ internal class UploadsViewModel(
                 scheduler.sendNow()
             }
             override suspend fun discard(reservationId: String) = files.discard(reservationId)
-            override suspend fun discardOtherAccount(account: String) = otherAccounts.discard(account)
+            override suspend fun discardOtherAccount(files: OtherAccountFiles) = otherAccounts.discard(files)
         },
         bytesOf = store::bytesOf,
         exporter = exporter,
@@ -112,7 +112,7 @@ internal class UploadsViewModel(
     fun discard(reservationId: String) = act("discard a staged file") { actions.discard(reservationId) }
 
     /** after the warning that the files are lost for that account */
-    fun discardOtherAccount(account: String) = act("discard the files of another account") { actions.discardOtherAccount(account) }
+    fun discardOtherAccount(files: OtherAccountFiles) = act("discard the files of another account") { actions.discardOtherAccount(files) }
 
     /** keeps a copy outside the app, e.g. before discarding a file no page uses any more */
     fun saveElsewhere(reservationId: String, target: Uri) {

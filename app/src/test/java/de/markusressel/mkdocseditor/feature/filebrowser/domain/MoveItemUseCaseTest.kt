@@ -139,6 +139,16 @@ class MoveItemUseCaseTest {
         // the folder a pending file needs, or the path itself
         assertEquals(MoveOutcome.Failed.RESERVED, (useCase(listOf(reservation("b/a/x.jpg")))(item, "s-b", null, true) as MoveOutcome.Failed).reason)
         assertEquals(MoveOutcome.Failed.RESERVED, (useCase(listOf(reservation("b/a")))(item, "s-b", null, true) as MoveOutcome.Failed).reason)
+        // the backend reports a folder that is there first, also when a pending file needs it
+        val there = MoveItemUseCase(
+            object : IMkDocsRestClient by client({ Result.error(error) }, mutableListOf()) {
+                override suspend fun listReservations(): Result<List<ReservationModel>, FuelError> =
+                    Result.success(listOf(reservation("b/a/x.jpg")))
+            },
+            RecordingStore(),
+            treeHas = { it == "b/a" },
+        )
+        assertEquals("exists", (there(item, "s-b", null, true) as MoveOutcome.Failed).reason)
         // a finished upload or a similar name holds nothing
         assertEquals("exists", (useCase(listOf(reservation("b/a/x.jpg", ReservationState.DONE)))(item, "s-b", null, true) as MoveOutcome.Failed).reason)
         assertEquals("exists", (useCase(listOf(reservation("b/ab.jpg")))(item, "s-b", null, true) as MoveOutcome.Failed).reason)

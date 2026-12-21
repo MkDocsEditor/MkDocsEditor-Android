@@ -1,5 +1,7 @@
 package de.markusressel.mkdocseditor.feature.backendconfig.common.data
 
+import com.github.ajalt.timberkt.Timber
+import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import de.markusressel.mkdocseditor.feature.dashboard.data.forgetDashboards
 import android.content.Context
 import android.content.SharedPreferences
@@ -106,13 +108,16 @@ class WikiScope @Inject constructor(
      * The files other accounts staged on a server, which this account only sees as a count (section 16 of
      * docs/offline-resources.md in the backend). Reads their scopes without selecting them.
      *
-     * @return the number of files by account, only accounts with some
+     * @return the files by account, only accounts with some
      */
     @Synchronized
-    fun otherAccountsFiles(backendId: Long, origin: String, account: String): Map<String, Int> =
+    fun otherAccountsFiles(backendId: Long, origin: String, account: String): Map<String, StagedCount> =
         directories.accountsOf(backendId).filterKeys { it != account }
-            .mapValues { (other, directory) -> ScopeStagedFiles.of(storeOf(directory), origin, other) }
-            .filterValues { it > 0 }
+            .mapValues { (other, directory) ->
+                val store = storeOf(directory)
+                StagedCount(all = ScopeStagedFiles.of(store, origin, other), waiting = ScopeStagedFiles.waiting(store, origin, other))
+            }
+            .filterValues { it.all > 0 }
 
     /** Deletes the staged files of another account on a server, after the user was warned that they are lost for it */
     @Synchronized
@@ -170,7 +175,17 @@ class WikiScope @Inject constructor(
     private fun selectedDirectory(): String? {
         val selected = mainStore.boxFor<BackendConfigEntity>().query(BackendConfigEntity_.isSelected.equal(true)).build()
             .use { it.findFirst() } ?: return null
-        return directories.directoryOf(selected.entityId, authRepository.session(selected.entityId)?.username)
+        val account = authRepository.session(selected.entityId)?.username
+        val directory = directories.directoryOf(selected.entityId, account)
+        // files staged before the first sign-in were staged for no account, and the sign-in took over their directory
+        // (ScopeDirectories): they go to the server as this account's. A server with accounts has no files of none.
+        val server = selected.serverConfig.target
+        if (account != null && account.isNotEmpty() && server != null) {
+            val origin = AutomergeDocumentSyncManager.originOf(server.domain, server.port)
+            val adopted = ScopeStagedFiles.adopt(storeOf(directory), origin, account)
+            if (adopted > 0) Timber.i { "$adopted files staged before the sign-in now belong to $account" }
+        }
+        return directory
     }
 
     private fun storeOf(directory: String): BoxStore = stores.getOrPut(directory) {
@@ -191,6 +206,14 @@ class WikiScope @Inject constructor(
 private const val DATABASE_PREFIX = "wiki-"
 private const val COPIES_PREFIX = "automerge-"
 private const val STAGING_PREFIX = "pending-"
+
+/**
+ * The staged files of an account
+ *
+ * @param all all of them
+ * @param waiting those that go to the server on their own, not those rejected for good
+ */
+data class StagedCount(val all: Int, val waiting: Int)
 
 /**
  * What an account has not brought to the server yet
@@ -229,6 +252,10 @@ internal object ScopeStagedFiles {
     /** all files of [account] on [origin], also those rejected for good */
     fun of(store: BoxStore, origin: String, account: String): Int =
         StagedUploadPersistenceManager.countIn(store, origin, account).toInt()
+
+    /** files of [origin] staged for no account belong to [account], see [ScopeDirectories.directoryOf] */
+    fun adopt(store: BoxStore, origin: String, account: String): Int =
+        StagedUploadPersistenceManager.rekeyIn(store, origin, from = "", to = account)
 
     /** the files of one account on one server, and only bytes no other file has */
     fun forgetAccount(store: BoxStore, stagingDirectory: File, origin: String, account: String) {

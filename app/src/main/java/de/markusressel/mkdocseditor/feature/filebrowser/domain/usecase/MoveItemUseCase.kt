@@ -55,10 +55,16 @@ sealed interface MoveOutcome {
  * right away (docs/references.md section 7 of the backend).
  */
 @Singleton
-internal class MoveItemUseCase @Inject constructor(
+internal class MoveItemUseCase(
     private val restClient: IMkDocsRestClient,
     private val localDocumentStore: LocalDocumentStore,
+    /** whether the wiki has an item at a path; null when that is not known */
+    private val treeHas: suspend (path: String) -> Boolean? = { null },
 ) {
+    @Inject
+    constructor(restClient: IMkDocsRestClient, localDocumentStore: LocalDocumentStore, loadWikiTree: LoadWikiTreeUseCase) :
+        this(restClient, localDocumentStore, { path -> loadWikiTree()?.let { it.itemAt(path) != null } })
+
     /**
      * @param parentId the target section, null to rename in place
      * @param name the new name (documents without `.md`), null to keep it
@@ -86,6 +92,9 @@ internal class MoveItemUseCase @Inject constructor(
      */
     private suspend fun reservedOrTaken(failed: MoveOutcome.Failed): MoveOutcome.Failed {
         val path = failed.path?.takeIf { failed.reason == MoveOutcome.Failed.EXISTS } ?: return failed
+        // the backend checks for an item on disk first: a folder that is there and holds a pending file is taken
+        // TODO use `details.reserved` of the backend once B3 is deployed, and drop this guess and the request below
+        if (treeHas(path) == true) return failed
         val reservations = restClient.listReservations().fold(
             success = { it },
             failure = { error ->

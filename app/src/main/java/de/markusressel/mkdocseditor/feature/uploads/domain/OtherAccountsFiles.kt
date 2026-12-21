@@ -19,11 +19,15 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Files another account staged on this device for the selected server
+ * Files another account staged on this device for a server
  *
+ * @param backendId the server they belong to
+ * @param origin the same server as the staged files name it
  * @param account the username of that account
+ * @param count all of them
+ * @param waiting those that go to the server at that account's next sign-in, not those the server refused for good
  */
-data class OtherAccountFiles(val account: String, val count: Int)
+data class OtherAccountFiles(val backendId: Long, val origin: String, val account: String, val count: Int, val waiting: Int)
 
 /**
  * The files other accounts staged on the selected server. This account sees only how many there are, never registers
@@ -50,7 +54,7 @@ internal class OtherAccountsFiles @Inject constructor(
             val config = backend() ?: return@withContext emptyList()
             val owner = owners.of(config.id, config.serverConfig ?: return@withContext emptyList()).owner
             wikiScope.otherAccountsFiles(config.id, owner.origin, owner.account)
-                .map { (account, count) -> OtherAccountFiles(account, count) }
+                .map { (account, count) -> OtherAccountFiles(config.id, owner.origin, account, count.all, count.waiting) }
                 .sortedBy { it.account }
         }
     } catch (e: CancellationException) {
@@ -60,14 +64,13 @@ internal class OtherAccountsFiles @Inject constructor(
         emptyList()
     }
 
-    /** the files are lost for [account]: they never reach the server */
-    suspend fun discard(account: String) {
+    /**
+     * The files are lost for their account: they never reach the server. They are the ones the user was warned about,
+     * on the server they were shown for, even if another one is selected meanwhile.
+     */
+    suspend fun discard(files: OtherAccountFiles) {
         withContext(Dispatchers.IO) {
-            val config = backend() ?: return@withContext
-            val owner = owners.of(config.id, config.serverConfig ?: return@withContext).owner
-            // never the own files: those have their own discard, which also cancels on the server
-            if (account == owner.account) return@withContext
-            wikiScope.discardOtherAccountFiles(config.id, owner.origin, account)
+            wikiScope.discardOtherAccountFiles(files.backendId, files.origin, files.account)
         }
         discarded.tryEmit(Unit)
     }

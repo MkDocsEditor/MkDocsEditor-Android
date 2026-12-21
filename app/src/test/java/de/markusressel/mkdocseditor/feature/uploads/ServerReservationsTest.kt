@@ -4,9 +4,9 @@ import com.github.kittinunf.result.Result
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocseditor.feature.uploads.domain.ServerReservations
 import de.markusressel.mkdocsrestclient.reservation.ReservationModel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -42,6 +42,42 @@ class ServerReservationsTest {
         now = 5_000
         source.read()
         assertEquals(3, reads)
+    }
+
+    @Test
+    fun `an announcement during a read or just after one is never answered with the list from before`() = runTest {
+        val events = MutableSharedFlow<Unit>()
+        var reads = 0
+        val answer = CompletableDeferred<Unit>()
+        val source = ServerReservations(
+            list = {
+                reads++
+                if (reads == 1) answer.await()
+                Result.success(emptyList<ReservationModel>())
+            },
+            owner = { anna },
+            events = events,
+            clock = { 0L },
+        )
+        val collecting = launch(UnconfinedTestDispatcher(testScheduler)) { source.changes.collect {} }
+
+        // an announcement while the first read waits for its answer
+        val first = launch(UnconfinedTestDispatcher(testScheduler)) { source.read() }
+        events.emit(Unit)
+        answer.complete(Unit)
+        first.join()
+        source.read()
+        assertEquals(2, reads)
+
+        // and one right after a read
+        events.emit(Unit)
+        source.read()
+        assertEquals(3, reads)
+
+        // without one, the read a moment ago serves
+        source.read()
+        assertEquals(3, reads)
+        collecting.cancel()
     }
 
     @Test

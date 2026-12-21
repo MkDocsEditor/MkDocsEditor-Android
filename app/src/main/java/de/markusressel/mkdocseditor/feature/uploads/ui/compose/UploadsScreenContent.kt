@@ -22,6 +22,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,10 +65,11 @@ internal fun UploadsScreenContent(
     onOpenPage: (documentId: String) -> Unit,
     now: Long = System.currentTimeMillis(),
     otherAccounts: List<OtherAccountFiles> = emptyList(),
-    onDiscardOtherAccount: (account: String) -> Unit = {},
+    onDiscardOtherAccount: (OtherAccountFiles) -> Unit = {},
 ) {
     var confirmDiscard by rememberSaveable { mutableStateOf<String?>(null) }
-    var confirmDiscardAccount by rememberSaveable { mutableStateOf<String?>(null) }
+    // the files shown when the user asked: those are the ones the warning is about
+    var discardingAccount by remember { mutableStateOf<OtherAccountFiles?>(null) }
     TabContentScaffold(
         topBar = { MkDocsEditorTopAppBar(title = stringResource(R.string.uploads_title), canGoBack = true, onBackClicked = onBack) },
     ) { paddingValues ->
@@ -89,7 +91,7 @@ internal fun UploadsScreenContent(
                     val (failed, waiting) = uploads.partition { it.needsUser }
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(otherAccounts, key = { "account-${it.account}" }) { other ->
-                            OtherAccountCard(other) { confirmDiscardAccount = other.account }
+                            OtherAccountCard(other) { discardingAccount = other }
                         }
                         if (failed.isNotEmpty()) {
                             item(key = "failed-headline") { Headline(R.string.uploads_failed_headline) }
@@ -108,30 +110,24 @@ internal fun UploadsScreenContent(
             }
         }
     }
-    val discardingAccount = confirmDiscardAccount?.let { account -> otherAccounts.firstOrNull { it.account == account } }
-    if (discardingAccount != null) {
+    discardingAccount?.let { shown ->
         AlertDialog(
-            onDismissRequest = { confirmDiscardAccount = null },
-            title = { Text(stringResource(R.string.uploads_other_account_discard_title, discardingAccount.account)) },
+            onDismissRequest = { discardingAccount = null },
+            title = { Text(stringResource(R.string.uploads_other_account_discard_title, shown.account)) },
             text = {
-                Text(
-                    pluralStringResource(
-                        R.plurals.uploads_other_account_discard_message, discardingAccount.count, discardingAccount.count,
-                        discardingAccount.account,
-                    )
-                )
+                Text(pluralStringResource(R.plurals.uploads_other_account_discard_message, shown.count, shown.count, shown.account))
             },
             confirmButton = {
                 TextButton(
                     modifier = Modifier.testTag("uploads-other-account-discard-confirm"),
                     onClick = {
-                        confirmDiscardAccount = null
-                        onDiscardOtherAccount(discardingAccount.account)
+                        discardingAccount = null
+                        onDiscardOtherAccount(shown)
                     },
                 ) { Text(stringResource(R.string.uploads_other_account_discard_confirm), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDiscardAccount = null }) { Text(stringResource(android.R.string.cancel)) }
+                TextButton(onClick = { discardingAccount = null }) { Text(stringResource(android.R.string.cancel)) }
             },
         )
     }
@@ -190,7 +186,11 @@ private fun OtherAccountCard(other: OtherAccountFiles, onDiscard: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium,
             )
             Text(
-                text = stringResource(R.string.uploads_other_account_hint, other.account),
+                text = when (other.waiting) {
+                    other.count -> stringResource(R.string.uploads_other_account_hint, other.account)
+                    0 -> stringResource(R.string.uploads_other_account_refused, other.account)
+                    else -> pluralStringResource(R.plurals.uploads_other_account_some_waiting, other.waiting, other.waiting, other.account)
+                },
                 style = MaterialTheme.typography.bodySmall,
             )
             FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -313,7 +313,7 @@ private fun UploadsScreenContentPreview() {
             onDiscard = {},
             onSaveElsewhere = {},
             onOpenPage = {},
-            otherAccounts = listOf(OtherAccountFiles("ben", 2)),
+            otherAccounts = listOf(OtherAccountFiles(1, "wiki:443", "ben", count = 2, waiting = 2)),
         )
     }
 }

@@ -212,10 +212,15 @@
     <string name="uploads_save_failed">The file could not be saved</string>
     <string name="uploads_open_page">Open %1$s</string>
     <plurals name="uploads_other_account">
-        <item quantity="one">%1$d file of another account (%2$s) is waiting.</item>
-        <item quantity="other">%1$d files of another account (%2$s) are waiting.</item>
+        <item quantity="one">%1$d file of another account (%2$s) is not uploaded yet.</item>
+        <item quantity="other">%1$d files of another account (%2$s) are not uploaded yet.</item>
     </plurals>
     <string name="uploads_other_account_hint">They go to the server when %1$s signs in on this device again.</string>
+    <string name="uploads_other_account_refused">The server refused them. %1$s can try again after signing in on this device.</string>
+    <plurals name="uploads_other_account_some_waiting">
+        <item quantity="one">%1$d of them goes to the server when %2$s signs in on this device again. The server refused the others.</item>
+        <item quantity="other">%1$d of them go to the server when %2$s signs in on this device again. The server refused the others.</item>
+    </plurals>
     <string name="uploads_other_account_discard_title">Discard the files of %1$s?</string>
     <plurals name="uploads_other_account_discard_message">
         <item quantity="one">%1$d file is not uploaded and will be lost for %2$s. This cannot be undone.</item>

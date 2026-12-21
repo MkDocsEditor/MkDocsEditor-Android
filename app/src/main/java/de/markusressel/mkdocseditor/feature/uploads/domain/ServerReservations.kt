@@ -11,6 +11,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onEach
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
@@ -48,20 +50,34 @@ internal class ServerReservations(
 
     /** a new list is due: at once, then at most once per [throttleMs]; the last announcement always comes through */
     val changes: Flow<Unit> = flow {
-        events.conflate().collect {
+        // counted before the throttle: a read that started before an event is not reused after it
+        events.onEach { generation.incrementAndGet() }.conflate().collect {
             emit(Unit)
             delay(throttleMs)
         }
     }
 
     private val mutex = Mutex()
-    private var last: Pair<Long, ReservationsRead>? = null
+    private val generation = AtomicLong()
+    private var last: Last? = null
 
-    /** the list; one read a moment ago for the same server and account serves everyone who asks now */
+    /** a read, with when it started and how many announcements had come by then */
+    private class Last(val startedAt: Long, val generation: Long, val read: ReservationsRead)
+
+    /**
+     * The list; one read a moment ago for the same server and account serves everyone who asks now, as long as no
+     * announcement came since it started
+     */
     suspend fun read(): ReservationsRead = mutex.withLock {
         val current = owner()
-        last?.let { (at, read) -> if (read.owner == current && clock() - at < FRESH_MS) return@withLock read }
-        ReservationsRead(current, list()).also { last = clock() to it }
+        last?.let {
+            if (it.read.owner == current && it.generation == generation.get() && clock() - it.startedAt < FRESH_MS) {
+                return@withLock it.read
+            }
+        }
+        val startedAt = clock()
+        val startedGeneration = generation.get()
+        ReservationsRead(current, list()).also { last = Last(startedAt, startedGeneration, it) }
     }
 
     private companion object {
