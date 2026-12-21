@@ -168,6 +168,8 @@ internal class DashboardViewModel @Inject constructor(
                     TopAppBarAction.FileBrowser.Search -> _events.send(DashboardEvent.OpenSearch)
                     // the account screen sends the user to the login when there is no session
                     is TopAppBarAction.FileBrowser.Profile -> currentConfig()?.let { _events.send(DashboardEvent.OpenAccount(it.id)) }
+                    // the dashboard shows no uploads button, its users get there through the file browser
+                    is TopAppBarAction.FileBrowser.Uploads -> Unit
                 }
             }
         }

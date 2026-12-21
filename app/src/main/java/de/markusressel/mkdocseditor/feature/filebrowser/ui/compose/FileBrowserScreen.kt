@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui.compose
 
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.UploadsScreen
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -52,6 +53,8 @@ object FileBrowserScreen : Screen {
                     is FileBrowserEvent.OpenSearch -> {
                         navigator.push(SearchScreen)
                     }
+
+                    is FileBrowserEvent.OpenUploads -> navigator.push(UploadsScreen)
 
                     is FileBrowserEvent.OpenDocumentEditor -> {
                         navigator.push(CodeEditorScreen(documentId = event.documentId, created = event.created))

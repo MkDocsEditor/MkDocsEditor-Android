@@ -129,6 +129,12 @@ internal class StagedFilesScheduler(
         }
     }
 
+    /** the user asked for it on the uploads screen: a run starts now, also when one waits for its next try */
+    suspend fun sendNow() {
+        resetGate()
+        if (hasWaitingFiles()) work.enqueue(ExistingWorkPolicy.REPLACE)
+    }
+
     /** a run ran out of time while files went to the server: the next one starts once it ended */
     fun continueLater() = work.enqueue(ExistingWorkPolicy.APPEND_OR_REPLACE)
 

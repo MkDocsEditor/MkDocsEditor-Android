@@ -1,5 +1,7 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.data
 
+import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFile
+
 /**
  * An item of the wiki tree that a link can point to
  */
@@ -207,4 +209,39 @@ class WikiTree(val root: SectionData) {
         /** percent-encodes a path segment like the link path algorithm does */
         fun encodeSegment(segment: String): String = LinkPaths.encode(segment)
     }
+}
+
+/** the id of a file the server does not have yet, see [WikiTree.withPending] */
+internal const val PENDING_ID_PREFIX = "pending:"
+
+/**
+ * The tree with the files that are on their way to the server added to their folders, so links to them resolve and
+ * the pickers offer them (section 19 of docs/offline-resources.md in the backend). A path the tree has already wins;
+ * a file whose folder is not in the tree yet is left out.
+ */
+internal fun WikiTree.withPending(pending: List<PendingFile>): WikiTree {
+    if (pending.isEmpty()) return this
+    val byFolder = pending.filter { itemAt(it.path) == null }.groupBy { it.path.substringBeforeLast('/', "") }
+    if (byFolder.isEmpty()) return this
+    fun withFiles(section: SectionData): SectionData {
+        val files = byFolder[pathOf(section)].orEmpty()
+            .distinctBy { it.name.lowercase() }
+            .filter { file -> section.resources.none { it.name.equals(file.name, ignoreCase = true) } }
+            .map { file ->
+                ResourceData(
+                    entityId = 0,
+                    id = PENDING_ID_PREFIX + file.reservationId,
+                    name = file.name,
+                    filesize = file.size,
+                    modtime = java.util.Date(0),
+                    isOfflineAvailable = file.own,
+                    pending = file,
+                )
+            }
+        return section.copy(
+            subsections = section.subsections.map(::withFiles),
+            resources = if (files.isEmpty()) section.resources else (section.resources + files).sortedBy { it.name.lowercase() },
+        )
+    }
+    return WikiTree(withFiles(root))
 }

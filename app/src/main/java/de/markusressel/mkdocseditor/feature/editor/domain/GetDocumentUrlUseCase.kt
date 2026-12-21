@@ -19,11 +19,8 @@ internal class GetDocumentUrlUseCase @Inject constructor(
             else -> "http"
         }
 
-        val pagePath = when (entity.url) {
-            "index/" -> ""
-            else -> entity.url
-            // this value is already url encoded
-        }
+        // url encoded already, and where MkDocs serves the page: "" for the start page, "Foo/" for Foo/index.md
+        val pagePath = entity.url
 
         // no credentials: the wiki accepts the session of the web client and sends others to its login
         return "$protocol://${hostWithPort(domain, mkdDocsWebConfig.port, mkdDocsWebConfig.useSsl)}${sitePath(domain)}$pagePath"

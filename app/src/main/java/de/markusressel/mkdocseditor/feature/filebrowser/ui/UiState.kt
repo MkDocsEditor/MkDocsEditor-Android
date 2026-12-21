@@ -1,5 +1,8 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui
 
+import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFile
+import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFiles
+import de.markusressel.mkdocseditor.feature.uploads.domain.UploadsBadge
 import de.markusressel.mkdocseditor.feature.avatar.data.ProfileBadge
 import de.markusressel.mkdocsrestclient.dashboard.PinsModel
 import de.markusressel.mkdocsrestclient.dashboard.FeedAudiencesModel
@@ -222,7 +225,24 @@ internal data class UiState(
 
     /** the audiences of the folders in the feed, null on a server without them or before they are known */
     val feedAudiences: FeedAudiencesModel? = null,
+
+    /** the files on their way to the server, own and others', see [PendingFiles] */
+    val pendingFiles: List<PendingFile> = emptyList(),
+
+    /** the own files that are not on the server yet, null while there are none */
+    val uploads: UploadsBadge? = null,
 ) {
+    /**
+     * @return the files on their way into [folder], one of the folders on the path to the open one; none the folder
+     * has already
+     */
+    fun pendingIn(folder: FolderContent?): List<PendingFile> {
+        if (folder == null || pendingFiles.isEmpty()) return emptyList()
+        val index = currentSectionPath.indexOfFirst { it.id == folder.sectionId }.takeIf { it >= 0 } ?: return emptyList()
+        val path = currentSectionPath.subList(1, index + 1).joinToString("/") { it.name }
+        return pendingFiles.filter { it.path.substringBeforeLast('/', "") == path && !folder.hasItemNamed(it.name) }
+    }
+
     /**
      * @return the setting of the open folder itself, null when it has none, or when [sectionId] is not the open folder
      * (the content of the last one stays while the next loads). An inherited setting is not marked.

@@ -40,6 +40,7 @@ import de.markusressel.mkdocseditor.feature.history.ui.compose.ChangesSinceSeenS
 import de.markusressel.mkdocseditor.feature.history.ui.compose.LineAuthorSheet
 import de.markusressel.mkdocseditor.feature.history.ui.compose.HistoryScreen
 import de.markusressel.mkdocseditor.feature.qr.ui.compose.PageQrCodesDialog
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.UploadsScreen
 
 internal data class CodeEditorScreen(
     val documentId: String,
@@ -127,6 +128,8 @@ internal data class CodeEditorScreen(
                                 canCheckRevert = request.canCheckRevert,
                             )
                         )
+
+                    is CodeEditorViewModel.NavigationRequest.OpenUploads -> navigator.push(UploadsScreen)
 
                     is CodeEditorViewModel.NavigationRequest.Close -> navigator.pop()
 

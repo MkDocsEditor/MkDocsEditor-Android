@@ -1,0 +1,253 @@
+package de.markusressel.mkdocseditor.feature.uploads.ui.compose
+
+import android.text.format.DateFormat
+import android.text.format.Formatter
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import de.markusressel.mkdocseditor.R
+import de.markusressel.mkdocseditor.feature.common.ui.compose.TabContentScaffold
+import de.markusressel.mkdocseditor.feature.common.ui.compose.topbar.MkDocsEditorTopAppBar
+import de.markusressel.mkdocseditor.feature.theme.MkDocsEditorTheme
+import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
+import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.feature.uploads.ui.rejectionTextRes
+import de.markusressel.mkdocseditor.util.compose.CombinedPreview
+import de.markusressel.mkdocsrestclient.reservation.ReservationReason
+import java.util.Date
+
+/**
+ * The own files that are not on the server yet: first those that need a decision, then those on their way. Nothing
+ * here deletes a file without asking, and a file can always be saved elsewhere first.
+ *
+ * @param uploads null while not known yet
+ */
+@Composable
+internal fun UploadsScreenContent(
+    uploads: List<StagedUpload>?,
+    onBack: () -> Unit,
+    onRetry: (reservationId: String) -> Unit,
+    onTryNow: (reservationId: String) -> Unit,
+    onDiscard: (reservationId: String) -> Unit,
+    onSaveElsewhere: (StagedUpload) -> Unit,
+    onOpenPage: (documentId: String) -> Unit,
+    now: Long = System.currentTimeMillis(),
+) {
+    var confirmDiscard by rememberSaveable { mutableStateOf<String?>(null) }
+    TabContentScaffold(
+        topBar = { MkDocsEditorTopAppBar(title = stringResource(R.string.uploads_title), canGoBack = true, onBackClicked = onBack) },
+    ) { paddingValues ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues),
+        ) {
+            when {
+                uploads == null -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                uploads.isEmpty() -> Text(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(24.dp),
+                    text = stringResource(R.string.uploads_empty),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                else -> {
+                    val (failed, waiting) = uploads.partition { it.needsUser }
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        if (failed.isNotEmpty()) {
+                            item(key = "failed-headline") { Headline(R.string.uploads_failed_headline) }
+                            items(failed, key = { it.reservationId }) { upload ->
+                                UploadCard(upload, now, onRetry, onTryNow, { confirmDiscard = it }, onSaveElsewhere, onOpenPage)
+                            }
+                        }
+                        if (waiting.isNotEmpty()) {
+                            item(key = "waiting-headline") { Headline(R.string.uploads_waiting_headline) }
+                            items(waiting, key = { it.reservationId }) { upload ->
+                                UploadCard(upload, now, onRetry, onTryNow, { confirmDiscard = it }, onSaveElsewhere, onOpenPage)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    val discarding = confirmDiscard?.let { id -> uploads?.firstOrNull { it.reservationId == id } }
+    if (discarding != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = null },
+            title = {
+                Text(
+                    if (discarding.needsUser) stringResource(R.string.upload_discard_title, discarding.name)
+                    else stringResource(R.string.uploads_cancel_title, discarding.name)
+                )
+            },
+            text = { Text(stringResource(R.string.upload_discard_message)) },
+            confirmButton = {
+                TextButton(
+                    modifier = Modifier.testTag("uploads-discard-confirm"),
+                    onClick = {
+                        confirmDiscard = null
+                        onDiscard(discarding.reservationId)
+                    },
+                ) { Text(stringResource(if (discarding.needsUser) R.string.upload_discard else R.string.uploads_cancel)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDiscard = null }) { Text(stringResource(android.R.string.cancel)) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun Headline(text: Int) {
+    Text(
+        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
+        text = stringResource(text),
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+    )
+}
+
+@Composable
+private fun UploadCard(
+    upload: StagedUpload,
+    now: Long,
+    onRetry: (String) -> Unit,
+    onTryNow: (String) -> Unit,
+    onDiscard: (String) -> Unit,
+    onSaveElsewhere: (StagedUpload) -> Unit,
+    onOpenPage: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val shownPath = upload.finalPath ?: upload.path
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .testTag("upload-${upload.reservationId}"),
+        colors = if (upload.needsUser) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+        else CardDefaults.cardColors(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(text = upload.name, style = MaterialTheme.typography.titleMedium)
+            val folder = shownPath.substringBeforeLast('/', "")
+            Text(
+                text = listOf(folder.ifEmpty { "/" }, Formatter.formatShortFileSize(context, upload.size)).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(text = stateText(upload, now), style = MaterialTheme.typography.bodyMedium)
+            if (upload.state == StagedState.Registered && upload.received > 0 && upload.size > 0) {
+                LinearProgressIndicator(
+                    progress = { (upload.received.toFloat() / upload.size).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (upload.finalPath != null && upload.finalPath != upload.path) {
+                Text(text = stringResource(R.string.uploads_renamed, upload.finalPath), style = MaterialTheme.typography.bodySmall)
+            }
+            if (upload.documents.isEmpty()) {
+                Text(text = stringResource(R.string.uploads_used_nowhere), style = MaterialTheme.typography.bodySmall)
+            } else {
+                Text(text = stringResource(R.string.uploads_used_on), style = MaterialTheme.typography.labelMedium)
+                FlowRow {
+                    upload.documents.distinctBy { it.id }.forEach { page ->
+                        TextButton(onClick = { onOpenPage(page.id) }) {
+                            Text(stringResource(R.string.uploads_open_page, page.path.removeSuffix(".md")))
+                        }
+                    }
+                }
+            }
+            FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { onSaveElsewhere(upload) }) { Text(stringResource(R.string.uploads_save_elsewhere)) }
+                TextButton(
+                    modifier = Modifier.testTag("upload-discard-${upload.reservationId}"),
+                    onClick = { onDiscard(upload.reservationId) },
+                ) { Text(stringResource(if (upload.needsUser) R.string.upload_discard else R.string.uploads_cancel)) }
+                when {
+                    upload.needsUser -> TextButton(onClick = { onRetry(upload.reservationId) }) {
+                        Text(stringResource(R.string.upload_retry))
+                    }
+                    // a file the server put off for now registers anew, like a rejected one
+                    upload.retriesLater -> TextButton(onClick = { onRetry(upload.reservationId) }) {
+                        Text(stringResource(R.string.uploads_try_now))
+                    }
+                    upload.retryAt > now -> TextButton(onClick = { onTryNow(upload.reservationId) }) {
+                        Text(stringResource(R.string.uploads_try_now))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** where the file stands, as one sentence */
+@Composable
+private fun stateText(upload: StagedUpload, now: Long): String {
+    val context = LocalContext.current
+    return when {
+        upload.needsUser -> stringResource(rejectionTextRes(upload.reason))
+        upload.retriesLater -> stringResource(R.string.uploads_state_busy)
+        upload.retryAt > now ->
+            stringResource(R.string.uploads_state_error, DateFormat.getTimeFormat(context).format(Date(upload.retryAt)))
+        upload.state == StagedState.Registered && upload.received > 0 && upload.size > 0 ->
+            stringResource(R.string.uploads_state_sending, (upload.received * 100 / upload.size).toInt())
+        upload.state == StagedState.Registered -> stringResource(R.string.uploads_state_registered)
+        else -> stringResource(R.string.uploads_state_staged)
+    }
+}
+
+@CombinedPreview
+@Composable
+private fun UploadsScreenContentPreview() {
+    val owner = UploadOwner("wiki:443", "anna")
+    val page = LinkingPage(id = "garten", epoch = null, actorId = "a", path = "garten/index.md", destination = "beet.jpg")
+    fun upload(id: String, state: StagedState, reason: String? = null, received: Long = 0, finalPath: String? = null) = StagedUpload(
+        reservationId = id, owner = owner, path = "garten/$id.jpg", sha256 = "", size = 2_400_000, mimeType = "image/jpeg",
+        documents = listOf(page), state = state, reason = reason, received = received, finalPath = finalPath,
+    )
+    MkDocsEditorTheme {
+        UploadsScreenContent(
+            uploads = listOf(
+                upload("beet", StagedState.Rejected, ReservationReason.TOO_LARGE),
+                upload("rose", StagedState.Registered, received = 1_200_000, finalPath = "garten/rose-1.jpg"),
+                upload("tulpe", StagedState.Staged),
+            ),
+            onBack = {},
+            onRetry = {},
+            onTryNow = {},
+            onDiscard = {},
+            onSaveElsewhere = {},
+            onOpenPage = {},
+        )
+    }
+}

@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
- * The files of the user the server rejected for good, until the uploads screen exists: one at a time, with a way to
+ * The files of the user the server rejected for good, as a notice on the main screens: one at a time, with a way to
  * try again or to give it up
  */
 @HiltViewModel

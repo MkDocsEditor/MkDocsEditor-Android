@@ -109,6 +109,14 @@ internal fun <T : TopAppBarAction> MkDocsEditorTopAppBar(
                         )
                     }
 
+                    is TopAppBarAction.FileBrowser.Uploads -> {
+                        UploadsAction(
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                            badge = action.badge,
+                            onClick = { onActionClicked(action) }
+                        )
+                    }
+
                     is TopAppBarAction.CodeEditor.EditorModeAction -> {
                         EditorModeAction(
                             modifier = Modifier.align(Alignment.CenterVertically),
@@ -142,6 +150,7 @@ internal fun <T : TopAppBarAction> MkDocsEditorTopAppBar(
                         MoreAction(
                             modifier = Modifier.align(Alignment.CenterVertically),
                             entries = action.entries,
+                            uploads = action.uploads,
                             onEntryClicked = { onActionClicked(sameKind(it)) },
                         )
                     }
@@ -150,6 +159,7 @@ internal fun <T : TopAppBarAction> MkDocsEditorTopAppBar(
                     is TopAppBarAction.CodeEditor.ShowInBrowserAction,
                     is TopAppBarAction.CodeEditor.QrCodesAction,
                     is TopAppBarAction.CodeEditor.HistoryAction,
+                    is TopAppBarAction.CodeEditor.UploadsAction,
                     is TopAppBarAction.CodeEditor.MenuDivider,
                     is TopAppBarAction.CodeEditor.RenameAction,
                     is TopAppBarAction.CodeEditor.MoveAction,
