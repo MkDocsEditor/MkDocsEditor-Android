@@ -93,4 +93,40 @@ class TextDiffTest {
         val splices = TextDiff.diff(old, new)
         assertEquals(new, old.applySplices(splices))
     }
+
+    @Test
+    fun `texts that differ too much by character are diffed by line, the lines that stayed are kept`() {
+        val random = Random(3)
+        fun randomLine() = String(CharArray(80) { 'a' + random.nextInt(26) }) + "\n"
+        val oldLines = List(200) { randomLine() }
+        // every tenth line rewritten
+        val newLines = oldLines.mapIndexed { i, line -> if (i % 10 == 0) randomLine() else line }
+        val old = oldLines.joinToString("")
+        val new = newLines.joinToString("")
+
+        val splices = TextDiff.diff(old, new)
+        assertEquals(new, old.applySplices(splices))
+        // only the rewritten lines are replaced
+        assertTrue(splices.sumOf { it.deleteCount } <= 20 * 80, "$splices")
+    }
+
+    @Test
+    fun `every line edited is diffed line by line`() {
+        val old = (1..300).joinToString("") { "line $it\n" }
+        val new = old.replace("line", "LINE")
+        val splices = TextDiff.diff(old, new)
+        assertEquals(new, old.applySplices(splices))
+        assertTrue(splices.all { it.deleteCount == 4 && it.insert == "LINE" }, "$splices")
+    }
+
+    @Test
+    fun `random large edits by line always reproduce the new text`() {
+        val random = Random(11)
+        val lines = List(30) { i -> "line $i ${"x".repeat(random.nextInt(0, 80))}\n" }
+        repeat(20) {
+            val old = List(300) { lines.random(random) }.joinToString("")
+            val new = List(300) { lines.random(random) }.joinToString("")
+            assertEquals(new, old.applySplices(TextDiff.diff(old, new)))
+        }
+    }
 }

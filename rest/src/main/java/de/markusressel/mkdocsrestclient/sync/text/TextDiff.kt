@@ -1,5 +1,7 @@
 package de.markusressel.mkdocsrestclient.sync.text
 
+import kotlin.math.abs
+
 /**
  * Computes the splices that turn one text into another.
  *
@@ -8,7 +10,7 @@ package de.markusressel.mkdocsrestclient.sync.text
  * while typing) cheap. The remaining middle part is diffed with the Myers algorithm so
  * that unrelated text between several edits (e.g. formatting markers around a selection)
  * is kept instead of being deleted and inserted again. If the middle part differs too
- * much, it is replaced with a single splice.
+ * much for that, whole lines are diffed first (see [lineHunks]).
  */
 object TextDiff {
 
@@ -86,8 +88,7 @@ object TextDiff {
         val aMid = a.copyOfRange(prefix, a.size - suffix)
         val bMid = b.copyOfRange(prefix, b.size - suffix)
 
-        val hunks = myers(aMid, bMid)?.let(::mergeShortEqualities)
-            ?: listOf(Hunk(0, aMid.size, 0, bMid.size))
+        val hunks = myers(aMid, bMid)?.let(::mergeShortEqualities) ?: lineHunks(aMid, bMid)
 
         // UTF-16 offset of every code point index in the old text
         val oldOffsets = IntArray(a.size + 1)
@@ -141,6 +142,63 @@ object TextDiff {
     }
 
     /**
+     * The diff of texts that differ too much for [myers] by character: whole lines are diffed, then each changed block
+     * of lines by character where that fits, or line by line when it has as many lines as before. The text that stayed
+     * the same stays out of the splices, so a rebase can tell it from the text that changed (one splice over everything
+     * would replace text others edited meanwhile). Only when even the lines differ too much, all of it is one hunk.
+     */
+    private fun lineHunks(a: IntArray, b: IntArray): List<Hunk> {
+        val aStarts = lineStarts(a)
+        val bStarts = lineStarts(b)
+        val ids = HashMap<String, Int>()
+        fun lineIds(text: IntArray, starts: IntArray) = IntArray(starts.size - 1) { i ->
+            ids.getOrPut(String(text, starts[i], starts[i + 1] - starts[i])) { ids.size }
+        }
+        val lines = myers(lineIds(a, aStarts), lineIds(b, bStarts)) ?: return listOf(Hunk(0, a.size, 0, b.size))
+        val result = ArrayList<Hunk>()
+        fun refine(aStart: Int, aEnd: Int, bStart: Int, bEnd: Int): Boolean {
+            val refined = myers(a.copyOfRange(aStart, aEnd), b.copyOfRange(bStart, bEnd))?.let(::mergeShortEqualities)
+                ?: return false
+            refined.forEach { result.add(Hunk(aStart + it.aStart, aStart + it.aEnd, bStart + it.bStart, bStart + it.bEnd)) }
+            return true
+        }
+        lines.forEach { block ->
+            val aStart = aStarts[block.aStart]
+            val aEnd = aStarts[block.aEnd]
+            val bStart = bStarts[block.bStart]
+            val bEnd = bStarts[block.bEnd]
+            if (refine(aStart, aEnd, bStart, bEnd)) return@forEach
+            val count = block.aEnd - block.aStart
+            if (count > 1 && count == block.bEnd - block.bStart) {
+                // as many lines as before, each edited: diffed line by line
+                for (line in 0 until count) {
+                    val aLineStart = aStarts[block.aStart + line]
+                    val aLineEnd = aStarts[block.aStart + line + 1]
+                    val bLineStart = bStarts[block.bStart + line]
+                    val bLineEnd = bStarts[block.bStart + line + 1]
+                    if (!refine(aLineStart, aLineEnd, bLineStart, bLineEnd)) {
+                        result.add(Hunk(aLineStart, aLineEnd, bLineStart, bLineEnd))
+                    }
+                }
+            } else {
+                result.add(Hunk(aStart, aEnd, bStart, bEnd))
+            }
+        }
+        return result
+    }
+
+    /** @return the index of the first code point of each line, then the length of [text] */
+    private fun lineStarts(text: IntArray): IntArray {
+        val starts = ArrayList<Int>()
+        starts.add(0)
+        for (i in text.indices) {
+            if (text[i] == '\n'.code && i + 1 < text.size) starts.add(i + 1)
+        }
+        starts.add(text.size)
+        return starts.toIntArray()
+    }
+
+    /**
      * Myers' O((N+M)D) diff.
      *
      * @return the changed regions in ascending order, or null if the edit distance
@@ -154,6 +212,10 @@ object TextDiff {
         }
 
         val limit = minOf(n + m, MAX_EDIT_DISTANCE)
+        if (abs(n - m) > limit) {
+            // the edit distance is at least the difference in length
+            return null
+        }
         val offset = limit + 1
         val v = IntArray(2 * limit + 3)
         // trace[d] holds v[-d-1..d+1] as it was before step d

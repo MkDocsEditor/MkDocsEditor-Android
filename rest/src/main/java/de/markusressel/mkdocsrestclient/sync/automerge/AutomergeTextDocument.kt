@@ -16,6 +16,7 @@ import org.automerge.Transaction
 import java.io.ByteArrayOutputStream
 import java.util.zip.DataFormatException
 import java.util.zip.Inflater
+import timber.log.Timber
 
 /**
  * An Automerge document holding the text of one markdown file in the
@@ -498,6 +499,25 @@ internal fun changeActors(bytes: ByteArray): Set<String> {
         actors.add(header.bytes(header.uLeb().toInt()).toHex())
     }
     return actors
+}
+
+/** The first byte of an encoded sync state */
+private const val SYNC_STATE_TYPE: Byte = 0x43
+
+/**
+ * The heads both sides of a sync share: those the peer reported, once this side has all of them. automerge-java has no
+ * call for them, so they are read from the encoded sync state, which starts with them (Automerge's `sync::State::encode`:
+ * the type byte, then the number of hashes and the hashes).
+ *
+ * @return the heads (hex), null if the encoded state could not be read
+ */
+internal fun sharedHeads(state: SyncState): List<String>? = try {
+    val reader = ByteReader(state.encode())
+    require(reader.byte() == SYNC_STATE_TYPE) { "not a sync state" }
+    List(reader.uLeb().toInt()) { reader.bytes(HASH_LENGTH).toHex() }
+} catch (e: IllegalArgumentException) {
+    Timber.w(e, "Could not read the shared heads of a sync state")
+    null
 }
 
 private fun inflate(bytes: ByteArray): ByteArray {

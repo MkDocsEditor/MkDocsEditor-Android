@@ -388,6 +388,8 @@
     <string name="connection_too_large">Changes too large for the server</string>
     <string name="document_changes_too_large_retrying">Trying again to send your changes to this page…</string>
     <string name="document_changes_too_large">The server does not take your changes to this page: they are too large. They stay on this device, copy out the text you want to keep.</string>
+    <string name="code_editor_local_edits_kept_aside">The server started this page anew, and your edits since the last sync could not be added to it. The page shows the server version now. Your version is kept on this device.</string>
+    <string name="code_editor_copy_local_edits">Copy yours</string>
 
     <string name="connected">📡 Connected</string>
     <string name="server_unavailable">☠ Server unavailable</string>

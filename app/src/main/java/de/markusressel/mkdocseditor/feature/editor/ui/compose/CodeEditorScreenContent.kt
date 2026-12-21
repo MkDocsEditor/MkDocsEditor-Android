@@ -8,6 +8,9 @@ import de.markusressel.kodeeditor.library.compose.layout.KodeEditorLayout
 import de.markusressel.kodeeditor.library.compose.reveal.KodeEditorReveal
 import androidx.compose.runtime.collectAsState
 import android.animation.ValueAnimator
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -719,10 +722,24 @@ internal fun CodeEditorSackbar(
     val text = when (snackbar) {
         is SnackbarData.SignedOut -> stringResource(R.string.code_editor_signed_out)
         is SnackbarData.Message -> snackbar.text
+        is SnackbarData.LocalEditsKeptAside -> stringResource(R.string.code_editor_local_edits_kept_aside)
     }
 
     val action: (@Composable () -> Unit)? = when (snackbar) {
         is SnackbarData.Message -> null
+
+        is SnackbarData.LocalEditsKeptAside -> {
+            {
+                val context = LocalContext.current
+                TextButton(onClick = {
+                    context.getSystemService(ClipboardManager::class.java)
+                        ?.setPrimaryClip(ClipData.newPlainText(null, snackbar.text))
+                    onUiEvent(CodeEditorViewModel.UiEvent.SnackbarActionClicked(snackbar))
+                }) {
+                    Text(text = stringResource(R.string.code_editor_copy_local_edits))
+                }
+            }
+        }
 
         is SnackbarData.SignedOut -> {
             {

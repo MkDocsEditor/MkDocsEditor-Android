@@ -166,6 +166,9 @@ internal class DocumentSession(
         fun onReadOnly()
 
         fun onRemoteChange()
+
+        /** see [DocumentSyncSession.Listener.onLocalEditsKeptAside] */
+        fun onLocalEditsKeptAside(text: String) {}
     }
 
     data class State(
@@ -479,6 +482,10 @@ internal class DocumentSession(
 
         override fun onServerAnswered() {
             environment.onServerAnswered(backendId)
+        }
+
+        override fun onLocalEditsKeptAside(text: String) {
+            host.onLocalEditsKeptAside(text)
         }
     }
 

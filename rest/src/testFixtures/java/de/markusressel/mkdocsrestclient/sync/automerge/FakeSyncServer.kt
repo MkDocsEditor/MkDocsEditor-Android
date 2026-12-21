@@ -93,17 +93,27 @@ class FakeSyncServer(
      */
     fun pump() {
         var rounds = 0
-        while (toServer.isNotEmpty() || toClients.isNotEmpty()) {
+        while (pumpOnce()) {
             check(++rounds < 10_000) { "no convergence" }
-            toServer.removeFirstOrNull()?.let { (connection, message) -> handle(connection, message) }
-            toClients.removeFirstOrNull()?.let { (connection, message) ->
-                if (connection.open) connection.session.onMessage(message)
-            }
-            closeAfterDelivery.filter { c -> toClients.none { it.first == c } }.forEach {
-                closeAfterDelivery -= it
-                disconnect(it)
-            }
         }
+    }
+
+    /**
+     * Delivers the next queued message in each direction, the one to the server first
+     *
+     * @return false if nothing was queued
+     */
+    fun pumpOnce(): Boolean {
+        if (toServer.isEmpty() && toClients.isEmpty()) return false
+        toServer.removeFirstOrNull()?.let { (connection, message) -> handle(connection, message) }
+        toClients.removeFirstOrNull()?.let { (connection, message) ->
+            if (connection.open) connection.session.onMessage(message)
+        }
+        closeAfterDelivery.filter { c -> toClients.none { it.first == c } }.forEach {
+            closeAfterDelivery -= it
+            disconnect(it)
+        }
+        return true
     }
 
     /**

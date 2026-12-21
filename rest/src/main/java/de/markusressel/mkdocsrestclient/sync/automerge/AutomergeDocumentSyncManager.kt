@@ -149,6 +149,8 @@ class AutomergeDocumentSyncManager(
                 lastReceivedAt = SystemClock.elapsedRealtime()
                 try {
                     recovering({}) { session.onMessage(text) }
+                } catch (e: InitialContentException) {
+                    onInitialContentFailed(e)
                 } catch (e: Exception) {
                     Timber.e(e, "Error handling sync message")
                 }
@@ -448,6 +450,19 @@ class AutomergeDocumentSyncManager(
             dropConnection(CloseCode.GOING_AWAY, "Reloading the document")
             // reconnects like after a failure, with a new sync state for the new copy
             onConnectionClosed(code = null, httpStatus = null, throwable = panic)
+        }
+    }
+
+    /**
+     * The session stopped syncing (see [InitialContentException]). The connection ends with the error, so that it shows,
+     * and a new one starts over like after a failure.
+     */
+    private fun onInitialContentFailed(e: InitialContentException) {
+        Timber.e(e, "Could not take the document ${session.documentId} from the server")
+        handler.removeCallbacks(syncRunnable)
+        if (connection.isConnected) {
+            connection.disconnect(CloseCode.GOING_AWAY, "Could not load the document")
+            onConnectionClosed(code = null, httpStatus = null, throwable = e)
         }
     }
 

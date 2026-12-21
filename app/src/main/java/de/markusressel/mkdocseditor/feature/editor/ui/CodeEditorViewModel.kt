@@ -382,6 +382,11 @@ internal class CodeEditorViewModel @Inject constructor(
             override fun onRemoteChange() {
                 saveEditorState()
             }
+
+            override fun onLocalEditsKeptAside(text: String) {
+                // stays until the user saw it: the edits are no longer in the page
+                showSnackbar(SnackbarData.LocalEditsKeptAside(text))
+            }
         },
         instanceId = instanceId,
     )
@@ -1104,6 +1109,9 @@ internal class CodeEditorViewModel @Inject constructor(
             }
 
             is SnackbarData.Message -> dismissSnackbar()
+
+            // the snackbar copied the text
+            is SnackbarData.LocalEditsKeptAside -> dismissSnackbar()
         }
     }
 
