@@ -26,6 +26,7 @@ class QueuedDeletesSchedulerTest {
     private val work = object : DeleteWork {
         override suspend fun request() { enqueued += "now" }
         override fun requestAt(time: Long) { enqueued += "at $time" }
+        override suspend fun endRun(id: java.util.UUID) = error("only a run ends itself")
     }
 
     private fun TestScope.startScheduler() {
