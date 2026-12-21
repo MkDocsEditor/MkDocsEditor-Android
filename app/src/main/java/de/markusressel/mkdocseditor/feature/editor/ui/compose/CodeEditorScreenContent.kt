@@ -118,6 +118,8 @@ internal fun CodeEditorScreenContent(
     onRevealAllowed: (Boolean) -> Unit = {},
     onEditorLayout: (KodeEditorLayout?) -> Unit = {},
     agentReveals: State<Map<String, KodeEditorReveal>> = NoAgentReveals,
+    /** notices that are not about the page, like files that could not be uploaded */
+    notices: @Composable () -> Unit = {},
 ) {
     // from the window and not from the space of the editor: the keyboard takes away height, and that must
     // not close the page or change the arrangement while typing
@@ -291,6 +293,7 @@ internal fun CodeEditorScreenContent(
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 EditorBanners(uiState)
+                notices()
                 uiState.changesSinceSeen?.let { changes ->
                     ChangesSinceSeenBanner(
                         changes = changes,

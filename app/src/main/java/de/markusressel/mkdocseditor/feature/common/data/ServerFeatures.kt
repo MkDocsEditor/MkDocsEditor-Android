@@ -9,27 +9,36 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * The optional API features of the selected server (`features` of `GET /server-info/`, see `ServerFeature`). The answer
- * is kept for the app's lifetime, so a page opened offline still shows what the server had once it was reached.
+ * The optional API features of the selected server (`features` of `GET /server-info/`, see `ServerFeature`), and its
+ * upload limit. The answer is kept for the app's lifetime, so a page opened offline still shows what the server had
+ * once it was reached.
  */
 @Singleton
 internal class ServerFeatures @Inject constructor(
     private val backends: AuthBackends,
     private val authRepository: AuthRepository,
 ) {
-    private val known = ConcurrentHashMap<String, Set<String>>()
+    private data class Known(val features: Set<String>, val maxUploadBytes: Long?)
+
+    private val known = ConcurrentHashMap<String, Known>()
 
     /** false while the server can't be asked and has not been before */
-    suspend fun has(feature: String): Boolean = feature in features()
+    suspend fun has(feature: String): Boolean = feature in (known()?.features ?: emptySet())
 
-    private suspend fun features(): Set<String> {
-        val backend = backends.selected()?.toBackendRef() ?: return emptySet()
+    /** the largest file the server takes; null while it can't be asked, or if it does not say */
+    suspend fun maxUploadBytes(): Long? = known()?.maxUploadBytes
+
+    private suspend fun known(): Known? {
+        val backend = backends.selected()?.toBackendRef() ?: return null
         known[backend.baseUrl]?.let { return it }
         return try {
-            authRepository.serverInfo(backend).features.toSet().also { known[backend.baseUrl] = it }
+            val info = authRepository.serverInfo(backend)
+            Known(info.features.toSet(), info.maxUploadBytes?.takeIf { it > 0 }).also { known[backend.baseUrl] = it }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Timber.w(e, "Could not read the server features")
-            emptySet()
+            null
         }
     }
 }

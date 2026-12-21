@@ -1,1 +1,3 @@
 /build
+# extracted by the ObjectBox tests
+libobjectbox-jni-*

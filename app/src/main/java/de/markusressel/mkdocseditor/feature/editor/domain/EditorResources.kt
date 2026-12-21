@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.editor.domain
 
+import de.markusressel.mkdocseditor.feature.uploads.ui.markedAsFailed
 import de.markusressel.mkdocseditor.feature.model.domain.ModelStills
 import de.markusressel.mkdocseditor.feature.model.domain.isModel
 import android.util.LruCache
@@ -111,8 +112,13 @@ internal class EditorResources @Inject constructor(
 
         private fun loadStaged(encodedPath: String): WebResourceResponse? {
             val path = LinkPaths.resolvePath("/", encodedPath) ?: return null
-            val file = staged.value.firstOrNull { path == it.path || path == it.finalPath }?.file ?: return null
+            val staged = staged.value.firstOrNull { path == it.path || path == it.finalPath } ?: return null
+            val file = staged.file
             if (!file.isFile) return null
+            // the uploader sees what everyone else sees: this file did not reach the server
+            staged.failedLabel?.let { label ->
+                markedAsFailed(file, label)?.let { return WebResourceResponse("image/png", null, it.inputStream()) }
+            }
             val extension = path.substringAfterLast('.', "").lowercase()
             val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
             return WebResourceResponse(mimeType, null, file.inputStream())
@@ -128,10 +134,16 @@ internal class EditorResources @Inject constructor(
  * @param path the path it was staged at, below the docs folder
  * @param finalPath where the server put it, once it said so
  * @param file its bytes
+ * @param failedLabel the mark of a file the server rejected for good, null while it is on its way
  */
-internal data class StagedFile(val path: String, val finalPath: String?, val file: java.io.File) {
-    /** changes when the file shows somewhere else */
-    val key: String get() = "$path $finalPath ${file.name}"
+internal data class StagedFile(
+    val path: String,
+    val finalPath: String?,
+    val file: java.io.File,
+    val failedLabel: String? = null,
+) {
+    /** changes when the file shows somewhere else, or differently */
+    val key: String get() = "$path $finalPath ${file.name} ${failedLabel != null}"
 }
 
 /** the versions of the 3D models in [tree]; they change whenever a model changes */

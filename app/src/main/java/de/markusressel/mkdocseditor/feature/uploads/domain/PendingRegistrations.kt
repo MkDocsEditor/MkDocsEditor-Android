@@ -17,11 +17,14 @@ import de.markusressel.mkdocsrestclient.reservation.ReservationResultModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import de.markusressel.mkdocsrestclient.resource.ResourceModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** how a registration ended */
@@ -32,8 +35,12 @@ internal sealed interface RegistrationOutcome {
     /** the server refused the session; nothing is sent until the next sign-in */
     data object SignedOut : RegistrationOutcome
 
-    /** no answer, or an error a later try can get past */
-    data class Failed(val error: Throwable) : RegistrationOutcome
+    /**
+     * no answer, or an error a later try can get past
+     *
+     * @param answered the server answered (with an error): it can be reached, so files registered before can be sent
+     */
+    data class Failed(val error: Throwable, val answered: Boolean = false) : RegistrationOutcome
 }
 
 /** what happens to a file the server has: its bytes go into the caches under the final id, then it is dropped */
@@ -59,6 +66,9 @@ internal class PendingRegistrations(
     /** sent with each registration, shown to others while the files are on their way */
     private val device: () -> String?,
     private val timeoutMs: Long = GATE_TIMEOUT_MS,
+    private val clock: () -> Long = System::currentTimeMillis,
+    /** reads the database, never on the main thread a document session connects from */
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val mutex = Mutex()
     private val running = mutableMapOf<UploadOwner, Deferred<RegistrationOutcome>>()
@@ -94,7 +104,13 @@ internal class PendingRegistrations(
         mutex.withLock { openAfterFailure.clear() }
     }
 
-    private fun hasStaged(owner: UploadOwner) = store.ofOwner(owner).any { it.state == StagedState.Staged }
+    private suspend fun hasStaged(owner: UploadOwner) = withContext(io) { dueOf(owner).isNotEmpty() }
+
+    /** files waiting for a registration; those the server answered with an error wait for their time */
+    private fun dueOf(owner: UploadOwner): List<StagedUpload> {
+        val now = clock()
+        return store.ofOwner(owner).filter { it.state == StagedState.Staged && it.isDue(now) }
+    }
 
     /** call with [mutex] held: joins a registration that runs, or starts one */
     private fun start(owner: UploadOwner): Deferred<RegistrationOutcome> =
@@ -105,7 +121,7 @@ internal class PendingRegistrations(
                 throw e
             } catch (e: Exception) {
                 Timber.e(e) { "The registration of the staged files failed" }
-                RegistrationOutcome.Failed(e)
+                RegistrationOutcome.Failed(e, answered = false)
             }
             if (outcome is RegistrationOutcome.Registered) mutex.withLock { openAfterFailure -= owner }
             outcome
@@ -113,7 +129,7 @@ internal class PendingRegistrations(
 
     private suspend fun register(owner: UploadOwner): RegistrationOutcome {
         // files that are staged while this runs wait for the next registration
-        val staged = store.ofOwner(owner).filter { it.state == StagedState.Staged }
+        val staged = withContext(io) { dueOf(owner) }
         for (batch in staged.chunked(ReservationApi.MAX_ITEMS_PER_REGISTRATION)) {
             val outcome = registerBatch(batch)
             if (outcome !is RegistrationOutcome.Registered) return outcome
@@ -127,7 +143,7 @@ internal class PendingRegistrations(
             is Result.Failure -> {
                 val status = answer.error.response.statusCode
                 if (status == 401) return RegistrationOutcome.SignedOut
-                if (status !in REFUSED_CALL) return RegistrationOutcome.Failed(answer.error)
+                if (status !in REFUSED_CALL) return RegistrationOutcome.Failed(answer.error, answered = status > 0)
                 // a malformed item or a body above the limit refuses the whole call: registered one by one, a bad
                 // file only rejects itself and never keeps the others from the server
                 Timber.e(answer.error) { "The server refused a registration of ${batch.size} files" }
@@ -160,18 +176,34 @@ internal class PendingRegistrations(
             }
             applyResult(upload, result)
         }
+        // a file without a result would be registered again at every connect: it waits like after an error
+        val answered = results.mapTo(HashSet()) { it.reservationId }
+        batch.filter { it.reservationId !in answered }.forEach { missing ->
+            Timber.e { "The server gave no result for ${missing.reservationId}" }
+            store.update(missing.reservationId) { current ->
+                if (current.revision != missing.revision) current else current.failed(clock())
+            }
+        }
     }
 
     private suspend fun applyResult(sent: StagedUpload, result: ReservationResultModel) {
         when (result.state) {
             // the server has the file with this sha256: it never has to be sent
-            ReservationState.DONE -> completion.complete(store.get(sent.reservationId) ?: return, result.resource)
+            ReservationState.DONE -> {
+                val current = store.get(sent.reservationId) ?: return
+                // staged again with other bytes meanwhile: this answer is about the old ones
+                if (current.sha256 != sent.sha256) {
+                    Timber.w { "${sent.reservationId} is done with bytes it no longer has" }
+                    return
+                }
+                completion.complete(current, result.resource)
+            }
 
             ReservationState.REGISTERED -> store.update(sent.reservationId) { current ->
                 val placed = current.copy(finalPath = result.path ?: current.finalPath, finalId = result.id ?: current.finalId)
                 // a change since the request (a new actor of a page) needs another registration
                 if (current.revision != sent.revision) placed
-                else placed.copy(state = StagedState.Registered, received = result.received ?: 0, reason = null, message = null)
+                else placed.recovered().copy(state = StagedState.Registered, received = result.received ?: 0, reason = null, message = null)
             }
 
             ReservationState.REJECTED -> store.update(sent.reservationId) { current ->

@@ -1,0 +1,156 @@
+package de.markusressel.mkdocseditor.feature.uploads
+
+import com.squareup.moshi.Moshi
+import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
+import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
+import de.markusressel.mkdocseditor.data.persistence.entity.MyObjectBox
+import de.markusressel.mkdocseditor.data.persistence.entity.StagedUploadEntity
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.ScopeStagedFiles
+import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
+import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxStagedUploadStore
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedBlobStore
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
+import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import io.objectbox.BoxStore
+import io.objectbox.kotlin.boxFor
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeEach
+import java.io.File
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** [ObjectBoxStagedUploadStore] and [ScopeStagedFiles] on a real database */
+class StagedFilesDatabaseTest {
+
+    private val anna = UploadOwner("wiki:443", "anna")
+    private lateinit var directory: File
+    private lateinit var boxStore: BoxStore
+    private lateinit var staging: File
+    private lateinit var store: ObjectBoxStagedUploadStore
+
+    @BeforeEach
+    fun open() {
+        directory = Files.createTempDirectory("staged-files-test").toFile()
+        boxStore = MyObjectBox.builder().directory(File(directory, "db")).build()
+        staging = File(directory, "pending")
+        store = ObjectBoxStagedUploadStore(StagedUploadPersistenceManager(WikiDatabase(boxStore)), StagedBlobStore(staging), Moshi.Builder().build())
+    }
+
+    @AfterEach
+    fun close() {
+        boxStore.close()
+        directory.deleteRecursively()
+    }
+
+    private fun stage(id: String, content: String = id, owner: UploadOwner = anna, documents: List<LinkingPage> = emptyList()): StagedUpload {
+        val pending = store.write(content.byteInputStream())
+        val upload = StagedUpload(
+            reservationId = id, owner = owner, path = "bilder/$id.png", sha256 = pending.blob.sha256, size = pending.blob.size,
+            mimeType = "image/png", documents = documents, createdAt = id.hashCode().toLong(),
+        )
+        store.add(upload, pending)
+        return upload
+    }
+
+    @Test
+    fun `the same bytes are stored once and stay until the last file that has them is gone`() {
+        val a = stage("a", content = "same")
+        stage("b", content = "same")
+        assertEquals(1, staging.listFiles().orEmpty().size)
+
+        store.remove("a")
+        assertTrue(store.bytesOf(a).isFile)
+        store.remove("b")
+        assertFalse(store.bytesOf(a).exists())
+    }
+
+    @Test
+    fun `a file keeps every field through the database`() {
+        val page = LinkingPage("page", "e1", "actor-1", "garten/beete.md", "../bilder/a.png")
+        stage("a", documents = listOf(page))
+
+        store.update("a") { it.copy(state = StagedState.Registered, finalPath = "bilder/a-2.png", received = 4, failures = 2, retryAt = 99) }
+
+        val read = store.get("a")!!
+        assertEquals(listOf(page), read.documents)
+        assertEquals(StagedState.Registered, read.state)
+        assertEquals("bilder/a-2.png", read.finalPath)
+        assertEquals(4, read.received)
+        assertEquals(2, read.failures)
+        assertEquals(99, read.retryAt)
+    }
+
+    @Test
+    fun `pages that can not be read are kept as they are by a change`() {
+        stage("a")
+        val box = boxStore.boxFor<StagedUploadEntity>()
+        box.put(box.all.single().apply { documentsJson = "{broken" })
+
+        store.update("a") { it.copy(received = 4) }
+
+        assertEquals("{broken", box.all.single().documentsJson)
+        assertEquals(4, store.get("a")!!.received)
+    }
+
+    @Test
+    fun `the files linked from a page are those of the owner only`() {
+        val page = LinkingPage("page", "e1", "actor-1", "index.md", "a.png")
+        stage("mine", documents = listOf(page))
+        stage("other-server", owner = UploadOwner("other:443", "anna"), documents = listOf(page))
+
+        assertEquals(listOf("mine"), store.allWithLinkFrom(anna, "page").map { it.reservationId })
+    }
+
+    @Test
+    fun `the sweep deletes old temporary files and bytes no file has, nothing else`() {
+        val kept = stage("a")
+        val stray = File(staging, "f".repeat(64)).apply { writeText("x") }
+        val old = File(staging, ".old.tmp").apply { writeText("x"); setLastModified(0) }
+        val young = File(staging, ".young.tmp").apply { writeText("x") }
+
+        assertEquals(2, store.sweep())
+
+        assertTrue(store.bytesOf(kept).isFile)
+        assertTrue(young.exists(), "it may still be written")
+        assertFalse(old.exists())
+        assertFalse(stray.exists())
+    }
+
+    @Test
+    fun `the existing storage counts and forgets only the files of one server`() {
+        stage("a", content = "shared")
+        stage("b", content = "own")
+        stage("rejected", content = "rejected")
+        store.update("rejected") { it.copy(state = StagedState.Rejected, reason = "too-large") }
+        stage("full", content = "full")
+        store.update("full") { it.copy(state = StagedState.Rejected, reason = "quota") }
+        val other = stage("c", content = "shared", owner = UploadOwner("other:443", "anna"))
+        stage("bob", content = "bob", owner = UploadOwner("wiki:443", "bob"))
+
+        assertEquals(3, ScopeStagedFiles.waiting(boxStore, "wiki:443", "anna"), "a file rejected for good does not sync")
+        assertEquals(1, ScopeStagedFiles.waiting(boxStore, "other:443", "anna"))
+        assertEquals(1, ScopeStagedFiles.lostOnRemoval(emptyList(), boxStore, "other:443"))
+        assertEquals(5, ScopeStagedFiles.lostOnRemoval(emptyList(), boxStore, "wiki:443"))
+
+        ScopeStagedFiles.forgetServer(boxStore, staging, "wiki:443")
+
+        assertEquals(listOf("c"), boxStore.boxFor<StagedUploadEntity>().all.map { it.reservationId })
+        assertTrue(store.bytesOf(other).isFile, "the other server's file has the same bytes")
+        assertEquals(1, staging.listFiles().orEmpty().size)
+    }
+
+    @Test
+    fun `a scope of its own forgets everything`() {
+        stage("a")
+        ScopeStagedFiles.forgetAll(boxStore, staging)
+
+        assertTrue(boxStore.boxFor<StagedUploadEntity>().all.isEmpty())
+        assertFalse(staging.exists())
+        assertNull(store.get("a"))
+    }
+}

@@ -11,6 +11,7 @@ import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import de.markusressel.mkdocsrestclient.reservation.ReservationResultModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import de.markusressel.mkdocsrestclient.resource.ResourceModel
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterEach
@@ -19,6 +20,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+@OptIn(ExperimentalStdlibApi::class)
 class SendStagedFilesTest {
 
     private val owner = UploadOwner("wiki:443", "anna")
@@ -40,7 +42,9 @@ class SendStagedFilesTest {
     private fun sender(scope: CoroutineScope, maxRunMs: Long = 60_000) = SendStagedFiles(
         store = store,
         api = api,
-        registrations = PendingRegistrations(store, api, completion, scope, device = { null }),
+        registrations = PendingRegistrations(
+            store, api, completion, scope, device = { null }, clock = { now }, io = scope.coroutineContext[CoroutineDispatcher]!!,
+        ),
         completion = completion,
         clock = { now },
         chunkBytes = 4,
@@ -235,7 +239,8 @@ class SendStagedFilesTest {
             null
         }
 
-        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope, maxRunMs = 60_000)(owner))
+        // a new run starts at once, a retry would wait longer each time
+        assertEquals(SendStagedFiles.Result.GoOn, sender(backgroundScope, maxRunMs = 60_000)(owner))
         assertEquals(8, store.get("a")!!.received)
 
         assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope, maxRunMs = 60_000)(owner))
@@ -243,14 +248,140 @@ class SendStagedFilesTest {
     }
 
     @Test
-    fun `a staged file is never dropped without the server's answer`() = runTest {
+    fun `a staged file is never dropped without the server's answer, also when a file appears at its path`() = runTest {
         stage("a")
+        // someone else's file appeared at the path meanwhile: the server reserves another name
+        api.register = { item ->
+            ReservationResultModel(item.reservationId, ReservationState.REGISTERED, path = "a-2", id = "id-a-2", renamed = true, received = 0)
+        }
+        // and a server that says it has every byte without finishing the file
         api.onChunk = { _, offset, _ -> if (offset == 8L) ReservationContentAnswer.Received(10) else null }
 
         assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
 
         assertTrue(completed.isEmpty())
-        assertTrue(store.bytesOf(store.get("a")!!).isFile)
+        val upload = store.get("a")!!
+        assertEquals("a-2", upload.finalPath)
+        assertEquals(StagedState.Registered, upload.state)
+        assertTrue(store.bytesOf(upload).isFile)
+    }
+
+    @Test
+    fun `a server error for one file does not stall the others, the file waits and goes later`() = runTest {
+        stage("bad", createdAt = 1)
+        stage("good", createdAt = 2)
+        api.chunkFailure = { id, _ -> if (id == "bad") 500 else null }
+
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+        assertEquals(listOf("good"), completed.map { it.first })
+        val bad = store.get("bad")!!
+        assertEquals(StagedState.Registered, bad.state)
+        assertEquals(1, bad.failures)
+
+        // before its time the next run leaves it alone
+        val chunks = api.chunks.size
+        api.chunkFailure = null
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+        assertEquals(chunks, api.chunks.size)
+
+        now = bad.retryAt
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+        assertEquals(listOf("good", "bad"), completed.map { it.first })
+    }
+
+    @Test
+    fun `a file the server answers wrongly, or at a wrong offset again and again, waits behind the others`() = runTest {
+        stage("full", createdAt = 1)
+        stage("wandering", createdAt = 2)
+        stage("good", createdAt = 3)
+        api.onChunk = { id, _, _ ->
+            when (id) {
+                "full" -> ReservationContentAnswer.Received(10)
+                "wandering" -> ReservationContentAnswer.WrongOffset(4).also { api.received[id] = 8 }
+                else -> null
+            }
+        }
+
+        sender(backgroundScope)(owner)
+
+        assertEquals(listOf("good"), completed.map { it.first })
+        assertEquals(1, store.get("full")!!.failures)
+        assertEquals(1, store.get("wandering")!!.failures)
+    }
+
+    @Test
+    fun `a registration the server fails with an error still lets the registered files go`() = runTest {
+        stage("registered")
+        store.update("registered") { it.copy(state = StagedState.Registered) }
+        stage("new")
+        api.registrationFailure = { 503 }
+
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+
+        assertEquals(listOf("registered"), completed.map { it.first })
+        assertEquals(StagedState.Staged, store.get("new")!!.state)
+    }
+
+    @Test
+    fun `without an answer to the registration nothing is sent`() = runTest {
+        stage("registered")
+        store.update("registered") { it.copy(state = StagedState.Registered) }
+        stage("new")
+        api.registrationFailure = { 0 }
+
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+
+        assertTrue(api.chunks.isEmpty())
+    }
+
+    @Test
+    fun `a 403 to a chunk ends the run and rejects nothing, like one to a registration`() = runTest {
+        stage("a")
+        stage("b")
+        api.onChunk = { _, _, _ -> ReservationContentAnswer.Refused(403, "forbidden", null, "read only") }
+
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+
+        assertEquals(1, api.chunks.size)
+        assertTrue(store.all.all { it.state == StagedState.Registered && it.reason == null })
+    }
+
+    @Test
+    fun `a file the server has all bytes of but did not finish gets its last byte again`() = runTest {
+        stage("a")
+        store.update("a") { it.copy(state = StagedState.Registered, received = 10) }
+        api.received["a"] = 9
+
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+
+        assertEquals(listOf(9L to 1L), api.chunks.map { it.second to it.third })
+        assertEquals("a", completed.single().first)
+    }
+
+    @Test
+    fun `a done answer about bytes the file no longer has does not drop the new ones`() = runTest {
+        stage("a")
+        api.onChunk = { id, offset, _ ->
+            if (offset == 8L) {
+                // staged again with other bytes while the last chunk was on its way
+                store.update(id) { it.copy(sha256 = "other").restaged() }
+                ReservationContentAnswer.Done(FakeReservationApi().resource(id, 10))
+            } else null
+        }
+
+        sender(backgroundScope)(owner)
+
+        assertTrue(completed.isEmpty())
+        assertEquals("other", store.get("a")!!.sha256)
+    }
+
+    @Test
+    fun `a run out of time without progress tries again later`() = runTest {
+        stage("a")
+        now = 0
+        val sender = sender(backgroundScope, maxRunMs = 0)
+
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(owner))
     }
 
     @Test

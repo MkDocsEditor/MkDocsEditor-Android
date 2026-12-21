@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.annotation.StringRes
 import com.github.ajalt.timberkt.Timber
 import de.markusressel.mkdocseditor.R
+import de.markusressel.mkdocseditor.feature.common.data.ServerFeatures
 import de.markusressel.mkdocseditor.feature.common.data.TransferProgress
 import de.markusressel.mkdocseditor.feature.common.ui.userMessage
 import de.markusressel.mkdocseditor.feature.editor.domain.EditorFiles
@@ -22,6 +23,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
+import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -30,6 +32,8 @@ import java.util.UUID
 import javax.inject.Inject
 
 private class EmptyFileException : Exception("The file is empty")
+
+private class TooLargeException(size: Long, limit: Long) : Exception("The file has $size bytes, the server takes $limit")
 
 /**
  * Where staged files go
@@ -49,9 +53,9 @@ internal data class StageTarget(
  *
  * @param documentId the id of the page
  * @param path the page's path below the docs folder, like `garten/beete.md`
- * @param lineage the actor and lineage of the page's local copy, null if it has none yet
+ * @param lineage the actor and lineage of the page's copy as the editor has it, used when the stored copy can't be read
  */
-internal data class LinkSource(val documentId: String, val path: String, val lineage: CopyLineage?)
+internal data class LinkSource(val documentId: String, val path: String, val lineage: CopyLineage? = null)
 
 /**
  * @param snippets the Markdown for the staged files, relative to the page
@@ -76,6 +80,10 @@ internal class StageFilesUseCase(
     private val reservedPaths: suspend () -> Set<String>?,
     /** new files wait for a registration: the gate has to wait for it again */
     private val onStaged: suspend () -> Unit,
+    /** the actor and lineage of the stored copy of a page on the owner's server, null without one */
+    private val lineageOf: (documentId: String, owner: UploadOwner) -> CopyLineage? = { _, _ -> null },
+    /** the largest file the server takes, null if it does not say */
+    private val maxUploadBytes: suspend () -> Long? = { null },
     /** the width of an image, null if it can not be read */
     private val imageWidth: (ByteArray) -> Int? = ::readImageWidth,
     private val shrink: (name: String, bytes: ByteArray) -> ByteArray = ::shrinkImage,
@@ -89,6 +97,8 @@ internal class StageFilesUseCase(
         owners: UploadOwners,
         restClient: IMkDocsRestClient,
         registrations: PendingRegistrations,
+        localDocumentStore: LocalDocumentStore,
+        serverFeatures: ServerFeatures,
     ) : this(
         source = files,
         store = store,
@@ -103,6 +113,13 @@ internal class StageFilesUseCase(
             )
         },
         onStaged = { registrations.reset() },
+        lineageOf = { documentId, owner ->
+            // the copy the page syncs with: its actor is bound to this account on the server
+            localDocumentStore.load(documentId)
+                ?.takeUnless { it.isFromOtherServer(owner.origin) }
+                ?.let { CopyLineage(it.actorId, it.epoch) }
+        },
+        maxUploadBytes = { serverFeatures.maxUploadBytes() },
     )
 
     /**
@@ -122,6 +139,10 @@ internal class StageFilesUseCase(
         val owner = owner() ?: return StageResult(emptyList(), R.string.upload_no_server)
         // asked once; without an answer every name gets a part of its id, as offline
         val reserved = withContext(Dispatchers.IO) { reservedPaths() }
+        val limit = maxUploadBytes()
+        val lineage = target.page?.let { page ->
+            withContext(Dispatchers.IO) { lineageOf(page.documentId, owner) } ?: page.lineage
+        }
         val staged = withContext(Dispatchers.IO) { store.ofOwner(owner) }
         val taken = mutableSetOf<String>()
         taken += target.namesInFolder
@@ -139,12 +160,17 @@ internal class StageFilesUseCase(
                 val progress = TransferProgress.start(name, upload = true)
                 onProgress(progress)
                 val image = ResourceKind.ofName(name) == ResourceKind.IMAGE
+                if (!image && limit != null) {
+                    // refused before copying: a large video would take long and could fill the storage
+                    withContext(Dispatchers.IO) { source.size(uri) }?.let { size -> if (size > limit) throw TooLargeException(size, limit) }
+                }
                 val bytes: PendingBlob = withContext(Dispatchers.IO) {
                     if (image) {
                         val original = source.open(uri).use { it.readBytes() }
                         val content = withContext(Dispatchers.Default) { shrink(name, original) }
                         // of what is uploaded, a large photo is smaller now
                         widths[name] = withContext(Dispatchers.Default) { imageWidth(content) }
+                        if (limit != null && content.size > limit) throw TooLargeException(content.size.toLong(), limit)
                         store.write(content.inputStream())
                     } else {
                         // copied while it is hashed, a large file never has to fit into memory
@@ -153,27 +179,28 @@ internal class StageFilesUseCase(
                         }
                     }
                 }
-                if (bytes.blob.size == 0L) {
-                    // the server takes no empty files
-                    bytes.discard()
-                    throw EmptyFileException()
-                }
-                val path = if (target.folderPath.isEmpty()) name else "${target.folderPath}/$name"
-                val upload = StagedUpload(
-                    reservationId = reservationId,
-                    owner = owner,
-                    path = path,
-                    sha256 = bytes.blob.sha256,
-                    size = bytes.blob.size,
-                    mimeType = mimeTypeOf(name, withContext(Dispatchers.IO) { source.mimeType(uri) }),
-                    documents = linkingPages(target.page, path),
-                    createdAt = clock(),
-                )
-                try {
+                // dropped unless the file is added, also when staging is cancelled meanwhile (bytes a cancel loses
+                // before this point are swept at the next start)
+                var unused: PendingBlob? = bytes
+                val upload = try {
+                    if (bytes.blob.size == 0L) throw EmptyFileException() // the server takes no empty files
+                    if (limit != null && bytes.blob.size > limit) throw TooLargeException(bytes.blob.size, limit)
+                    val path = if (target.folderPath.isEmpty()) name else "${target.folderPath}/$name"
+                    val upload = StagedUpload(
+                        reservationId = reservationId,
+                        owner = owner,
+                        path = path,
+                        sha256 = bytes.blob.sha256,
+                        size = bytes.blob.size,
+                        mimeType = mimeTypeOf(name, withContext(Dispatchers.IO) { source.mimeType(uri) }),
+                        documents = linkingPages(target.page, lineage, path),
+                        createdAt = clock(),
+                    )
                     withContext(Dispatchers.IO) { store.add(upload, bytes) }
-                } catch (e: Exception) {
-                    bytes.discard()
-                    throw e
+                    unused = null
+                    upload
+                } finally {
+                    unused?.discard()
                 }
                 taken += name
                 created += upload
@@ -184,6 +211,9 @@ internal class StageFilesUseCase(
             throw ex
         } catch (ex: EmptyFileException) {
             failure = R.string.upload_empty_file
+        } catch (ex: TooLargeException) {
+            Timber.w { ex.message ?: "Too large" }
+            failure = R.string.upload_too_large
         } catch (ex: Exception) {
             Timber.e(ex) { "Could not stage a file" }
             failure = ex.userMessage()
@@ -204,9 +234,9 @@ internal class StageFilesUseCase(
         return StageResult(snippets, failure)
     }
 
-    private fun linkingPages(page: LinkSource?, path: String): List<LinkingPage> {
+    private fun linkingPages(page: LinkSource?, lineage: CopyLineage?, path: String): List<LinkingPage> {
         page ?: return emptyList()
-        val lineage = page.lineage ?: run {
+        lineage ?: run {
             // the file still goes to the server, only a rename on the server would not reach the link
             Timber.w { "The page ${page.documentId} has no local copy, its link is not registered" }
             return emptyList()

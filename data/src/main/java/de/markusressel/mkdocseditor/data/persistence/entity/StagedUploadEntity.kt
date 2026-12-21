@@ -42,6 +42,10 @@ data class StagedUploadEntity(
     var received: Long = 0,
     /** how often the server found the whole file did not match its sha256 */
     var hashMismatches: Int = 0,
+    /** how often in a row the server answered this file with an error; it waits behind the others meanwhile */
+    var failures: Int = 0,
+    /** not registered or sent again before this time (ms since the epoch), after an error of the server */
+    var retryAt: Long = 0,
     /** grows with each change that needs a new registration, so an answer to an older one does not undo it */
     var revision: Long = 0,
     var createdAt: Long = 0,

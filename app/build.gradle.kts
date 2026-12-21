@@ -231,6 +231,10 @@ dependencies {
     // optional - Test helpers
     androidTestImplementation(libs.androidx.work.testing)
     testImplementation(libs.androidx.work.testing)
+    // a real database in tests of the staged files
+    testImplementation(libs.objectbox.linux)
+    // a server that refuses the websocket, for the reconnects of a document
+    testImplementation(libs.okhttp.mockwebserver)
 
     // UnifiedPush, without Firebase: a distributor app like ntfy delivers the messages
     implementation(libs.unifiedpush.connector)

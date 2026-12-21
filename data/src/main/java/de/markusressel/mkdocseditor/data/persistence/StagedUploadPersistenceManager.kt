@@ -69,9 +69,17 @@ class StagedUploadPersistenceManager @Inject constructor(
          *
          * @param origin only those of this server, null for all
          * @param account only those of this account, null for all
+         * @param waitingOnly only those that still go to the server on their own, not those rejected for good (a
+         * `quota` rejection registers again later)
          */
-        fun countIn(store: BoxStore, origin: String?, account: String?): Long =
-            store.boxFor<StagedUploadEntity>().all.count { (origin == null || it.origin == origin) && (account == null || it.account == account) }.toLong()
+        fun countIn(store: BoxStore, origin: String?, account: String?, waitingOnly: Boolean = false): Long =
+            store.boxFor<StagedUploadEntity>().all.count {
+                (origin == null || it.origin == origin) && (account == null || it.account == account) &&
+                    (!waitingOnly || it.state != STATE_REJECTED || it.reason == REASON_QUOTA)
+            }.toLong()
+
+        private const val STATE_REJECTED = "rejected"
+        private const val REASON_QUOTA = "quota"
 
         /**
          * Deletes the files of a scope that may not be the selected one

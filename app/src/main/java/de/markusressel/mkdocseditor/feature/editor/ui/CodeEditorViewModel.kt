@@ -93,6 +93,7 @@ import de.markusressel.mkdocseditor.feature.editor.domain.StagedFile
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import de.markusressel.mkdocseditor.feature.uploads.domain.LinkSource
+import de.markusressel.mkdocseditor.feature.uploads.domain.OwnStagedFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.StageFilesUseCase
 import de.markusressel.mkdocseditor.feature.uploads.domain.StageTarget
 import de.markusressel.mkdocseditor.feature.editor.data.ImageSizeStore
@@ -150,6 +151,7 @@ internal class CodeEditorViewModel @Inject constructor(
     private val openDocumentInBrowserUseCase: OpenDocumentInBrowserUseCase,
     private val stageFilesUseCase: StageFilesUseCase,
     private val stagedUploads: StagedUploadStore,
+    private val ownStagedFiles: OwnStagedFiles,
     private val pageReferencesLoader: PageReferencesLoader,
     private val editorFiles: EditorFiles,
     private val externalLinkOpener: ExternalLinkOpener,
@@ -269,8 +271,12 @@ internal class CodeEditorViewModel @Inject constructor(
     /** loads the images of the preview */
     val previewResourceLoader = editorResources.previewResourceLoader(
         wikiTreeHolder.tree,
-        stagedUploads.changes
-            .map { list -> list.map { StagedFile(it.path, it.finalPath, stagedUploads.bytesOf(it)) } }
+        // only the files of this server and account: page paths are the same on every server
+        ownStagedFiles.files
+            .map { list ->
+                val failed = context.getString(R.string.upload_failed_badge)
+                list.map { StagedFile(it.path, it.finalPath, stagedUploads.bytesOf(it), failedLabel = failed.takeIf { _ -> it.needsUser }) }
+            }
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList()),
     )
 

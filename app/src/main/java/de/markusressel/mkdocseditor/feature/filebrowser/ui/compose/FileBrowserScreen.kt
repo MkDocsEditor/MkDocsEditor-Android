@@ -12,6 +12,8 @@ import androidx.compose.ui.platform.LocalContext
 import de.markusressel.mkdocseditor.feature.resource.ui.compose.ResourceScreen
 import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.hilt.getViewModel
+import de.markusressel.mkdocseditor.feature.uploads.ui.RejectedUploadsViewModel
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.RejectedUploadNotice
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import de.markusressel.mkdocseditor.feature.auth.account.ui.compose.AccountScreen
@@ -78,9 +80,12 @@ object FileBrowserScreen : Screen {
             }
         }
 
+        val rejectedUploads = getViewModel<RejectedUploadsViewModel>()
+        val rejected by rejectedUploads.rejected.collectAsState()
         FileBrowserScreenContent(
             uiState = uiState,
-            onUiEvent = viewModel::onUiEvent
+            onUiEvent = viewModel::onUiEvent,
+            notices = { RejectedUploadNotice(rejected, rejectedUploads::retry, rejectedUploads::discard) },
         )
 
         when (val dialogState = uiState.currentDialogState) {

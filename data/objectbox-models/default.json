@@ -472,7 +472,7 @@
     },
     {
       "id": "10:5774421808146257381",
-      "lastPropertyId": "20:2112888314091802318",
+      "lastPropertyId": "22:2885993156789096068",
       "name": "StagedUploadEntity",
       "properties": [
         {
@@ -584,6 +584,16 @@
         {
           "id": "20:2112888314091802318",
           "name": "updatedAt",
+          "type": 6
+        },
+        {
+          "id": "21:4477477207878870206",
+          "name": "failures",
+          "type": 5
+        },
+        {
+          "id": "22:2885993156789096068",
+          "name": "retryAt",
           "type": 6
         }
       ],

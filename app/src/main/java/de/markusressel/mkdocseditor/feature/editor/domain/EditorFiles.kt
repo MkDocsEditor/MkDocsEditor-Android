@@ -26,6 +26,9 @@ internal interface UploadSource {
     /** the type the app that has the file says it is, null if it says none */
     fun mimeType(uri: Uri): String?
 
+    /** the size the app that has the file says it has, null if it says none */
+    fun size(uri: Uri): Long? = null
+
     /** the file is in the staging directory now, the chosen file is not needed for the upload anymore */
     fun onStaged(uri: Uri)
 }
@@ -53,6 +56,16 @@ internal class EditorFiles @Inject constructor(
     override fun open(uri: Uri): InputStream = requireNotNull(contentResolver.openInputStream(uri)) { "Could not read $uri" }
 
     override fun mimeType(uri: Uri): String? = contentResolver.getType(uri)
+
+    override fun size(uri: Uri): Long? = try {
+        contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+        }
+    } catch (e: Exception) {
+        // only a check ahead: the copy finds the real size
+        timber.log.Timber.w(e, "Could not read the size of %s", uri)
+        null
+    }
 
     /** photos taken for an upload are not needed once they are staged */
     override fun onStaged(uri: Uri) {

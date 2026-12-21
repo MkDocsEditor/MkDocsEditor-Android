@@ -95,17 +95,15 @@ class WikiScope @Inject constructor(
         val directory = directories.existingDirectoryOf(backendId, account) ?: return WaitingForSync(0, 0)
         // the existing storage can hold copies of several servers
         val pages = documentStoreOf(directory).unsyncedOf(if (directory == ScopeDirectories.EXISTING) origin else null).size
-        val files = StagedUploadPersistenceManager.countIn(storeOf(directory), origin, account).toInt()
+        val files = ScopeStagedFiles.waiting(storeOf(directory), origin, account)
         return WaitingForSync(pages, files)
     }
 
     /** @return how many files on their way to the server removing this server would lose */
     @Synchronized
     fun stagedFiles(backendId: Long, origin: String?): Int {
-        val own = directories.directoriesOf(backendId).filter { it != ScopeDirectories.EXISTING }
-            .sumOf { StagedUploadPersistenceManager.countIn(storeOf(it), origin = null, account = null) }
-        val existing = origin?.let { StagedUploadPersistenceManager.countIn(storeOf(ScopeDirectories.EXISTING), it, account = null) } ?: 0
-        return (own + existing).toInt()
+        val own = directories.directoriesOf(backendId).filter { it != ScopeDirectories.EXISTING }.map { storeOf(it) }
+        return ScopeStagedFiles.lostOnRemoval(own, storeOf(ScopeDirectories.EXISTING), origin)
     }
 
     /**
@@ -125,23 +123,14 @@ class WikiScope @Inject constructor(
             }
             if (removed != ScopeDirectories.EXISTING) {
                 documentStoreOf(removed).deleteAll()
-                StagedUploadPersistenceManager.deleteIn(store, origin = null)
-                stagingDirectoryOf(removed).deleteRecursively()
+                ScopeStagedFiles.forgetAll(store, stagingDirectoryOf(removed))
             }
         }
         origin?.let { documentStoreOf(ScopeDirectories.EXISTING).deleteCopiesOf(it) }
-        origin?.let { forgetStagedFilesOf(it) }
+        origin?.let { ScopeStagedFiles.forgetServer(storeOf(ScopeDirectories.EXISTING), stagingDirectoryOf(ScopeDirectories.EXISTING), it) }
         forgetDashboards(context, backendId)
     }
 
-    /** the existing storage can hold files of several servers: only those of the removed one go */
-    private fun forgetStagedFilesOf(origin: String) {
-        val store = storeOf(ScopeDirectories.EXISTING)
-        val directory = stagingDirectoryOf(ScopeDirectories.EXISTING)
-        StagedUploadPersistenceManager.deleteIn(store, origin)
-            .filterNot { StagedUploadPersistenceManager.referencesBlob(store, it) }
-            .forEach { File(directory, it).delete() }
-    }
 
     /** Removes what [forget] could not, or what a late save of an open page wrote afterwards */
     private fun deleteUnused(used: Set<String>) {
@@ -196,4 +185,35 @@ private class PreferencesScopeTable(private val preferences: SharedPreferences) 
     override fun set(key: String, value: String) = preferences.edit().putString(key, value).apply()
     override fun remove(key: String) = preferences.edit().remove(key).apply()
     override fun keys(): Set<String> = preferences.all.keys
+}
+
+/**
+ * The staged files of scopes that may not be the selected one. A scope of its own belongs to one account on one
+ * server; the existing storage can hold files of several servers, so there everything is limited to one of them.
+ */
+internal object ScopeStagedFiles {
+
+    /** what still goes to the server of [account] at its next sign-in; a file rejected for good does not */
+    fun waiting(store: BoxStore, origin: String, account: String): Int =
+        StagedUploadPersistenceManager.countIn(store, origin, account, waitingOnly = true).toInt()
+
+    /** what removing a server loses: everything in its own scopes, and its files in the existing storage */
+    fun lostOnRemoval(ownStores: List<BoxStore>, existing: BoxStore, origin: String?): Int {
+        val own = ownStores.sumOf { StagedUploadPersistenceManager.countIn(it, origin = null, account = null) }
+        val shared = origin?.let { StagedUploadPersistenceManager.countIn(existing, it, account = null) } ?: 0
+        return (own + shared).toInt()
+    }
+
+    /** a scope of its own: all of its files and bytes */
+    fun forgetAll(store: BoxStore, stagingDirectory: File) {
+        StagedUploadPersistenceManager.deleteIn(store, origin = null)
+        stagingDirectory.deleteRecursively()
+    }
+
+    /** the existing storage: only the files of [origin], and only bytes no other server's file has */
+    fun forgetServer(store: BoxStore, stagingDirectory: File, origin: String) {
+        StagedUploadPersistenceManager.deleteIn(store, origin)
+            .filterNot { StagedUploadPersistenceManager.referencesBlob(store, it) }
+            .forEach { File(stagingDirectory, it).delete() }
+    }
 }

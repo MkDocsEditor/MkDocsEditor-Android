@@ -248,7 +248,8 @@ class RequestManager(
     ): Result<Response, FuelError> {
         val request = createRequest(url = url, method = Method.PUT, kind = RequestKind.Transfer)
             .header("Content-Type" to "application/octet-stream")
-            .body({ FileRangeInputStream(file, offset, length) }, { length })
+            // not repeatable: Fuel would buffer a repeatable body in memory, this one streams from the file
+            .body({ FileRangeInputStream(file, offset, length) }, { length }, repeatable = false)
         headers.forEach { (name, value) -> request.header(name to value) }
         request.requestProgress(onProgress)
         return awaitInterruptible { answerOf(request.response()) }

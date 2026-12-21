@@ -36,6 +36,8 @@ data class ServerInfo(
     val features: List<String> = emptyList(),
     /** null when push is off */
     val push: PushInfo? = null,
+    /** `server.maxUploadBytes`, the largest file the server takes; null from a server that does not say */
+    val maxUploadBytes: Long? = null,
 )
 
 /**

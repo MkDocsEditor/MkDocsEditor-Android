@@ -5,6 +5,7 @@ import com.squareup.moshi.Types
 import com.github.ajalt.timberkt.Timber
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.entity.StagedUploadEntity
+import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -44,38 +45,48 @@ internal interface StagedUploadStore {
     fun bytesOf(upload: StagedUpload): File
 
     /**
-     * The server started a new lineage of a page, with a new actor: the files linked from it register again with it
-     * (docs/offline-resources.md section 5)
+     * The server started a new lineage of a page, with a new actor: the files of [owner] linked from it register again
+     * with it (docs/offline-resources.md section 5)
      *
      * @return whether a file has to register again
      */
-    fun onLineageChanged(documentId: String, lineage: CopyLineage): Boolean {
+    fun onLineageChanged(owner: UploadOwner, documentId: String, lineage: CopyLineage): Boolean {
         var changed = false
-        allWithLinkFrom(documentId).forEach { upload ->
+        allWithLinkFrom(owner, documentId).forEach { upload ->
             update(upload.reservationId) { current ->
                 val relinked = current.copy(
                     documents = current.documents.map {
                         if (it.id == documentId) it.copy(actorId = lineage.actorId, epoch = lineage.epoch) else it
                     }
                 )
-                // a rejected file waits for the user, it takes the new actor when it registers again
-                if (current.state == StagedState.Rejected) relinked else relinked.restaged().also { changed = true }
+                when {
+                    // registered before the page had its new lineage, the server did not find the page then
+                    current.state == StagedState.Rejected && current.reason == ReservationReason.PAGE_DELETED ->
+                        relinked.retried().also { changed = true }
+                    // another rejected file waits for the user, it takes the new actor when it registers again
+                    current.state == StagedState.Rejected -> relinked
+                    else -> relinked.restaged().also { changed = true }
+                }
             }
         }
         return changed
     }
 
     /** A page moved: the files linked from it name it by its new id, which the server knows without a redirect */
-    fun onDocumentRenamed(oldDocumentId: String, newDocumentId: String) {
-        allWithLinkFrom(oldDocumentId).forEach { upload ->
+    fun onDocumentRenamed(owner: UploadOwner, oldDocumentId: String, newDocumentId: String) {
+        allWithLinkFrom(owner, oldDocumentId).forEach { upload ->
             update(upload.reservationId) { current ->
                 current.copy(documents = current.documents.map { if (it.id == oldDocumentId) it.copy(id = newDocumentId) else it })
             }
         }
     }
 
-    /** the files of every owner that link from this page and are not done */
-    fun allWithLinkFrom(documentId: String): List<StagedUpload>
+    /** the files of [owner] that link from this page: page ids are path hashes, the same on every server */
+    fun allWithLinkFrom(owner: UploadOwner, documentId: String): List<StagedUpload> =
+        ofOwner(owner).filter { upload -> upload.documents.any { it.id == documentId } }
+
+    /** deletes temporary files and bytes that a cancel or a crash left, see [StagedBlobStore.sweep] */
+    fun sweep(): Int
 }
 
 /** [StagedUploadStore] in the ObjectBox database and the staging directory of the selected scope */
@@ -111,7 +122,10 @@ internal class ObjectBoxStagedUploadStore(
     override fun update(reservationId: String, change: (StagedUpload) -> StagedUpload): StagedUpload? {
         var changed: StagedUpload? = null
         persistence.update(reservationId) { entity ->
+            val unreadablePages = entity.documentsJson.takeIf { readPagesOrNull(it) == null }
             changed = change(entity.toModel()).also { it.toEntity(entity) }
+            // pages that could not be read stay as they were, instead of becoming none
+            if (unreadablePages != null && changed?.documents.isNullOrEmpty()) entity.documentsJson = unreadablePages
         }
         return changed
     }
@@ -124,8 +138,9 @@ internal class ObjectBoxStagedUploadStore(
 
     override fun bytesOf(upload: StagedUpload): File = blobs.file(upload.sha256)
 
-    override fun allWithLinkFrom(documentId: String): List<StagedUpload> =
-        persistence.standardOperation().all.map { it.toModel() }.filter { upload -> upload.documents.any { it.id == documentId } }
+    override fun sweep(): Int = synchronized(blobLock) {
+        blobs.sweep(isReferenced = persistence::isBlobReferenced, tmpOlderThan = System.currentTimeMillis() - STALE_TMP_MS)
+    }
 
     private fun StagedUploadEntity.toModel() = StagedUpload(
         reservationId = reservationId,
@@ -142,16 +157,20 @@ internal class ObjectBoxStagedUploadStore(
         finalId = finalId,
         received = received,
         hashMismatches = hashMismatches,
+        failures = failures,
+        retryAt = retryAt,
         revision = revision,
         createdAt = createdAt,
     )
 
-    private fun readPages(json: String): List<LinkingPage> = try {
+    private fun readPages(json: String): List<LinkingPage> = readPagesOrNull(json) ?: emptyList()
+
+    /** null if [json] can not be read; the file still goes to the server, only a rename would not reach its links */
+    private fun readPagesOrNull(json: String): List<LinkingPage>? = try {
         pagesAdapter.fromJson(json).orEmpty()
     } catch (e: Exception) {
-        // the file still goes to the server, only a rename would not reach its links
         Timber.e(e) { "Unreadable pages of a staged file: $json" }
-        emptyList()
+        null
     }
 
     /** writes the model into [entity], which keeps its database id */
@@ -172,6 +191,8 @@ internal class ObjectBoxStagedUploadStore(
         finalId = this@toEntity.finalId
         received = this@toEntity.received
         hashMismatches = this@toEntity.hashMismatches
+        failures = this@toEntity.failures
+        retryAt = this@toEntity.retryAt
         revision = this@toEntity.revision
         createdAt = this@toEntity.createdAt
         updatedAt = System.currentTimeMillis()
@@ -179,5 +200,8 @@ internal class ObjectBoxStagedUploadStore(
 
     private companion object {
         const val MODE_CREATE = "create"
+
+        /** a temporary file this old is not written any more: staging a file takes seconds to minutes */
+        const val STALE_TMP_MS = 60 * 60_000L
     }
 }

@@ -36,6 +36,12 @@ internal class FakeReservationApi : ReservationApi {
     /** answers a registration instead of the default ("registered" at the requested path, with what was received) */
     var register: (suspend (ReservationItemModel) -> ReservationResultModel)? = null
 
+    /** reservation ids the server leaves out of its results */
+    var dropResults: Set<String> = emptySet()
+
+    /** fails a chunk with this HTTP status, or without an answer for 0; null sends it */
+    var chunkFailure: ((reservationId: String, offset: Long) -> Int?)? = null
+
     /** fails the whole registration call with this HTTP status, or without an answer for 0 */
     var registrationFailure: ((List<ReservationItemModel>) -> Int?)? = null
 
@@ -48,7 +54,7 @@ internal class FakeReservationApi : ReservationApi {
     override suspend fun registerReservations(request: ReservationRequestModel): Result<ReservationResponseModel, FuelError> {
         registrations += request.items
         registrationFailure?.invoke(request.items)?.let { status -> return Result.error(errorOf(status)) }
-        return Result.success(ReservationResponseModel(request.items.map { item ->
+        return Result.success(ReservationResponseModel(request.items.filter { it.reservationId !in dropResults }.map { item ->
             register?.invoke(item) ?: ReservationResultModel(
                 reservationId = item.reservationId,
                 state = ReservationState.REGISTERED,
@@ -71,6 +77,7 @@ internal class FakeReservationApi : ReservationApi {
     ): Result<ReservationContentAnswer, FuelError> {
         if (unreachable) return Result.error(FuelError.wrap(IOException("no network")))
         chunks += Triple(reservationId, offset, length)
+        chunkFailure?.invoke(reservationId, offset)?.let { status -> return Result.error(errorOf(status)) }
         onChunk?.invoke(reservationId, offset, length)?.let { return Result.success(it) }
         if (unreachable) return Result.error(FuelError.wrap(IOException("no network")))
         val have = received[reservationId] ?: 0

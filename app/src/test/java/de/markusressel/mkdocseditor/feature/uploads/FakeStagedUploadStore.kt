@@ -27,7 +27,11 @@ internal class FakeStagedUploadStore : StagedUploadStore {
 
     override fun write(input: InputStream, onProgress: (Long) -> Unit): PendingBlob = blobs.write(input, onProgress)
 
+    /** thrown by the next [add], before anything is stored */
+    var failAdd: Exception? = null
+
     override fun add(upload: StagedUpload, bytes: PendingBlob) {
+        failAdd?.let { failAdd = null; throw it }
         blobs.commit(bytes)
         uploads.update { it + upload }
     }
@@ -55,7 +59,7 @@ internal class FakeStagedUploadStore : StagedUploadStore {
 
     override fun bytesOf(upload: StagedUpload): File = blobs.file(upload.sha256)
 
-    override fun allWithLinkFrom(documentId: String) = uploads.value.filter { upload -> upload.documents.any { it.id == documentId } }
+    override fun sweep(): Int = blobs.sweep(isReferenced = { sha -> uploads.value.any { it.sha256 == sha } }, tmpOlderThan = Long.MAX_VALUE)
 
     fun close() = directory.deleteRecursively()
 }

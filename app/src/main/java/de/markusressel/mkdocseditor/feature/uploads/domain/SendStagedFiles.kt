@@ -26,9 +26,34 @@ internal class SendStagedFiles(
     private val chunkBytes: Long = CHUNK_BYTES,
     private val maxRunMs: Long = MAX_RUN_MS,
 ) {
-    enum class Result { Finished, TryAgainLater, SignedOut }
+    enum class Result {
+        Finished,
 
-    private enum class Sent { Done, Unreachable, SignedOut, OutOfTime }
+        /** files wait for the server; WorkManager tries again with its growing delay */
+        TryAgainLater,
+
+        SignedOut,
+
+        /** the run ran out of time while files went to the server: the next one starts right away */
+        GoOn,
+    }
+
+    private enum class Sent {
+        /** sent, rejected for good, or registers again */
+        Done,
+
+        /** the server answered with an error for this file: it waits behind the others, the next file goes */
+        Failed,
+
+        /** no answer: the next files would wait for the same server */
+        Unreachable,
+
+        /** the server does not let this account send right now (`403`): no file is rejected for it */
+        Paused,
+
+        SignedOut,
+        OutOfTime,
+    }
 
     /**
      * @param onProgress the file that is sent, the bytes the server has of it, and its size
@@ -38,35 +63,45 @@ internal class SendStagedFiles(
         onProgress: (upload: StagedUpload, doneBytes: Long, totalBytes: Long) -> Unit = { _, _, _ -> },
     ): Result {
         val deadline = clock() + maxRunMs
+        var progressed = false
+        val onSent = { progressed = true }
         // the server had no room for these at the last try; the answer to this registration says whether it has now
         store.ofOwner(owner).filter { it.retriesLater }.forEach { upload -> store.update(upload.reservationId) { it.restaged() } }
         // a page that got a new actor, or a reservation the server lost, needs another registration in between
         repeat(MAX_REGISTRATIONS_PER_RUN) {
             val attempted = mutableSetOf<String>()
-            when (val registration = registrations.registerNow(owner)) {
+            val registration = registrations.registerNow(owner)
+            when (registration) {
                 RegistrationOutcome.SignedOut -> return Result.SignedOut
                 is RegistrationOutcome.Failed -> {
                     Timber.w(registration.error) { "Could not register the staged files" }
-                    return Result.TryAgainLater
+                    // without an answer the registered files would only wait for the same server; with one, a file
+                    // that makes the registration fail must not keep the registered ones from going
+                    if (!registration.answered) return Result.TryAgainLater
                 }
                 RegistrationOutcome.Registered -> Unit
             }
             while (true) {
+                val now = clock()
                 val next = store.ofOwner(owner)
-                    .filter { it.state == StagedState.Registered && it.reservationId !in attempted }
-                    .sortedWith(compareBy<StagedUpload> { !it.isImage }.thenBy { it.createdAt })
+                    .filter { it.state == StagedState.Registered && it.reservationId !in attempted && it.isDue(now) }
+                    // a file the server answered with an error goes behind the others
+                    .sortedWith(compareBy<StagedUpload> { it.failures }.thenBy { !it.isImage }.thenBy { it.createdAt })
                     .firstOrNull() ?: break
                 attempted += next.reservationId
-                when (send(next, deadline, onProgress)) {
-                    Sent.Done -> Unit
+                when (send(next, deadline, onProgress, onSent)) {
+                    Sent.Done, Sent.Failed -> Unit
                     Sent.SignedOut -> return Result.SignedOut
-                    // the next files would only wait for the same server
-                    Sent.Unreachable, Sent.OutOfTime -> return Result.TryAgainLater
+                    Sent.Unreachable, Sent.Paused -> return Result.TryAgainLater
+                    Sent.OutOfTime -> return if (progressed) Result.GoOn else Result.TryAgainLater
                 }
             }
+            if (registration is RegistrationOutcome.Failed) return Result.TryAgainLater
             val left = store.ofOwner(owner)
-            if (left.none { it.state == StagedState.Staged }) {
-                return if (left.any { it.retriesLater }) Result.TryAgainLater else Result.Finished
+            val now = clock()
+            if (left.none { it.state == StagedState.Staged && it.isDue(now) }) {
+                // files that failed or wait for their time, and those the server had no room for, come at the next try
+                return if (left.any { it.waitsForServer }) Result.TryAgainLater else Result.Finished
             }
         }
         return Result.TryAgainLater
@@ -76,6 +111,7 @@ internal class SendStagedFiles(
         upload: StagedUpload,
         deadline: Long,
         onProgress: (upload: StagedUpload, doneBytes: Long, totalBytes: Long) -> Unit,
+        onSent: () -> Unit,
     ): Sent {
         val file = store.bytesOf(upload)
         if (!file.isFile || file.length() != upload.size) {
@@ -88,18 +124,34 @@ internal class SendStagedFiles(
         var wrongOffsets = 0
         while (true) {
             if (clock() >= deadline) return Sent.OutOfTime
+            // the server has all bytes but did not finish the file (a completion that failed): it finishes it with any
+            // chunk, and a chunk needs at least one byte
+            if (offset >= upload.size) offset = upload.size - 1
             val length = minOf(chunkBytes, upload.size - offset)
             onProgress(upload, offset, upload.size)
             val answer = api.sendReservationContent(upload.reservationId, file, offset, length, upload.size) { done, _ ->
                 onProgress(upload, offset + done, upload.size)
             }
             val result = answer.fold(success = { it }, failure = { error ->
-                Timber.w(error) { "Could not send a chunk of ${upload.reservationId}" }
-                return if (error.response.statusCode == 401) Sent.SignedOut else Sent.Unreachable
+                val status = error.response.statusCode
+                Timber.w(error) { "Could not send a chunk of ${upload.reservationId}: $status" }
+                return when {
+                    status == 401 -> Sent.SignedOut
+                    status <= 0 -> Sent.Unreachable
+                    // a problem of the server with this file, or a busy server
+                    else -> failed(upload)
+                }
             })
             when (result) {
                 is ReservationContentAnswer.Done -> {
-                    completion.complete(store.get(upload.reservationId) ?: upload, result.resource)
+                    onSent()
+                    val current = store.get(upload.reservationId)
+                    // staged again with other bytes meanwhile: those still have to go, the answer is about the old ones
+                    if (current != null && current.sha256 != upload.sha256) {
+                        Timber.w { "${upload.reservationId} is done with bytes it no longer has" }
+                        return Sent.Done
+                    }
+                    completion.complete(current ?: upload, result.resource)
                     return Sent.Done
                 }
 
@@ -107,15 +159,16 @@ internal class SendStagedFiles(
                     // the last chunk is answered with the file; a server that waits for more is wrong about the size
                     if (result.received >= upload.size || result.received <= offset) {
                         Timber.e { "The server has ${result.received} of ${upload.size} bytes after a chunk up to ${offset + length}" }
-                        return Sent.Unreachable
+                        return failed(upload)
                     }
+                    onSent()
                     offset = result.received
                     wrongOffsets = 0
-                    store.update(upload.reservationId) { it.copy(received = offset) }
+                    store.update(upload.reservationId) { it.recovered().copy(received = offset) }
                 }
 
                 is ReservationContentAnswer.WrongOffset -> {
-                    if (++wrongOffsets > MAX_WRONG_OFFSETS) return Sent.Unreachable
+                    if (++wrongOffsets > MAX_WRONG_OFFSETS) return failed(upload)
                     offset = result.received.coerceIn(0, upload.size)
                     store.update(upload.reservationId) { it.copy(received = offset) }
                 }
@@ -134,6 +187,9 @@ internal class SendStagedFiles(
                 is ReservationContentAnswer.Refused -> {
                     Timber.w { "The server refused ${upload.reservationId}: ${result.statusCode} ${result.code} ${result.reason}" }
                     when {
+                        // like a registration: the account is a reader now, or the token may only read. That is about
+                        // the account, not the file, and may change again
+                        result.statusCode == 403 -> return Sent.Paused
                         // the server does not know the reservation (never registered, or long gone), or it was
                         // rejected, expired or changed: register it again with the same id, the server decides the path
                         // anew and its answer says where it stands
@@ -147,12 +203,17 @@ internal class SendStagedFiles(
         }
     }
 
+    /** the server answered with an error for this file: it waits, the other files go first */
+    private fun failed(upload: StagedUpload): Sent {
+        store.update(upload.reservationId) { it.failed(clock()) }
+        return Sent.Failed
+    }
+
     private fun reject(upload: StagedUpload, reason: String, message: String?) {
         store.update(upload.reservationId) { it.copy(state = StagedState.Rejected, reason = reason, message = message) }
     }
 
     private fun reasonOf(statusCode: Int) = when (statusCode) {
-        403 -> ReservationReason.FORBIDDEN
         413 -> ReservationReason.TOO_LARGE
         else -> PendingRegistrations.REASON_REFUSED
     }

@@ -20,6 +20,7 @@ internal class StagedFilesWorker @AssistedInject constructor(
     @Assisted workerParams: WorkerParameters,
     private val owners: UploadOwners,
     private val sendStagedFiles: SendStagedFiles,
+    private val scheduler: StagedFilesScheduler,
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
@@ -31,6 +32,11 @@ internal class StagedFilesWorker @AssistedInject constructor(
         return when (result) {
             SendStagedFiles.Result.Finished, SendStagedFiles.Result.SignedOut -> Result.success()
             SendStagedFiles.Result.TryAgainLater -> Result.retry()
+            // a retry would wait longer after every long upload: a new request starts at once instead
+            SendStagedFiles.Result.GoOn -> {
+                scheduler.continueLater()
+                Result.success()
+            }
         }
     }
 }

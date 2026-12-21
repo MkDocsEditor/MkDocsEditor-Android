@@ -37,6 +37,9 @@ class StageFilesUseCaseTest {
     private var cancelOn: String? = null
     private var reserved: Set<String>? = emptySet()
     private var stagedCalls = 0
+    private var stored: CopyLineage? = null
+    private var limit: Long? = null
+    private val reportedSizes = mutableMapOf<String, Long>()
     private var ids = 0
 
     private val source = object : UploadSource {
@@ -52,6 +55,8 @@ class StageFilesUseCaseTest {
 
         override fun mimeType(uri: Uri): String? = null
 
+        override fun size(uri: Uri): Long? = reportedSizes[uri.lastPathSegment!!]
+
         override fun onStaged(uri: Uri) {
             cleanedUp += uri
         }
@@ -63,6 +68,8 @@ class StageFilesUseCaseTest {
         owner = { owner },
         reservedPaths = { reserved },
         onStaged = { stagedCalls++ },
+        lineageOf = { documentId, owner -> stored.takeIf { documentId == "page-id" && owner == this.owner } },
+        maxUploadBytes = { limit },
         imageWidth = { widths[String(it)] },
         shrink = { _, bytes -> bytes },
         // like UUIDs, whose first 4 characters are hex digits
@@ -219,6 +226,47 @@ class StageFilesUseCaseTest {
         assertEquals(R.string.upload_empty_file, result.failure)
         assertEquals(listOf("garten/bilder/Beet.png"), store.all.map { it.path })
         assertEquals(1, store.directory.listFiles().orEmpty().size)
+    }
+
+    @Test
+    fun `the link is registered with the actor of the stored copy, also before the editor has its copy`() = runTest {
+        stored = CopyLineage("stored-actor", "stored-epoch")
+
+        useCase()(target.copy(page = page.copy(lineage = null)), uris("beet.png"))
+
+        assertEquals("stored-actor", store.all.single().documents.single().actorId)
+        assertEquals("stored-epoch", store.all.single().documents.single().epoch)
+    }
+
+    @Test
+    fun `a file larger than the server takes is refused before it is copied`() = runTest {
+        limit = 5
+        reportedSizes["Plan.pdf"] = 1_000_000
+
+        val result = useCase()(target, uris("Plan.pdf", "Beet.png"))
+
+        assertEquals(R.string.upload_too_large, result.failure)
+        assertTrue(store.all.isEmpty())
+        assertTrue(store.directory.listFiles().orEmpty().isEmpty(), "nothing was copied")
+    }
+
+    @Test
+    fun `a file that says nothing about its size is checked after copying`() = runTest {
+        limit = 5
+
+        val result = useCase()(target, uris("Plan.pdf"))
+
+        assertEquals(R.string.upload_too_large, result.failure)
+        assertTrue(store.directory.listFiles().orEmpty().isEmpty(), "the copy is dropped")
+    }
+
+    @Test
+    fun `a cancel while a file is added leaves no copy behind`() = runTest {
+        store.failAdd = CancellationException("cancelled")
+
+        assertFailsWith<CancellationException> { useCase()(target, uris("Plan.pdf")) }
+
+        assertTrue(store.directory.listFiles().orEmpty().isEmpty())
     }
 
     @Test

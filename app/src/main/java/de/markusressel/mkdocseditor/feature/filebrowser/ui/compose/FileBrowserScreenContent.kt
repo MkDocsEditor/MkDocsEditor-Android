@@ -69,6 +69,8 @@ import de.markusressel.mkdocseditor.util.compose.CombinedPreview
 internal fun FileBrowserScreenContent(
     uiState: UiState,
     onUiEvent: (UiEvent) -> Unit,
+    /** notices that are not about the folder, like files that could not be uploaded */
+    notices: @Composable () -> Unit = {},
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val error = uiState.error
@@ -115,6 +117,7 @@ internal fun FileBrowserScreenContent(
                         onSignInClicked = { onUiEvent(UiEvent.SignInClicked) }
                     )
                 }
+                Box(modifier = Modifier.horizontalBarsAndCutoutPadding()) { notices() }
             }
 
         },

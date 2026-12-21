@@ -81,6 +81,21 @@ internal class StagedBlobStore(directory: File) {
         file(sha256).delete()
     }
 
+    /**
+     * Deletes what a cancel or a crash left: temporary files older than [tmpOlderThan] (younger ones may still be
+     * written) and bytes no file needs. Call it under the same lock as [commit].
+     *
+     * @return the number of deleted files
+     */
+    fun sweep(isReferenced: (sha256: String) -> Boolean, tmpOlderThan: Long): Int {
+        var deleted = 0
+        directory.listFiles().orEmpty().forEach { file ->
+            val stray = if (file.name.endsWith(".tmp")) file.lastModified() < tmpOlderThan else !isReferenced(file.name)
+            if (stray && file.isFile && file.delete()) deleted++
+        }
+        return deleted
+    }
+
     companion object {
         private const val BUFFER_SIZE = 64 * 1024
     }

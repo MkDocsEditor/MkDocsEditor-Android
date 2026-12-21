@@ -25,7 +25,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, ExperimentalStdlibApi::class)
 class PendingRegistrationsTest {
 
     private val owner = UploadOwner("wiki:443", "anna")
@@ -47,6 +47,7 @@ class PendingRegistrationsTest {
         },
         scope = scope,
         device = { "Pixel 8" },
+        io = scope.coroutineContext[kotlinx.coroutines.CoroutineDispatcher]!!,
     )
 
     private fun stage(id: String, owner: UploadOwner = this.owner, path: String = "bilder/$id.jpg"): StagedUpload =
@@ -183,7 +184,7 @@ class PendingRegistrationsTest {
         stage("a")
         api.register = { item ->
             // the page got a new actor while the request was on its way
-            store.onLineageChanged("page", CopyLineage("actor-2", "e2"))
+            store.onLineageChanged(owner, "page", CopyLineage("actor-2", "e2"))
             ReservationResultModel(item.reservationId, ReservationState.REGISTERED, path = item.path, id = "1")
         }
 
@@ -202,11 +203,92 @@ class PendingRegistrationsTest {
         gate(backgroundScope).awaitRegistered(owner)
         store.update("b") { it.copy(state = StagedState.Rejected, reason = "too-large") }
 
-        assertTrue(store.onLineageChanged("page", CopyLineage("actor-2", "e2")))
+        assertTrue(store.onLineageChanged(owner, "page", CopyLineage("actor-2", "e2")))
 
         assertEquals(StagedState.Staged, store.get("a")!!.state)
         assertEquals(StagedState.Rejected, store.get("b")!!.state)
         assertEquals("actor-2", store.get("b")!!.documents.single().actorId)
+    }
+
+    @Test
+    fun `a file rejected because its page was not found registers again with the page's new lineage`() = runTest {
+        stage("a")
+        store.update("a") { it.copy(state = StagedState.Rejected, reason = "page-deleted", failures = 2, retryAt = 99) }
+
+        assertTrue(store.onLineageChanged(owner, "page", CopyLineage("actor-2", "e2")))
+
+        val upload = store.get("a")!!
+        assertEquals(StagedState.Staged, upload.state)
+        assertNull(upload.reason)
+        assertEquals(0, upload.failures)
+        assertEquals(LinkingPage("page", "e2", "actor-2", "garten/beete.md", "../bilder/a.jpg"), upload.documents.single())
+    }
+
+    @Test
+    fun `the same page id on another server or of another account leaves those files alone`() = runTest {
+        stage("mine")
+        stage("other-server", owner = UploadOwner("other:443", "anna"))
+        stage("other-account", owner = UploadOwner("wiki:443", "bob"))
+
+        store.onLineageChanged(owner, "page", CopyLineage("actor-2", "e2"))
+        store.onDocumentRenamed(owner, "page", "moved")
+
+        assertEquals("moved", store.get("mine")!!.documents.single().id)
+        listOf("other-server", "other-account").forEach { id ->
+            assertEquals(LinkingPage("page", "e1", "actor-1", "garten/beete.md", "../bilder/$id.jpg"), store.get(id)!!.documents.single())
+            assertEquals(StagedState.Staged, store.get(id)!!.state)
+            assertEquals(0, store.get(id)!!.revision)
+        }
+    }
+
+    @Test
+    fun `a file without a result waits like after an error, and the gate does not wait for it meanwhile`() = runTest {
+        stage("a")
+        stage("lost")
+        var now = 1_000L
+        api.dropResults = setOf("lost")
+        val gate = PendingRegistrations(store, api, { _, _ -> }, backgroundScope, device = { null }, clock = { now }, io = coroutineContext[kotlinx.coroutines.CoroutineDispatcher]!!)
+
+        gate.awaitRegistered(owner)
+
+        val lost = store.get("lost")!!
+        assertEquals(StagedState.Staged, lost.state)
+        assertEquals(1, lost.failures)
+        assertEquals(1_000L + StagedUpload.FIRST_RETRY_DELAY_MS, lost.retryAt)
+        gate.awaitRegistered(owner)
+        assertEquals(1, api.registrations.size, "no request before its time")
+
+        now = lost.retryAt
+        api.dropResults = emptySet()
+        gate.awaitRegistered(owner)
+        assertEquals(listOf("lost"), api.registrations.last().map { it.reservationId })
+        assertEquals(StagedState.Registered, store.get("lost")!!.state)
+        assertEquals(0, store.get("lost")!!.failures)
+    }
+
+    @Test
+    fun `a done answer about bytes the file no longer has does not drop it`() = runTest {
+        stage("a")
+        api.register = { item ->
+            // staged again with other bytes while the request was on its way
+            store.update(item.reservationId) { it.copy(sha256 = "other", revision = it.revision + 1) }
+            ReservationResultModel(item.reservationId, ReservationState.DONE, path = item.path, id = "1")
+        }
+
+        gate(backgroundScope).awaitRegistered(owner)
+
+        assertTrue(completed.isEmpty())
+        assertEquals("other", store.get("a")!!.sha256)
+    }
+
+    @Test
+    fun `an error answer says the server can be reached, no answer says it can not`() = runTest {
+        stage("a")
+        api.registrationFailure = { 500 }
+        assertEquals(true, assertIs<RegistrationOutcome.Failed>(gate(backgroundScope).registerNow(owner)).answered)
+
+        api.registrationFailure = { 0 }
+        assertEquals(false, assertIs<RegistrationOutcome.Failed>(gate(backgroundScope).registerNow(owner)).answered)
     }
 
     @Test
