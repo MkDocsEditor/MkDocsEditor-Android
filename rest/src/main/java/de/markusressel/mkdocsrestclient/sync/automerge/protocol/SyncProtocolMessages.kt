@@ -312,6 +312,12 @@ object CloseCode {
      * reconnecting would only send them again, see docs/sync-protocol.md "Limits".
      */
     const val TOO_LARGE = 1009
+
+    /**
+     * Too many large sync messages of the user right now (`rate-limited`): temporary, reconnect with a backoff of at
+     * least 10 seconds, see docs/sync-protocol.md "Limits"
+     */
+    const val RATE_LIMITED = 1013
     const val UNAUTHORIZED = 4001
     const val FORBIDDEN = 4003
     const val NOT_FOUND = 4004

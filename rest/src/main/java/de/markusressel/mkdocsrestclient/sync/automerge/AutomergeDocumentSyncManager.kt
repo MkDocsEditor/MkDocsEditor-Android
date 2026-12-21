@@ -314,8 +314,10 @@ class AutomergeDocumentSyncManager(
             CloseCode.RENAMED -> handler.post(reconnectRunnable)
 
             else -> {
-                val delay = (RECONNECT_BASE_DELAY_MS shl reconnectAttempt.coerceAtMost(5))
+                val backoff = (RECONNECT_BASE_DELAY_MS shl reconnectAttempt.coerceAtMost(5))
                     .coerceAtMost(RECONNECT_MAX_DELAY_MS)
+                // the server takes the message again once the user's rate allows it
+                val delay = if (code == CloseCode.RATE_LIMITED) backoff.coerceAtLeast(RATE_LIMITED_MIN_DELAY_MS) else backoff
                 reconnectAttempt++
                 handler.postDelayed(reconnectRunnable, delay)
             }
@@ -371,6 +373,9 @@ class AutomergeDocumentSyncManager(
 
         const val RECONNECT_BASE_DELAY_MS = 1_000L
         const val RECONNECT_MAX_DELAY_MS = 30_000L
+
+        /** the shortest wait after a close with [CloseCode.RATE_LIMITED], docs/sync-protocol.md "Limits" */
+        const val RATE_LIMITED_MIN_DELAY_MS = 10_000L
 
         /**
          * OkHttp refuses to queue more than 16 MiB and closes the socket instead. The messages are ASCII
