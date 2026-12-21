@@ -16,8 +16,6 @@ import de.markusressel.mkdocsrestclient.reference.ItemType
 import de.markusressel.mkdocsrestclient.reference.MoveRequestModel
 import de.markusressel.mkdocsrestclient.reference.MoveResultModel
 import de.markusressel.mkdocsrestclient.reference.MovedItemModel
-import de.markusressel.mkdocsrestclient.reservation.ReservationModel
-import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import de.markusressel.mkdocsrestclient.sync.automerge.StoredDocument
 import kotlinx.coroutines.test.runTest
@@ -125,33 +123,18 @@ class MoveItemUseCaseTest {
     }
 
     @Test
-    fun `a path a file on its way holds is told apart from a taken one`() = runTest {
-        val error = fuelError(409, """{"code":"conflict","message":"b/a is reserved","details":{"reason":"exists","path":"b/a"}}""")
-        fun useCase(reservations: List<ReservationModel>) = MoveItemUseCase(
-            object : IMkDocsRestClient by client({ Result.error(error) }, mutableListOf()) {
-                override suspend fun listReservations(): Result<List<ReservationModel>, FuelError> = Result.success(reservations)
-            },
-            RecordingStore(),
+    fun `a path a file on its way holds is told apart from a taken one`() {
+        val reserved = MoveItemUseCase.failure(
+            fuelError(409, """{"code":"conflict","message":"b/a is reserved","details":{"reason":"exists","path":"b/a","reserved":true}}"""),
         )
-        fun reservation(path: String, state: String = ReservationState.RECEIVING) =
-            ReservationModel(reservationId = path, type = "resource", path = path, state = state)
+        assertEquals(MoveOutcome.Failed.RESERVED, reserved.reason)
+        assertEquals("b/a", reserved.path)
 
-        // the folder a pending file needs, or the path itself
-        assertEquals(MoveOutcome.Failed.RESERVED, (useCase(listOf(reservation("b/a/x.jpg")))(item, "s-b", null, true) as MoveOutcome.Failed).reason)
-        assertEquals(MoveOutcome.Failed.RESERVED, (useCase(listOf(reservation("b/a")))(item, "s-b", null, true) as MoveOutcome.Failed).reason)
-        // the backend reports a folder that is there first, also when a pending file needs it
-        val there = MoveItemUseCase(
-            object : IMkDocsRestClient by client({ Result.error(error) }, mutableListOf()) {
-                override suspend fun listReservations(): Result<List<ReservationModel>, FuelError> =
-                    Result.success(listOf(reservation("b/a/x.jpg")))
-            },
-            RecordingStore(),
-            treeHas = { it == "b/a" },
+        // an item is there: the backend leaves `reserved` out
+        val taken = MoveItemUseCase.failure(
+            fuelError(409, """{"code":"conflict","message":"b/a exists","details":{"reason":"exists","path":"b/a"}}"""),
         )
-        assertEquals("exists", (there(item, "s-b", null, true) as MoveOutcome.Failed).reason)
-        // a finished upload or a similar name holds nothing
-        assertEquals("exists", (useCase(listOf(reservation("b/a/x.jpg", ReservationState.DONE)))(item, "s-b", null, true) as MoveOutcome.Failed).reason)
-        assertEquals("exists", (useCase(listOf(reservation("b/ab.jpg")))(item, "s-b", null, true) as MoveOutcome.Failed).reason)
+        assertEquals(MoveOutcome.Failed.EXISTS, taken.reason)
     }
 
     @Test
