@@ -113,7 +113,7 @@ class StagingSyncTest {
         store.update("rejected") { it.copy(reason = "too-large", failures = 3, retryAt = 99) }
         stage("bobs", owner = UploadOwner("wiki:443", "bob"))
         var restaged = 0
-        val files = OwnStagedFiles(store, { anna }, { restaged++ })
+        val files = OwnStagedFiles(store, { anna }, { restaged++ }, api)
 
         assertEquals(listOf("rejected"), files.files.first().map { it.reservationId })
 
@@ -124,8 +124,43 @@ class StagingSyncTest {
         assertEquals(0, retried.failures)
         assertEquals(1, restaged)
 
+        assertTrue(api.cancelled.isEmpty(), "the same reservation registers again")
+
         files.discard("rejected")
         assertNull(store.get("rejected"))
         assertEquals(1, store.directory.listFiles().orEmpty().size, "only bob's bytes are left")
+        assertEquals(listOf("rejected"), api.cancelled, "the server no longer counts it")
+    }
+
+    @Test
+    fun `a discard offline drops the file all the same`() = runTest {
+        stage("rejected", state = StagedState.Rejected)
+        api.cancelUnreachable = true
+
+        OwnStagedFiles(store, { anna }, { }, api).discard("rejected")
+
+        assertNull(store.get("rejected"))
+    }
+
+    @Test
+    fun `a file rejected for its reservation id tries again under a new one, an own old one is given up`() = runTest {
+        stage("changed", state = StagedState.Rejected)
+        store.update("changed") { it.copy(reason = "changed", finalPath = "old.png", received = 4) }
+        stage("foreign", state = StagedState.Rejected)
+        store.update("foreign") { it.copy(reason = "foreign-reservation") }
+        var ids = 0
+        val files = OwnStagedFiles(store, { anna }, { }, api, newReservationId = { "new-${ids++}" })
+
+        files.retry("changed")
+        files.retry("foreign")
+
+        assertNull(store.get("changed"))
+        assertNull(store.get("foreign"))
+        val renewed = store.get("new-0")!!
+        assertEquals(StagedState.Staged, renewed.state)
+        assertNull(renewed.finalPath)
+        assertEquals(0, renewed.received)
+        assertEquals(StagedState.Staged, store.get("new-1")!!.state)
+        assertEquals(listOf("changed"), api.cancelled, "a reservation of another account is not ours to cancel")
     }
 }

@@ -290,6 +290,33 @@ class SendStagedFilesTest {
     }
 
     @Test
+    fun `a server that is down or busy ends the run and costs no file a failure`() = runTest {
+        stage("a", createdAt = 1)
+        stage("b", createdAt = 2)
+        listOf(502, 503, 504, 408, 429).forEach { status ->
+            api.chunkFailure = { _, _ -> status }
+
+            assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+        }
+
+        assertEquals(setOf("a"), api.chunks.map { it.first }.toSet(), "the run ended at the first file each time")
+        assertTrue(store.all.all { it.failures == 0 && it.retryAt == 0L })
+    }
+
+    @Test
+    fun `a registration the server answers as down sends nothing`() = runTest {
+        stage("registered")
+        store.update("registered") { it.copy(state = StagedState.Registered) }
+        stage("new")
+        api.registrationFailure = { 502 }
+
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
+
+        assertTrue(api.chunks.isEmpty())
+        assertEquals(0, store.get("new")!!.failures)
+    }
+
+    @Test
     fun `a file the server answers wrongly, or at a wrong offset again and again, waits behind the others`() = runTest {
         stage("full", createdAt = 1)
         stage("wandering", createdAt = 2)
@@ -314,7 +341,7 @@ class SendStagedFilesTest {
         stage("registered")
         store.update("registered") { it.copy(state = StagedState.Registered) }
         stage("new")
-        api.registrationFailure = { 503 }
+        api.registrationFailure = { 500 }
 
         assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
 

@@ -137,7 +137,8 @@ internal class SendStagedFiles(
                 Timber.w(error) { "Could not send a chunk of ${upload.reservationId}: $status" }
                 return when {
                     status == 401 -> Sent.SignedOut
-                    status <= 0 -> Sent.Unreachable
+                    // no answer, or one about the server: the next files would only meet the same
+                    status <= 0 || status in PendingRegistrations.SERVER_UNAVAILABLE -> Sent.Unreachable
                     // a problem of the server with this file, or a busy server
                     else -> failed(upload)
                 }

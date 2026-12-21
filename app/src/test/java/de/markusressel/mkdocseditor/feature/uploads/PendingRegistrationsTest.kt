@@ -282,13 +282,26 @@ class PendingRegistrationsTest {
     }
 
     @Test
-    fun `an error answer says the server can be reached, no answer says it can not`() = runTest {
+    fun `a server that is down, or no answer, fails the registration without charging a file`() = runTest {
         stage("a")
-        api.registrationFailure = { 500 }
-        assertEquals(true, assertIs<RegistrationOutcome.Failed>(gate(backgroundScope).registerNow(owner)).answered)
+        listOf(0, 502, 503, 504, 408, 429).forEach { status ->
+            api.registrationFailure = { status }
+            assertEquals(false, assertIs<RegistrationOutcome.Failed>(gate(backgroundScope).registerNow(owner)).answered)
+        }
+        assertEquals(0, store.get("a")!!.failures)
+    }
 
-        api.registrationFailure = { 0 }
-        assertEquals(false, assertIs<RegistrationOutcome.Failed>(gate(backgroundScope).registerNow(owner)).answered)
+    @Test
+    fun `a server error for a batch halves it until the file that causes it waits alone`() = runTest {
+        listOf("a", "b", "bad", "c").forEach { stage(it) }
+        api.registrationFailure = { items -> if (items.any { it.reservationId == "bad" }) 500 else null }
+
+        assertIs<RegistrationOutcome.Registered>(gate(backgroundScope).registerNow(owner))
+
+        assertTrue(listOf("a", "b", "c").all { store.get(it)!!.state == StagedState.Registered })
+        val bad = store.get("bad")!!
+        assertEquals(StagedState.Staged, bad.state)
+        assertEquals(1, bad.failures)
     }
 
     @Test

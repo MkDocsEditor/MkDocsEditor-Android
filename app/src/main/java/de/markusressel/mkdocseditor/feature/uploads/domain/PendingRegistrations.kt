@@ -143,7 +143,25 @@ internal class PendingRegistrations(
             is Result.Failure -> {
                 val status = answer.error.response.statusCode
                 if (status == 401) return RegistrationOutcome.SignedOut
-                if (status !in REFUSED_CALL) return RegistrationOutcome.Failed(answer.error, answered = status > 0)
+                if (status >= 500 && status !in SERVER_UNAVAILABLE) {
+                    // an error of the server with these files: one of them may cause it, so it must not keep the others
+                    // from the server. Halves until a single file is left, which waits like after any other error
+                    Timber.e(answer.error) { "The server failed the registration of ${batch.size} files: $status" }
+                    if (batch.size == 1) {
+                        val failed = batch.single()
+                        store.update(failed.reservationId) { if (it.revision != failed.revision) it else it.failed(clock()) }
+                    } else {
+                        batch.chunked((batch.size + 1) / 2).forEach { half ->
+                            val outcome = registerBatch(half)
+                            if (outcome !is RegistrationOutcome.Registered) return outcome
+                        }
+                    }
+                    return RegistrationOutcome.Registered
+                }
+                if (status !in REFUSED_CALL) {
+                    // without an answer, or with a server that is down or busy: nothing is about a single file
+                    return RegistrationOutcome.Failed(answer.error, answered = status > 0 && status !in SERVER_UNAVAILABLE)
+                }
                 // a malformed item or a body above the limit refuses the whole call: registered one by one, a bad
                 // file only rejects itself and never keeps the others from the server
                 Timber.e(answer.error) { "The server refused a registration of ${batch.size} files" }
@@ -233,6 +251,12 @@ internal class PendingRegistrations(
     }
 
     companion object {
+        /**
+         * answers about the server, not about a file (a restart, a proxy without its backend, too many requests): like
+         * no answer, they end a run and cost no file a failure
+         */
+        val SERVER_UNAVAILABLE = setOf(408, 429, 502, 503, 504)
+
         /** the gate opens after this long without an answer */
         const val GATE_TIMEOUT_MS = 10_000L
 

@@ -63,8 +63,11 @@ class WikiScope @Inject constructor(
         val selected = selectedDirectory() ?: return
         if (selected == directory) return
         directory = selected
-        database.switchTo(storeOf(selected))
-        stagedBlobs.switchTo(stagingDirectoryOf(selected))
+        // one step for the staged files: their records and their bytes never belong to two scopes
+        synchronized(stagedBlobs.lock) {
+            database.switchTo(storeOf(selected))
+            stagedBlobs.switchTo(stagingDirectoryOf(selected))
+        }
         val documentStore = documentStoreOf(selected)
         documents.switchTo(documentStore)
         // edits made earlier on this server show as unsynced again, which uploads them

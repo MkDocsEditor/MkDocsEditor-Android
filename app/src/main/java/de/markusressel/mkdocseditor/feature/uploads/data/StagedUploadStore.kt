@@ -35,7 +35,7 @@ internal interface StagedUploadStore {
     /** Stores the bytes under their sha256 and adds the file */
     fun add(upload: StagedUpload, bytes: PendingBlob)
 
-    /** @return the changed file, null if there is none with this id */
+    /** @return the changed file, null if there is none with this id. A change may give the file a new id (a retry). */
     fun update(reservationId: String, change: (StagedUpload) -> StagedUpload): StagedUpload?
 
     /** Removes a file, and its bytes unless another file has the same. @return the removed file */
@@ -100,8 +100,8 @@ internal class ObjectBoxStagedUploadStore(
         Types.newParameterizedType(List::class.java, LinkingPage::class.java)
     )
 
-    /** new bytes and the deletion of unreferenced ones never run at the same time */
-    private val blobLock = Any()
+    /** new bytes and the deletion of unreferenced ones never run at the same time, nor during a switch of the scope */
+    private val blobLock get() = blobs.lock
 
     override val changes: Flow<List<StagedUpload>> = persistence.observeAll().map { list -> list.map { it.toModel() } }
 

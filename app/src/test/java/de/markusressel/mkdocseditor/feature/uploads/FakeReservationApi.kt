@@ -91,7 +91,17 @@ internal class FakeReservationApi : ReservationApi {
         )
     }
 
-    override suspend fun cancelReservation(reservationId: String): Result<Unit, FuelError> = Result.success(Unit)
+    /** every cancelled reservation */
+    val cancelled = mutableListOf<String>()
+
+    /** cancelling fails without an answer */
+    var cancelUnreachable = false
+
+    override suspend fun cancelReservation(reservationId: String): Result<Unit, FuelError> {
+        if (cancelUnreachable) return Result.error(FuelError.wrap(IOException("no network")))
+        cancelled += reservationId
+        return Result.success(Unit)
+    }
 
     fun resource(reservationId: String, size: Long) =
         ResourceModel(type = "resource", id = "id-$reservationId", name = "$reservationId.bin", filesize = size, modtime = Date(0))

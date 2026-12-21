@@ -20,7 +20,13 @@ internal class StagedBlobStore(directory: File) {
     var directory: File = directory
         private set
 
-    fun switchTo(directory: File) {
+    /**
+     * Held around operations that read the database of the scope and change its bytes, and around the switch of both
+     * to another scope, so bytes are never committed or deleted in the directory of another scope
+     */
+    val lock = Any()
+
+    fun switchTo(directory: File) = synchronized(lock) {
         this.directory = directory
     }
 
