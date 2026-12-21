@@ -256,6 +256,15 @@ class AutomergeDocumentSyncManager(
     }
 
     private fun send(message: String) {
+        if (!connection.isConnected) return
+        if (message.length > MAX_OUTGOING_MESSAGE_LENGTH) {
+            // OkHttp would close the socket with 1001 and the reconnect would try the same again
+            // and again, so this ends like a message the server refused as too large
+            Timber.w("Sync message of ${message.length} characters is too large to send, not reconnecting")
+            connection.disconnect(CloseCode.NORMAL, "Message too large")
+            handler.post { onConnectionClosed(CloseCode.TOO_LARGE, null, null) }
+            return
+        }
         if (connection.send(message)) {
             lastSentAt = SystemClock.elapsedRealtime()
         }
@@ -287,6 +296,10 @@ class AutomergeDocumentSyncManager(
             // not recoverable by reconnecting
             CloseCode.NORMAL, CloseCode.UNAUTHORIZED,
             CloseCode.NOT_FOUND, CloseCode.PROTOCOL_ERROR -> wantConnection = false
+
+            // the changes stay in the copy, and another connection would send them again: only
+            // the user tries again, see [connect]
+            CloseCode.TOO_LARGE -> wantConnection = false
 
             // the role of the account changed: one reconnect applies the new role, a second
             // 4003 means the actor is really not allowed
@@ -358,5 +371,11 @@ class AutomergeDocumentSyncManager(
 
         const val RECONNECT_BASE_DELAY_MS = 1_000L
         const val RECONNECT_MAX_DELAY_MS = 30_000L
+
+        /**
+         * OkHttp refuses to queue more than 16 MiB and closes the socket instead. The messages are ASCII
+         * (JSON with base64), so their length is their size.
+         */
+        const val MAX_OUTGOING_MESSAGE_LENGTH = 16 * 1024 * 1024
     }
 }

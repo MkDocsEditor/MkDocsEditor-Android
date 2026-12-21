@@ -74,6 +74,10 @@ internal data class ConnectionStatus(
      */
     val isAuthenticationFailure: Boolean
         get() = !connected && (errorCode == 401 || errorCode == CloseCode.UNAUTHORIZED)
+
+    /** the server refused the changes of the local copy as too large, close code 1009 */
+    val isTooLarge: Boolean
+        get() = !connected && errorCode == CloseCode.TOO_LARGE
 }
 
 /** what the small icon of the editor shows */
@@ -98,6 +102,9 @@ internal interface DocumentSessionEnvironment {
 
     /** The backend answered a sync of the document, so it counts as the last sync with it */
     fun onServerAnswered(backendId: Long)
+
+    /** @param tooLarge whether the server refused the changes of the local copy as too large, see [ConnectionStatus.isTooLarge] */
+    fun onTooLarge(documentId: String, tooLarge: Boolean)
 
     suspend fun currentBackend(): BackendConfig?
 
@@ -165,6 +172,11 @@ internal class DocumentSession(
         val deletedOnServer: Boolean = false,
         /** there is neither a connection nor a text to show */
         val noOfflineVersion: Boolean = false,
+        /**
+         * The server does not take the changes of the local copy, they are too large. They stay on this device, and
+         * the session does not connect again on its own: that would send them again.
+         */
+        val tooLargeForServer: Boolean = false,
     )
 
     private var ghostTimers = emptyList<Job>()
@@ -267,7 +279,7 @@ internal class DocumentSession(
             // sync again as soon as the user signed in again
             environment.sessionChanges.collect { backendId ->
                 if (backendId == this@DocumentSession.backendId && environment.isSignedIn(backendId) &&
-                    syncedDocument?.isConnected == false
+                    syncedDocument?.isConnected == false && !_state.value.tooLargeForServer
                 ) {
                     reconnect()
                 }
@@ -286,9 +298,11 @@ internal class DocumentSession(
      */
     fun onForeground() = reconnectIfDown()
 
-    /** connects now rather than with the next try, except when signed out */
+    /** connects now rather than with the next try, except when signed out or the changes are too large */
     private fun reconnectIfDown() {
-        if (syncedDocument?.isConnected == false && _connectionStatus.value?.isAuthenticationFailure != true) {
+        if (syncedDocument?.isConnected == false && _connectionStatus.value?.isAuthenticationFailure != true &&
+            !_state.value.tooLargeForServer
+        ) {
             reconnect()
         }
     }
@@ -328,6 +342,7 @@ internal class DocumentSession(
                 loading = documentId != null,
                 deletedOnServer = false,
                 noOfflineVersion = false,
+                tooLargeForServer = false,
             )
         }
         if (documentId != null) scope.launch { host.loadWikiTree(documentId) }
@@ -373,6 +388,11 @@ internal class DocumentSession(
             if (status.isAuthenticationFailure) {
                 // edits stay in the local copy and sync after the next sign-in
                 environment.onUnauthenticated(backendId)
+            }
+            if (status.isTooLarge) {
+                // the manager does not reconnect, the changes stay in the local copy
+                _state.update { old -> old.copy(tooLargeForServer = true) }
+                environment.onTooLarge(syncedDocument?.documentId ?: documentId, true)
             }
             _connectionStatus.value = status
             // without a local copy the text is still on its way. A failed connection
@@ -435,6 +455,11 @@ internal class DocumentSession(
 
         override fun onUnsyncedChangesChanged(unsynced: Boolean) {
             unsyncedChanges.value = unsynced
+            if (!unsynced) {
+                // the server took them after all, after a try of the user: its limits may have changed
+                _state.update { old -> old.copy(tooLargeForServer = false) }
+                environment.onTooLarge(syncedDocument?.documentId ?: documentId, false)
+            }
         }
 
         override fun onDocumentDeleted() {
@@ -521,9 +546,11 @@ internal class DocumentSession(
         }
     }
 
-    /** Asks the server again for a document that is not on this device */
+    /** Asks the server again for a document that is not on this device, or for changes it refused as too large */
     fun retry() {
         val documentId = _documentId.value ?: return
+        // shows again if the server refuses them again
+        _state.update { old -> old.copy(tooLargeForServer = false) }
         reconnect()
         if (documentLoadFailed) {
             documentLoadFailed = false

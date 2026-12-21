@@ -358,6 +358,7 @@
     <string name="code_editor_disable_edit_mode">Read-Only</string>
 
     <string name="document_deleted_on_server">This page was deleted on the server. Your copy stays on this device.</string>
+    <string name="document_changes_too_large">The server does not take your changes to this page: they are too large. They stay on this device, copy out the text you want to keep.</string>
 
     <string name="connected">📡 Connected</string>
     <string name="server_unavailable">☠ Server unavailable</string>

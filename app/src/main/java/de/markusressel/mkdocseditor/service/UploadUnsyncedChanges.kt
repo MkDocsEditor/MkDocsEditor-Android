@@ -3,6 +3,7 @@ package de.markusressel.mkdocseditor.service
 import com.github.ajalt.timberkt.Timber
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigUseCase
 import de.markusressel.mkdocseditor.feature.editor.domain.SyncedDocumentFactory
+import de.markusressel.mkdocseditor.feature.editor.domain.TooLargeCopies
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalCopyRedirects
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
@@ -25,8 +26,16 @@ internal class UploadUnsyncedChanges(
     private val currentOrigin: suspend () -> String?,
     private val originOf: (documentId: String) -> String?,
     private val upload: suspend (documentId: String) -> Outcome,
+    private val onTooLarge: (documentId: String) -> Unit,
 ) {
-    enum class Outcome { Done, Unreachable, SignedOut }
+    enum class Outcome {
+        Done,
+        Unreachable,
+        SignedOut,
+
+        /** the server refused the changes as too large, another try would send them again */
+        TooLarge,
+    }
 
     enum class Result { Finished, TryAgainLater }
 
@@ -37,6 +46,7 @@ internal class UploadUnsyncedChanges(
         redirects: LocalCopyRedirects,
         backend: GetCurrentBackendConfigUseCase,
         factory: SyncedDocumentFactory,
+        tooLargeCopies: TooLargeCopies,
     ) : this(
         pending = pendingUploads::current,
         followMoves = {
@@ -48,6 +58,7 @@ internal class UploadUnsyncedChanges(
         },
         originOf = { store.load(it)?.origin },
         upload = { documentId -> uploadOne(documentId, backend, factory) },
+        onTooLarge = { documentId -> tooLargeCopies.set(documentId, true) },
     )
 
     suspend operator fun invoke(): Result {
@@ -61,6 +72,10 @@ internal class UploadUnsyncedChanges(
             if (originOf(documentId) != origin) continue
             when (upload(documentId)) {
                 Outcome.Done -> Unit
+                Outcome.TooLarge -> {
+                    Timber.w { "The server refused the changes of $documentId as too large" }
+                    onTooLarge(documentId)
+                }
                 Outcome.SignedOut -> return Result.Finished
                 // the next documents would only wait for the same server
                 Outcome.Unreachable -> return Result.TryAgainLater
@@ -88,6 +103,7 @@ internal class UploadUnsyncedChanges(
                 return when (result) {
                     null -> Outcome.Unreachable
                     UnsyncedUploadWatcher.Result.SignedOut -> Outcome.SignedOut
+                    UnsyncedUploadWatcher.Result.TooLarge -> Outcome.TooLarge
                     UnsyncedUploadWatcher.Result.Uploaded, UnsyncedUploadWatcher.Result.Refused -> Outcome.Done
                 }
             } finally {

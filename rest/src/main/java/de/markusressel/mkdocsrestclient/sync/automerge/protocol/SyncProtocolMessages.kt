@@ -306,6 +306,12 @@ data class ErrorMessage(
 object CloseCode {
     const val NORMAL = 1000
     const val GOING_AWAY = 1001
+
+    /**
+     * A sync message above the limits of the server (`too-large`). Its changes stay in the local copy, and
+     * reconnecting would only send them again, see docs/sync-protocol.md "Limits".
+     */
+    const val TOO_LARGE = 1009
     const val UNAUTHORIZED = 4001
     const val FORBIDDEN = 4003
     const val NOT_FOUND = 4004

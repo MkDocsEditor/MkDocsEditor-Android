@@ -119,6 +119,11 @@ class DocumentSessionTest {
             serverAnswers += backendId
         }
 
+        val tooLarge = mutableListOf<Pair<String, Boolean>>()
+        override fun onTooLarge(documentId: String, tooLarge: Boolean) {
+            this.tooLarge += documentId to tooLarge
+        }
+
         override suspend fun currentBackend() = backend
 
         override fun createSyncedDocument(
@@ -630,6 +635,47 @@ class DocumentSessionTest {
         document.listener.onConnectionStatusChanged(false, CloseCode.UNAUTHORIZED)
         f.session.onForeground()
         assertEquals(connects + 1, document.connects, "signed out")
+    }
+
+    @Test
+    fun `changes refused as too large are kept and shown, and nothing but the user reconnects`() = test { f ->
+        f.environment.localCopyText = "big"
+        f.open()
+        val document = f.document
+        val connects = document.connects
+
+        document.listener.onConnectionStatusChanged(false, CloseCode.TOO_LARGE)
+        assertTrue(f.state.tooLargeForServer)
+        assertEquals(listOf("page" to true), f.environment.tooLarge)
+        assertEquals("big", f.fieldText, "the local copy stays")
+
+        f.environment.networkChanges.emit(Unit)
+        f.session.onForeground()
+        f.environment.sessionChanges.emit(1)
+        assertEquals(connects, document.connects, "no automatic reconnect")
+
+        f.session.retry()
+        assertEquals(connects + 1, document.connects)
+        assertFalse(f.state.tooLargeForServer, "until the server refuses them again")
+    }
+
+    @Test
+    fun `changes the server takes after all end the too large state`() = test { f ->
+        f.open()
+        f.document.listener.onConnectionStatusChanged(false, CloseCode.TOO_LARGE)
+        f.session.retry()
+        f.document.connected()
+        f.document.listener.onUnsyncedChangesChanged(false)
+        assertFalse(f.state.tooLargeForServer)
+        assertEquals(listOf("page" to true, "page" to false), f.environment.tooLarge)
+    }
+
+    @Test
+    fun `another document starts without the too large state`() = test { f ->
+        f.open("one")
+        f.document.listener.onConnectionStatusChanged(false, CloseCode.TOO_LARGE)
+        f.session.setDocument("two")
+        assertFalse(f.state.tooLargeForServer)
     }
 
     @Test
