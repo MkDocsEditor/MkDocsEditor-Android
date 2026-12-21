@@ -378,15 +378,58 @@ class SendStagedFilesTest {
     }
 
     @Test
-    fun `a 403 to a chunk ends the run and rejects nothing, like one to a registration`() = runTest {
+    fun `a 403 to a chunk of a file registered earlier ends the run and rejects nothing, like one to a registration`() = runTest {
         stage("a")
         stage("b")
+        store.update("a") { it.copy(state = StagedState.Registered) }
+        store.update("b") { it.copy(state = StagedState.Registered) }
         api.onChunk = { _, _, _ -> ReservationContentAnswer.Refused(403, "forbidden", null, "read only") }
 
         assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(owner))
 
         assertEquals(1, api.chunks.size)
-        assertTrue(store.all.all { it.state == StagedState.Registered && it.reason == null })
+        assertTrue(store.all.all { it.state == StagedState.Registered && it.reason == null && it.failures == 0 })
+    }
+
+    @Test
+    fun `a 403 to a chunk of a file registered in the same run is about the file, the others still go`() = runTest {
+        stage("a", createdAt = 1)
+        stage("b", createdAt = 2)
+        api.onChunk = { id, _, _ -> if (id == "a") ReservationContentAnswer.Refused(403, "forbidden", null, "no") else null }
+
+        sender(backgroundScope)(owner)
+
+        assertEquals(1, store.get("a")!!.failures)
+        assertEquals(listOf("b"), completed.map { it.first })
+    }
+
+    @Test
+    fun `a reservation of another account registers again under a new id`() = runTest {
+        stage("a")
+        store.update("a") { it.copy(state = StagedState.Registered) }
+        api.onChunk = { id, _, _ ->
+            if (id == "a") ReservationContentAnswer.Refused(403, "forbidden", ReservationReason.FOREIGN_RESERVATION, null) else null
+        }
+
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(owner))
+
+        assertNull(store.get("a"))
+        val again = completed.single().first
+        assertTrue(again != "a", "a new reservation id")
+    }
+
+    @Test
+    fun `a file whose bytes changed under the same id during a chunk is not sent on with the old ones`() = runTest {
+        stage("a")
+        api.onChunk = { id, offset, _ ->
+            if (id == "a" && offset == 0L) store.update("a") { it.copy(sha256 = "other") }
+            null
+        }
+
+        sender(backgroundScope)(owner)
+
+        assertEquals(listOf(0L), api.chunks.filter { it.first == "a" }.map { it.second })
+        assertTrue(completed.isEmpty())
     }
 
     @Test

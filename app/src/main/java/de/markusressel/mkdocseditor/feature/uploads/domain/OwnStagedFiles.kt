@@ -45,10 +45,7 @@ internal class OwnStagedFiles(
         val current = withContext(Dispatchers.IO) { store.get(reservationId) } ?: return
         if (current.reason in NEEDS_NEW_ID) {
             val newId = newReservationId()
-            withContext(Dispatchers.IO) { store.update(reservationId) {
-                // the server decides the path of the new registration anew
-                it.retried().copy(reservationId = newId, finalPath = null, finalId = null, received = 0)
-            } } ?: return
+            withContext(Dispatchers.IO) { store.update(reservationId) { it.retried().withNewReservation(newId) } } ?: return
             // a reservation of another account can't be cancelled, and is none of ours to give up
             if (current.reason == ReservationReason.CHANGED) cancelOnServer(reservationId)
         } else {

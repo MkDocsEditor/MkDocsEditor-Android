@@ -152,6 +152,22 @@ class StagedFilesDatabaseTest {
     }
 
     @Test
+    fun `adopted files the server registered for no account register again under a new id`() {
+        stage("registered", owner = UploadOwner("wiki:443", ""))
+        store.update("registered") { it.copy(state = StagedState.Registered, received = 4, finalPath = "a.png") }
+        stage("staged", owner = UploadOwner("wiki:443", ""))
+
+        assertEquals(2, ScopeStagedFiles.adopt(boxStore, "wiki:443", "anna"))
+
+        assertNull(store.get("registered"))
+        val again = store.ofOwner(UploadOwner("wiki:443", "anna")).single { it.reservationId != "staged" }
+        assertEquals(StagedState.Staged, again.state)
+        assertEquals(0, again.received)
+        assertNull(again.finalPath)
+        assertEquals(StagedState.Staged, store.get("staged")!!.state)
+    }
+
+    @Test
     fun `the existing storage counts and forgets only the files of one server`() {
         stage("a", content = "shared")
         stage("b", content = "own")

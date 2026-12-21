@@ -5,6 +5,7 @@ import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
 import de.markusressel.mkdocseditor.data.persistence.entity.StagedUploadEntity
 import de.markusressel.mkdocseditor.data.persistence.entity.StagedUploadEntity_
 import io.objectbox.BoxStore
+import java.util.UUID
 import io.objectbox.kotlin.boxFor
 import io.objectbox.kotlin.toFlow
 import io.objectbox.query.QueryBuilder.StringOrder
@@ -100,10 +101,31 @@ class StagedUploadPersistenceManager @Inject constructor(
          *
          * @return how many
          */
-        fun rekeyIn(store: BoxStore, origin: String, from: String, to: String): Int = store.callInTx {
+        /**
+         * Moves the files of account [from] on [origin] to account [to]. A reservation belongs to the account that made
+         * it, and the server refuses the chunks of another account's: registered files register again under a new id.
+         */
+        fun rekeyIn(
+            store: BoxStore,
+            origin: String,
+            from: String,
+            to: String,
+            newReservationId: () -> String = { UUID.randomUUID().toString() },
+        ): Int = store.callInTx {
             val box = store.boxFor<StagedUploadEntity>()
             val moved = box.all.filter { it.origin == origin && it.account == from }
-            moved.forEach { it.account = to }
+            moved.forEach {
+                it.account = to
+                // the values of StagedState in the app
+                if (it.state == "registered") {
+                    it.reservationId = newReservationId()
+                    it.state = "staged"
+                    it.revision += 1
+                    it.finalPath = null
+                    it.finalId = null
+                    it.received = 0
+                }
+            }
             box.put(moved)
             moved.size
         }
