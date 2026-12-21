@@ -523,6 +523,16 @@ internal class CodeEditorViewModel @Inject constructor(
         wikiTreeHolder.refresh()?.let { showWikiTree(it, documentId) }
     }
 
+    /**
+     * Keeps the wiki tree up to date until cancelled, while the page is visible. A file moved elsewhere comes with a
+     * link rewritten through the sync, and the preview only finds the file at its new path in a fresh tree.
+     */
+    internal suspend fun followTreeChanges() {
+        wikiTreeHolder.follow(serverEvents.resyncOn(ServerEvent.TreeChanged::class)) { tree ->
+            session.documentId.value?.let { showWikiTree(tree, it) }
+        }
+    }
+
     private fun showWikiTree(tree: WikiTree, documentId: String) {
         val section = tree.parentOfDocument(documentId)
         _uiState.update { old ->

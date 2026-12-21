@@ -15,6 +15,7 @@ import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeTextDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -23,6 +24,7 @@ import kotlinx.coroutines.runBlocking
 import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionData
 import de.markusressel.mkdocseditor.feature.resource.domain.version
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 import javax.inject.Inject
 
 private const val THUMBNAIL_SIZE_PX = 128
@@ -68,6 +70,8 @@ internal class EditorResources @Inject constructor(
     fun previewResourceLoader(tree: StateFlow<WikiTree?>) = object : PreviewResourceLoader {
         override val modelGeneration = tree.map { modelVersionsOf(it) }.distinctUntilChanged().withIndex().map { it.index }
 
+        override val imageGeneration = imageGenerationOf(tree)
+
         override fun modelVersion(encodedPath: String): String? {
             val current = tree.value ?: return null
             val resource = (current.resolve(current.root, encodedPath) as? WikiItem.Resource)?.resource ?: return null
@@ -102,4 +106,24 @@ internal fun modelVersionsOf(tree: WikiTree?): List<String> {
     }
     collect(tree.root)
     return versions
+}
+
+/**
+ * A hash of the files of the wiki, see [PreviewResourceLoader.imageGeneration]. It comes from the files, not from a
+ * count: a count starts again for each preview, and an address seen before could then stand for other files.
+ */
+internal fun imageGenerationOf(tree: Flow<WikiTree?>): Flow<String> =
+    tree.map { imageGenerationOf(resourceVersionsOf(it)) }.distinctUntilChanged()
+
+private fun imageGenerationOf(versions: Set<String>): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    versions.sorted().forEach { digest.update(it.toByteArray()); digest.update(0) }
+    return digest.digest().take(8).joinToString("") { "%02x".format(it) }
+}
+
+/** the paths and versions of the files in [tree]; they change whenever a file is added, moved or replaced */
+internal fun resourceVersionsOf(tree: WikiTree?): Set<String> {
+    if (tree == null) return emptySet()
+    return tree.allItems().filterIsInstance<WikiItem.Resource>()
+        .mapTo(HashSet()) { "${tree.pathOf(it)} ${it.resource.modtime.time}" }
 }

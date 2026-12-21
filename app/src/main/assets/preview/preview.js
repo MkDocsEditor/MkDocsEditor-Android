@@ -70,6 +70,39 @@
       (hash < 0 ? '' : src.substring(hash)))
   }
 
+  /** the generation of the files of the wiki, see `PreviewResourceLoader.imageGeneration` in the app */
+  function imageGeneration() {
+    return bridge && bridge.imageGeneration ? String(bridge.imageGeneration()) : ''
+  }
+
+  /**
+   * Puts the generation of the files into the address of an image of the wiki, so the WebView asks the app again
+   * after a file was added, moved or replaced, instead of showing the image or failure it keeps for the address. The
+   * app ignores the query.
+   */
+  function showImageGeneration(image, generation) {
+    var src = image.getAttribute('data-wiki-src')
+    var hash = src.indexOf('#')
+    var path = hash < 0 ? src : src.substring(0, hash)
+    image.setAttribute('data-image-generation', generation)
+    image.classList.remove('preview-image-missing')
+    image.setAttribute('src', path + (path.indexOf('?') < 0 ? '?' : '&') + 'preview-generation=' + encodeURIComponent(generation) +
+      (hash < 0 ? '' : src.substring(hash)))
+  }
+
+  /** the images of the wiki, other than the stills of 3D models (see markModels), load with the generation */
+  function markImages() {
+    var images = document.getElementById('content').querySelectorAll('img')
+    var generation = imageGeneration()
+    for (var i = 0; i < images.length; i++) {
+      var image = images[i]
+      var src = image.getAttribute('src') || ''
+      if (!src || image.hasAttribute('data-model-src') || REMOTE_SOURCE.test(src)) continue
+      image.setAttribute('data-wiki-src', src)
+      showImageGeneration(image, generation)
+    }
+  }
+
   document.addEventListener('click', function (event) {
     if (event.defaultPrevented || !event.target.closest) return
     var anchor = event.target.closest('a')
@@ -83,7 +116,7 @@
     // an image outside of a link: the app opens the page of the file, if it is one of the wiki
     var model = event.target.closest('.preview-model')
     var image = model ? model.querySelector('img') : event.target.closest('img')
-    var src = image && (image.getAttribute('data-model-src') || image.getAttribute('src'))
+    var src = image && (image.getAttribute('data-model-src') || image.getAttribute('data-wiki-src') || image.getAttribute('src'))
     if (src && bridge && bridge.openImage) bridge.openImage(src)
   })
 
@@ -94,8 +127,17 @@
       if (!img || img.tagName !== 'IMG') return
       // a model without a still (rendering off on the server, or a failed render) still opens its page
       var model = img.parentNode && img.parentNode.classList && img.parentNode.classList.contains('preview-model')
-      if (model) img.parentNode.classList.add('preview-model-unavailable')
-      else img.classList.add('preview-image-missing')
+      if (model) {
+        img.parentNode.classList.add('preview-model-unavailable')
+        return
+      }
+      // asked for before the app knew of a newer tree, so it may be there now
+      var generation = imageGeneration()
+      if (img.hasAttribute('data-wiki-src') && img.getAttribute('data-image-generation') !== generation) {
+        showImageGeneration(img, generation)
+        return
+      }
+      img.classList.add('preview-image-missing')
     },
     true
   )
@@ -412,6 +454,14 @@
       var images = document.querySelectorAll('#content img[data-model-src]')
       for (var i = 0; i < images.length; i++) showModelVersion(images[i])
     },
+    /** the files of the wiki changed: missing images load again, they may have been moved or uploaded */
+    retryMissingImages: function () {
+      var images = document.querySelectorAll('#content img.preview-image-missing[data-wiki-src]')
+      var generation = imageGeneration()
+      for (var i = 0; i < images.length; i++) {
+        if (images[i].getAttribute('data-image-generation') !== generation) showImageGeneration(images[i], generation)
+      }
+    },
     render: function (source) {
       var content = document.getElementById('content')
       try {
@@ -422,6 +472,7 @@
         content.textContent = String(e)
       }
       markModels()
+      markImages()
       fitTables()
       blocks = null
       sourceLines = source.split('\n')
