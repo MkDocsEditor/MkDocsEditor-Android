@@ -36,7 +36,8 @@ internal data class LinkingSource(val id: String, val path: String)
  * A file the user deleted without a connection (docs/offline-resources.md sections 12 and 14 in the backend)
  *
  * @param sha256 of the version the user saw; null when its bytes were not on the device
- * @param seenPages the pages the user was shown as linking to it; null when they could not be loaded
+ * @param seenPages the pages the user was shown as linking to it; null when they could not be loaded: then every page
+ * that links to it when it is sent keeps it, until the user decides
  * @param currentSha256 with [QueuedDeleteState.Changed]: the version on the server now, null when the server did not
  * say
  * @param currentVersion with [QueuedDeleteState.Changed] when the hash of the version there is not known: its time and

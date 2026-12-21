@@ -25,7 +25,10 @@ data class QueuedDeleteEntity(
     /** the version the user saw */
     var modtime: Long = 0,
     var filesize: Long = 0,
-    /** JSON list of the ids of the pages the user was shown as linking to it; null when they could not be loaded */
+    /**
+     * JSON list of the ids of the pages the user was shown as linking to it; null when they could not be loaded, then
+     * every page that links to it keeps it
+     */
     var seenPagesJson: String? = null,
     /** `queued`, `changed` or `more-links` */
     @Index var state: String = "",

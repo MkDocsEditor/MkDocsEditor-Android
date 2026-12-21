@@ -237,6 +237,7 @@
         <item quantity="other">%1$d files are not uploaded and will be lost for %2$s. This cannot be undone.</item>
     </plurals>
     <string name="uploads_other_account_discard_confirm">Discard for good</string>
+    <string name="delete_resource_links_unchecked">The pages that link to this file could not be checked. Without a connection, they are checked once the server can be reached: if any page links to it, the file stays until you decide.</string>
     <string name="delete_queued">No connection. The file is deleted on the server once it can be reached again.</string>
     <string name="uploads_deletes_headline">Deletes waiting for the server</string>
     <string name="uploads_delete_state_queued">Deleted on this device, waiting for the server.</string>

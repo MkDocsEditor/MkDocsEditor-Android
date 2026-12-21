@@ -140,12 +140,13 @@ internal class SendQueuedDeletes(
 
     private suspend fun send(delete: QueuedDelete): Step {
         // the pages that link to it now: more than the user was shown keeps the file. When the user could not be shown
-        // any, those of now count as confirmed: else every such delete would ask a second time.
+        // any, the links were never checked: every page linking to it keeps it, so a link added meanwhile does not
+        // break without the user knowing.
         val pages = api.backlinks(delete.resourceId).fold(
             success = { it.linkingPages() },
             failure = { error -> return handleError(delete, error) },
         )
-        val seen = delete.seenPages ?: pages.map { it.id }
+        val seen = delete.seenPages.orEmpty()
         val unseen = pages.filter { it.id !in seen }
         if (unseen.isNotEmpty()) {
             update(delete) { it.copy(state = QueuedDeleteState.MoreLinks, newPages = unseen) }

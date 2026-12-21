@@ -145,9 +145,28 @@ class QueuedDeletesTest {
     }
 
     @Test
-    fun `when the links could not be shown, those of now count as confirmed`() = runTest {
+    fun `deleted offline without links shown, a link added meanwhile keeps the file and asks the user`() = runTest {
+        // the dialog could not load the links; nothing linked to the file then
+        val id = queue(seen = null)
+        api.links = Result.success(listOf(page("added-meanwhile")))
+
+        send.run()
+
+        assertTrue(api.deletes.isEmpty(), "the new link would break without anyone knowing")
+        val kept = store.get(id)!!
+        assertEquals(QueuedDeleteState.MoreLinks, kept.state)
+        assertEquals(listOf(LinkingSource("added-meanwhile", "added-meanwhile.md")), kept.newPages)
+
+        QueuedDeleteActions(store, owner = { anna }) {}.deleteAnyway(id)
+        send.run()
+        assertEquals(listOf(seenHash), api.deletes)
+        assertTrue(store.all.isEmpty())
+    }
+
+    @Test
+    fun `deleted offline without links shown, a file nothing links to goes`() = runTest {
         queue(seen = null)
-        api.links = Result.success(listOf(page("p1"), page("p2")))
+        api.links = Result.success(listOf(page("inside", internal = true)))
 
         send.run()
 
