@@ -545,6 +545,26 @@ internal fun parseSharedHeads(encodedState: ByteArray): List<String>? = try {
     null
 }
 
+/** The first byte of a sync message: version 1, or version 2 that may carry compressed changes */
+private val SYNC_MESSAGE_TYPES = setOf<Byte>(0x42, 0x43)
+
+/**
+ * The heads of the sender of a sync message. It starts with them (Automerge's `sync::Message::encode`: the type byte,
+ * then the number of hashes and the hashes).
+ *
+ * @return the heads (hex), null if the message could not be read
+ */
+internal fun parseSyncMessageHeads(message: ByteArray): List<String>? = try {
+    val reader = ByteReader(message)
+    require(reader.byte() in SYNC_MESSAGE_TYPES) { "not a sync message" }
+    val count = reader.uLeb()
+    require(count in 0..(reader.remaining / HASH_LENGTH).toLong()) { "$count heads do not fit" }
+    List(count.toInt()) { reader.bytes(HASH_LENGTH).toHex() }
+} catch (e: IllegalArgumentException) {
+    Timber.w(e, "Could not read the heads of a sync message")
+    null
+}
+
 private fun inflate(bytes: ByteArray): ByteArray {
     val inflater = Inflater(true)
     try {

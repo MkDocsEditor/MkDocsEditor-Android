@@ -5,6 +5,7 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.MainThread
 import androidx.annotation.VisibleForTesting
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -41,6 +42,8 @@ class AutomergeDocumentSyncManager(
     private val connection: WebsocketConnectionHandler = WebsocketConnectionHandler(authorizationProvider),
     /** when the server takes the documents again after a close with [CloseCode.RATE_LIMITED], shared by all managers */
     private val rateLimits: RateLimitDeadlines = RateLimitDeadlines.SHARED,
+    /** runs the work of the session that would block the main thread, see [runInBackground]; replaced in tests */
+    backgroundDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : SyncedDocument {
 
     interface Listener : DocumentSyncSession.Listener {
@@ -86,7 +89,7 @@ class AutomergeDocumentSyncManager(
     private val gatedConnector = GatedConnector(gateScope, gate)
 
     /** for the work of the session that would block the main thread, see [runInBackground] */
-    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val backgroundScope = CoroutineScope(SupervisorJob() + backgroundDispatcher)
 
     /** the connection whose messages wait for work of the session in the background, see [runInBackground] */
     private var heldGeneration: Long? = null
@@ -401,6 +404,9 @@ class AutomergeDocumentSyncManager(
     }
 
     private fun onConnectionClosed(code: Int?, httpStatus: Int?, throwable: Throwable?) {
+        // work of the session in the background was for this connection: its result and the held messages are dropped,
+        // so nothing replays stale presence or counts as an answer of the server while offline
+        nextConnectionGeneration()
         handler.removeCallbacks(heartbeatRunnable)
         clearBacklog()
         if (code == CloseCode.RATE_LIMITED) {
