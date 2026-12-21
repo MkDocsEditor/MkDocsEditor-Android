@@ -96,6 +96,13 @@ internal data class StagedUpload(
     /** needs a new registration: the server learns about the change before the pages sync */
     fun restaged(): StagedUpload = copy(state = StagedState.Staged, revision = revision + 1)
 
+    /**
+     * registers again under [reservationId]: the server refuses the old one for good (another account's, or changed);
+     * it decides the path anew
+     */
+    fun withNewReservation(reservationId: String): StagedUpload =
+        restaged().copy(reservationId = reservationId, finalPath = null, finalId = null, received = 0)
+
     /** the user tries a rejected file again: it registers anew, without the waiting time of earlier errors */
     fun retried(): StagedUpload =
         restaged().copy(reason = null, message = null, failures = 0, retryAt = 0, hashMismatches = 0)

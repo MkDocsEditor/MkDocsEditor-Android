@@ -8,6 +8,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocsrestclient.reservation.ReservationApi
 import de.markusressel.mkdocsrestclient.reservation.ReservationContentAnswer
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
+import java.util.UUID
 
 /**
  * Sends the bytes of the registered files of one server and account, in chunks that resume where the server is: one
@@ -25,6 +26,7 @@ internal class SendStagedFiles(
     private val clock: () -> Long = System::currentTimeMillis,
     private val chunkBytes: Long = CHUNK_BYTES,
     private val maxRunMs: Long = MAX_RUN_MS,
+    private val newReservationId: () -> String = { UUID.randomUUID().toString() },
 ) {
     enum class Result {
         Finished,
@@ -70,6 +72,8 @@ internal class SendStagedFiles(
         // a page that got a new actor, or a reservation the server lost, needs another registration in between
         repeat(MAX_REGISTRATIONS_PER_RUN) {
             val attempted = mutableSetOf<String>()
+            // the files this registration is for: once it went through, the server took them from this account
+            val staged = store.ofOwner(owner).filter { it.state == StagedState.Staged }.mapTo(HashSet()) { it.reservationId }
             val registration = registrations.registerNow(owner)
             when (registration) {
                 RegistrationOutcome.SignedOut -> return Result.SignedOut
@@ -89,7 +93,8 @@ internal class SendStagedFiles(
                     .sortedWith(compareBy<StagedUpload> { it.failures }.thenBy { !it.isImage }.thenBy { it.createdAt })
                     .firstOrNull() ?: break
                 attempted += next.reservationId
-                when (send(next, deadline, onProgress, onSent)) {
+                val registeredNow = registration is RegistrationOutcome.Registered && next.reservationId in staged
+                when (send(next, deadline, registeredNow, onProgress, onSent)) {
                     Sent.Done, Sent.Failed -> Unit
                     Sent.SignedOut -> return Result.SignedOut
                     Sent.Unreachable, Sent.Paused -> return Result.TryAgainLater
@@ -107,9 +112,14 @@ internal class SendStagedFiles(
         return Result.TryAgainLater
     }
 
+    /**
+     * @param registeredNow the server registered [upload] for this account in this run: it may write, so a `403` is
+     * about the file
+     */
     private suspend fun send(
         upload: StagedUpload,
         deadline: Long,
+        registeredNow: Boolean,
         onProgress: (upload: StagedUpload, doneBytes: Long, totalBytes: Long) -> Unit,
         onSent: () -> Unit,
     ): Sent {
@@ -124,6 +134,10 @@ internal class SendStagedFiles(
         var wrongOffsets = 0
         while (true) {
             if (clock() >= deadline) return Sent.OutOfTime
+            // cancelled or discarded while a chunk was on its way: its bytes may be gone, and the server must not get
+            // the rest of it. Staged again meanwhile, maybe with other bytes under the same id: it registers first
+            val current = store.get(upload.reservationId)
+            if (current == null || current.sha256 != upload.sha256 || current.state != StagedState.Registered) return Sent.Done
             // the server has all bytes but did not finish the file (a completion that failed): it finishes it with any
             // chunk, and a chunk needs at least one byte
             if (offset >= upload.size) offset = upload.size - 1
@@ -188,6 +202,12 @@ internal class SendStagedFiles(
                 is ReservationContentAnswer.Refused -> {
                     Timber.w { "The server refused ${upload.reservationId}: ${result.statusCode} ${result.code} ${result.reason}" }
                     when {
+                        // the reservation belongs to another account (registered before a sign-in, or by an account
+                        // of the same name that was deleted): it registers again under a new id
+                        result.statusCode == 403 && result.reason == ReservationReason.FOREIGN_RESERVATION ->
+                            store.update(upload.reservationId) { it.withNewReservation(newReservationId()) }
+                        // the account just registered this file, so it may write: the refusal is about the file
+                        result.statusCode == 403 && registeredNow -> return failed(upload)
                         // like a registration: the account is a reader now, or the token may only read. That is about
                         // the account, not the file, and may change again
                         result.statusCode == 403 -> return Sent.Paused
