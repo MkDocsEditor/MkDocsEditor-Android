@@ -276,6 +276,8 @@ class FileDocumentStore(
     @Synchronized
     override fun move(fromDocumentId: String, toDocumentId: String) {
         if (fromDocumentId == toDocumentId) return
+        // also when there is no copy to move, or it is kept aside below
+        moveKeptTexts(fromDocumentId, toDocumentId)
         val moved = load(fromDocumentId) ?: return
         val existing = load(toDocumentId)
         val result = when {
@@ -295,7 +297,6 @@ class FileDocumentStore(
         save(toDocumentId, result)
         fileFor(fromDocumentId).delete()
         trackUnsynced(fromDocumentId, false)
-        moveKeptTexts(fromDocumentId, toDocumentId)
     }
 
     /** kept texts follow their document, those at the new id stay */
@@ -349,6 +350,18 @@ class FileDocumentStore(
     @Synchronized
     fun unsyncedOf(origin: String?): List<String> = ids().filter { id ->
         load(id)?.let { (origin == null || it.origin == origin) && isUnsynced(id, it) } == true
+    }
+
+    /**
+     * @param origin only count texts kept from copies of this server, null for all
+     * @return the ids of the documents that would lose kept texts (see [keepText]) or unsynced edits with this store
+     */
+    @Synchronized
+    fun pagesToLose(origin: String?): Set<String> {
+        val kept = keptFiles().mapNotNull { readKept(it) }
+            .filter { kept -> origin == null || kept.texts.any { it.origin == origin } }
+            .map { it.documentId }
+        return unsyncedOf(origin).toSet() + kept
     }
 
     /** Deletes the copies of a removed server. Copies of other servers and old ones without an origin stay. */

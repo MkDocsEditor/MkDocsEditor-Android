@@ -93,13 +93,13 @@ class WikiScope @Inject constructor(
     @Synchronized
     fun resourceDirectory(): File = resourceDirectories.of(directory)
 
-    /** @return how many pages hold edits that removing this server would lose */
+    /** @return how many pages hold edits or kept texts that removing this server would lose */
     @Synchronized
     fun unsyncedPages(backendId: Long, origin: String?): Int {
         val own = directories.directoriesOf(backendId).filter { it != ScopeDirectories.EXISTING }
-            .sumOf { documentStoreOf(it).unsyncedOf(null).size }
+            .sumOf { documentStoreOf(it).pagesToLose(null).size }
         // the existing storage is older than this class and can hold copies of several servers
-        val existing = origin?.let { documentStoreOf(ScopeDirectories.EXISTING).unsyncedOf(it).size } ?: 0
+        val existing = origin?.let { documentStoreOf(ScopeDirectories.EXISTING).pagesToLose(it).size } ?: 0
         return own + existing
     }
 
@@ -116,7 +116,7 @@ class WikiScope @Inject constructor(
     fun waitingForSync(backendId: Long, origin: String, account: String): WaitingForSync {
         val directory = directories.existingDirectoryOf(backendId, account) ?: return WaitingForSync(0, 0)
         // the existing storage can hold copies of several servers
-        val pages = documentStoreOf(directory).unsyncedOf(if (directory == ScopeDirectories.EXISTING) origin else null).size
+        val pages = documentStoreOf(directory).pagesToLose(if (directory == ScopeDirectories.EXISTING) origin else null).size
         val files = ScopeStagedFiles.waiting(storeOf(directory), origin, account)
         return WaitingForSync(pages, files)
     }

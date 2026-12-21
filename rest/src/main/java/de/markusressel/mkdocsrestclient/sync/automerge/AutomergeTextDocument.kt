@@ -3,6 +3,7 @@ package de.markusressel.mkdocsrestclient.sync.automerge
 import de.markusressel.mkdocsrestclient.sync.text.TextDiff
 import de.markusressel.mkdocsrestclient.sync.text.TextSplice
 import de.markusressel.mkdocsrestclient.sync.text.applySplices
+import de.markusressel.mkdocsrestclient.sync.text.isAscendingIn
 import org.automerge.AmValue
 import org.automerge.ChangeHash
 import org.automerge.Cursor
@@ -139,6 +140,24 @@ class AutomergeTextDocument private constructor(
     }
 
     private fun spliceAll(tx: Transaction, oldText: String, splices: List<TextSplice>) {
+        if (splices.isAscendingIn(oldText.length)) {
+            // counts the code points as it goes: copying the text for each of thousands of splices takes seconds
+            var oldPosition = 0
+            var oldCodePoints = 0
+            var delta = 0
+            var codePointDelta = 0
+            splices.forEach { splice ->
+                val oldIndex = splice.index - delta
+                oldCodePoints += oldText.codePointCount(oldPosition, oldIndex)
+                val deleteCount = oldText.codePointCount(oldIndex, oldIndex + splice.deleteCount)
+                tx.spliceText(contentId, (oldCodePoints + codePointDelta).toLong(), deleteCount.toLong(), splice.insert)
+                oldCodePoints += deleteCount
+                oldPosition = oldIndex + splice.deleteCount
+                codePointDelta += splice.insert.codePointCount(0, splice.insert.length) - deleteCount
+                delta += splice.insert.length - splice.deleteCount
+            }
+            return
+        }
         var current = oldText
         splices.forEach { splice ->
             val start = current.codePointCount(0, splice.index)

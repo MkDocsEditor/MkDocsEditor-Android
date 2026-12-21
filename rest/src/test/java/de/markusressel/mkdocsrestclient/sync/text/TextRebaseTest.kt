@@ -136,4 +136,32 @@ class TextRebaseTest {
             (serverInserts.filter { it in server } + localInserts.filter { it in local }).forEach { assertTrue(it in result, "$it missing in <$result>") }
         }
     }
+
+    @Test
+    fun `a replacement keeps a small correction of the server inside it`() {
+        assertEquals(
+            "Cost is 20 euros each.\n",
+            rebase("Price: 10 euro per item.\n", "Cost is 10 euros each.\n", "Price: 20 euro per item.\n"),
+        )
+        assertEquals("AA 2027 BB\n", rebase("aa 2026 bb\n", "AA 2026 BB\n", "aa 2027 bb\n"))
+    }
+
+    @Test
+    fun `a rewrite of a big page is rebased within the time budget`() {
+        val random = Random(17)
+        fun page() = (0 until 8_000).joinToString("") { i ->
+            "$i " + String(CharArray(60) { 'a' + random.nextInt(26) }) + "\n"
+        }
+        val base = page()
+        val local = page()
+        val server = base.replaceFirst("\n", " and the server\n")
+        assertTrue(base.length > 500_000)
+
+        val start = System.nanoTime()
+        val result = rebase(base, local, server)
+        val ms = (System.nanoTime() - start) / 1_000_000
+        assertTrue("and the server" in result)
+        // far below the 5 seconds of an ANR, also on a slow phone
+        assertTrue(ms < 1_500, "took $ms ms")
+    }
 }

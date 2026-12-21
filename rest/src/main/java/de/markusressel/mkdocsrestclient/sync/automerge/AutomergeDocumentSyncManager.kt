@@ -473,10 +473,12 @@ class AutomergeDocumentSyncManager(
         initialContentFailures++
         val gaveUp = initialContentFailures >= MAX_INITIAL_CONTENT_FAILURES
         if (gaveUp) wantConnection = false
-        // else the socket closed already, and its close is on its way
         if (connection.isConnected) {
             dropConnection(CloseCode.GOING_AWAY, "Could not load the document")
             onConnectionClosed(code = null, httpStatus = null, throwable = if (gaveUp) DocumentNotLoadableException(e) else e)
+        } else if (gaveUp) {
+            // the close of the socket is on its way and reconnects no more, but the user has to learn why
+            listener.onConnectionStatusChanged(false, null, DocumentNotLoadableException(e))
         }
     }
 

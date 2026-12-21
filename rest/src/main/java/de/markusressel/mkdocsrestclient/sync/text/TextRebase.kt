@@ -14,7 +14,7 @@ import timber.log.Timber
  * replaced range never takes the edits of other people with it. Two exceptions:
  *
  * - an edit both made the same way (the same base range, the same insert) is applied once;
- * - a small server insert (a word or less) inside text the local edit removed on both sides of it goes with that
+ * - a small server insert (a word or less) inside text a local deletion removed on both sides of it goes with that
  *   text, so deleting a line does not leave a fixed typo of it behind as a stray fragment.
  *
  * @return splices (applied in order) that apply the local edits to [server]
@@ -53,7 +53,8 @@ fun rebaseSplices(base: String, local: String, server: String): List<TextSplice>
         var position = hunk.start
         while (i < serverHunks.size && serverHunks[i].start < hunk.end) {
             val server = serverHunks[i]
-            val enclosed = server.start > hunk.start && server.end < hunk.end
+            // only a pure deletion: a replacement keeps what the server changed in it, like a number it corrected
+            val enclosed = hunk.insert.isEmpty() && server.start > hunk.start && server.end < hunk.end
             if (enclosed && server.insert.isFragment()) {
                 // removed with the text around it, see above
                 Timber.i("Rebase drops a server insert of ${server.insert.length} characters inside a local deletion")

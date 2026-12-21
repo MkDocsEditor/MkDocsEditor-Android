@@ -140,4 +140,29 @@ class FileDocumentStoreTest {
         assertEquals(listOf(recent), store.backups())
         dir.deleteRecursively()
     }
+
+    @Test
+    fun `kept texts count as pages to lose, of their server only`() {
+        val store = FileDocumentStore(createTempDirectory("store").toFile())
+        store.keepText(KeptText("a", "kept", keptAt = 1, origin = "one:1"))
+        store.keepText(KeptText("b", "kept", keptAt = 1, origin = "two:1"))
+        assertEquals(setOf("a", "b"), store.pagesToLose(null))
+        assertEquals(setOf("a"), store.pagesToLose("one:1"))
+    }
+
+    @Test
+    fun `kept texts follow a move also without a copy to move, and when the moved copy is kept aside`() {
+        val store = FileDocumentStore(createTempDirectory("store").toFile())
+        store.keepText(KeptText("a", "without a copy", keptAt = 1))
+        store.move("a", "b")
+        assertEquals(listOf("without a copy"), store.keptTexts("b").map { it.text })
+
+        // copies of the same lineage that cannot be merged: the moved one is kept aside
+        store.save("c", StoredDocument(byteArrayOf(1), "00ff", "e1", emptyList()))
+        store.save("d", StoredDocument(byteArrayOf(2), "00ff", "e1", emptyList()))
+        store.keepText(KeptText("c", "of the kept aside copy", keptAt = 1))
+        store.move("c", "d")
+        assertEquals(listOf("of the kept aside copy"), store.keptTexts("d").map { it.text })
+        assertEquals(emptyList(), store.keptTexts("c"))
+    }
 }

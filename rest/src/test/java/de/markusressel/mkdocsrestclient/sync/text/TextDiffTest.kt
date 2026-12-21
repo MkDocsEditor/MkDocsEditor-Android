@@ -142,7 +142,26 @@ class TextDiffTest {
 
         val splices = TextDiff.diff(old, new)
         assertEquals(new, old.applySplices(splices))
-        assertTrue(splices.size >= 1000, "${splices.size} splices")
+        assertEquals(TextDiff.MAX_SPLICES, splices.size)
         assertTrue(splices.all { it.deleteCount <= 36 }, "a splice over more than a line")
+    }
+
+    @Test
+    fun `an indent of every line is diffed line by line`() {
+        val old = (1..400).joinToString("") { "line $it of the page\n" }
+        val new = old.lines().filter { it.isNotEmpty() }.joinToString("") { "  $it\n" }
+        val splices = TextDiff.diff(old, new)
+        assertEquals(new, old.applySplices(splices))
+        assertTrue(splices.all { it.deleteCount == 0 && it.insert == "  " }, "${splices.take(3)}")
+    }
+
+    @Test
+    fun `many splices are merged where the least text is between them`() {
+        val old = (0 until 3000).joinToString("") { "line $it\n" }
+        // one change in each line, and a second one close to it in every tenth line
+        val new = (0 until 3000).joinToString("") { if (it % 10 == 0) "LINE $it!\n" else "LINE $it\n" }
+        val splices = TextDiff.diff(old, new)
+        assertEquals(new, old.applySplices(splices))
+        assertEquals(TextDiff.MAX_SPLICES, splices.size)
     }
 }
