@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.MainThread
+import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +36,8 @@ class AutomergeDocumentSyncManager(
     instanceId: String? = null,
     /** awaited before every connect of the websocket, reconnects included */
     gate: ConnectGate = ConnectGate.OPEN,
+    /** the websocket; replaced in tests */
+    private val connection: WebsocketConnectionHandler = WebsocketConnectionHandler(authorizationProvider),
     /** when the server takes the documents again after a close with [CloseCode.RATE_LIMITED], shared by all managers */
     private val rateLimits: RateLimitDeadlines = RateLimitDeadlines.SHARED,
 ) : SyncedDocument {
@@ -66,7 +69,6 @@ class AutomergeDocumentSyncManager(
         instanceId = instanceId,
     )
 
-    private val connection = WebsocketConnectionHandler(authorizationProvider)
 
     private val gateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -86,8 +88,16 @@ class AutomergeDocumentSyncManager(
      */
     private var connectionGeneration = 0L
 
+    /** a message and its size in UTF-8, measured once */
+    private class Outgoing(val text: String, val size: Long)
+
     /** messages OkHttp has no room for yet, sent in order once its queue has drained, see [send] */
-    private val backlog = ArrayDeque<String>()
+    private val backlog = ArrayDeque<Outgoing>()
+
+    /** the number of messages that wait for room in OkHttp's queue */
+    @VisibleForTesting
+    val backlogSize: Int
+        get() = backlog.size
 
     override val documentId: String
         get() = session.documentId
@@ -157,6 +167,8 @@ class AutomergeDocumentSyncManager(
         wantConnection = true
         forbiddenRetried = false
         reconnectAttempt = 0
+        // a close posted for the connection before must not end this one, while it waits for the gate or the deadline
+        connectionGeneration++
         handler.removeCallbacks(reconnectRunnable)
         openConnection()
     }
@@ -248,7 +260,8 @@ class AutomergeDocumentSyncManager(
                 onConnectionClosed(CloseCode.HEARTBEAT_TIMEOUT, null, null)
                 return
             }
-            if (now - lastSentAt >= HEARTBEAT_INTERVAL_MS) {
+            // a heartbeat would only wait behind the messages OkHttp has no room for yet
+            if (now - lastSentAt >= HEARTBEAT_INTERVAL_MS && backlog.isEmpty()) {
                 recovering({}) { session.sendHeartbeat() }
             }
             scheduleHeartbeat()
@@ -273,6 +286,8 @@ class AutomergeDocumentSyncManager(
         gatedConnector.connect {
             if (wantConnection) {
                 connectionGeneration++
+                // the messages of the old socket must not keep the hello of the new one waiting
+                clearBacklog()
                 connection.connect(websocketUrl)
             }
         }
@@ -281,9 +296,13 @@ class AutomergeDocumentSyncManager(
     /** closes the socket without a callback; whatever was posted for it does not apply any more */
     private fun dropConnection(code: Int, reason: String) {
         connectionGeneration++
+        clearBacklog()
+        connection.disconnect(code, reason)
+    }
+
+    private fun clearBacklog() {
         backlog.clear()
         handler.removeCallbacks(backlogRunnable)
-        connection.disconnect(code, reason)
     }
 
     /** ends the current connection as if the socket closed with [code], see [onConnectionClosed] */
@@ -298,16 +317,17 @@ class AutomergeDocumentSyncManager(
 
     private fun send(message: String) {
         if (!connection.isConnected) return
+        val outgoing = Outgoing(message, WebsocketConnectionHandler.utf8Size(message))
         if (backlog.isNotEmpty()) {
             // the order of the messages matters to the sync
-            backlog.addLast(message)
+            backlog.addLast(outgoing)
             return
         }
-        trySend(message)
+        trySend(outgoing)
     }
 
     /** @return false when the message waits in [backlog] or the connection ended */
-    private fun trySend(message: String): Boolean = when (connection.send(message)) {
+    private fun trySend(message: Outgoing): Boolean = when (connection.send(message.text, message.size)) {
         WebsocketConnectionHandler.SendResult.SENT -> {
             lastSentAt = SystemClock.elapsedRealtime()
             true
@@ -316,7 +336,7 @@ class AutomergeDocumentSyncManager(
         WebsocketConnectionHandler.SendResult.TOO_LARGE -> {
             // OkHttp would close the socket with 1001 and the reconnect would try the same again
             // and again, so this ends like a message the server refused as too large
-            Timber.w("Sync message of ${message.length} characters is too large to send, not reconnecting")
+            Timber.w("Sync message of ${message.size} bytes is too large to send, not reconnecting")
             endConnection(CloseCode.TOO_LARGE, "Message too large")
             false
         }
@@ -359,8 +379,7 @@ class AutomergeDocumentSyncManager(
 
     private fun onConnectionClosed(code: Int?, httpStatus: Int?, throwable: Throwable?) {
         handler.removeCallbacks(heartbeatRunnable)
-        backlog.clear()
-        handler.removeCallbacks(backlogRunnable)
+        clearBacklog()
         if (code == CloseCode.RATE_LIMITED) {
             rateLimits.limit(session.documentId, SystemClock.elapsedRealtime() + RATE_LIMITED_MIN_DELAY_MS)
         }

@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
  * Listener callbacks run on an OkHttp thread. Callbacks of a socket that was replaced
  * by a newer [connect] or closed with [disconnect] are dropped.
  */
-class WebsocketConnectionHandler(
+open class WebsocketConnectionHandler(
     /**
      * Supplies the Authorization header of the upgrade request (a bearer session), evaluated
      * on every connect. Without one the server waits for a ticket in the hello message.
@@ -56,10 +56,10 @@ class WebsocketConnectionHandler(
      * Indicates if the websocket is connected
      */
     @Volatile
-    var isConnected = false
-        private set
+    open var isConnected = false
+        protected set
 
-    fun setListener(listener: WebsocketConnectionListener?) {
+    open fun setListener(listener: WebsocketConnectionListener?) {
         this.listener = listener
     }
 
@@ -67,7 +67,7 @@ class WebsocketConnectionHandler(
      * Connects to the given URL, replacing any previous connection
      */
     @Synchronized
-    fun connect(url: String) {
+    open fun connect(url: String) {
         webSocket?.close(1000, "Reconnecting")
         isConnected = false
 
@@ -138,13 +138,14 @@ class WebsocketConnectionHandler(
     /**
      * Send a message over the websocket. OkHttp closes the socket instead of queueing more than
      * [MAX_QUEUE_BYTES], so a message that does not fit is not handed to it.
+     *
+     * @param size the size of [message] in UTF-8, see [utf8Size]
      */
-    fun send(message: String): SendResult {
+    open fun send(message: String, size: Long = utf8Size(message)): SendResult {
         val socket = webSocket
         if (!isConnected || socket == null) {
             return SendResult.NOT_CONNECTED
         }
-        val size = utf8Size(message)
         if (size > MAX_QUEUE_BYTES) return SendResult.TOO_LARGE
         if (socket.queueSize() + size > MAX_QUEUE_BYTES) return SendResult.QUEUE_FULL
         return if (socket.send(message)) SendResult.SENT else SendResult.REFUSED
@@ -154,7 +155,7 @@ class WebsocketConnectionHandler(
      * Closes the connection. The listener is not called.
      */
     @Synchronized
-    fun disconnect(code: Int, reason: String) {
+    open fun disconnect(code: Int, reason: String) {
         webSocket?.close(code, reason)
         webSocket = null
         current = null
