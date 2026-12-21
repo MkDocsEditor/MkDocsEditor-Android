@@ -43,4 +43,18 @@ class GetDocumentUrlUseCaseTest {
     fun `the link carries no login, the wiki accepts the session of the web client`() {
         assertEquals("https://wiki.example.com:8443/view/kitchen/oven/", urlOf("wiki.example.com/view", port = 8443))
     }
+
+    @Test
+    fun `the wiki url is the page url without the page, for links to other pages of a print`() {
+        val config = BackendConfig(
+            name = "wiki",
+            description = "",
+            serverConfig = null,
+            mkDocsWebConfig = MkDocsWebConfig(domain = "wiki.example.com/view", port = 443, useSsl = true),
+            isSelected = true,
+        )
+        assertEquals("https://wiki.example.com/view/", GetDocumentUrlUseCase().wikiUrl(config))
+        assertEquals("https://wiki.example.com/view/kitchen/oven/", GetDocumentUrlUseCase().pageUrl(config, "kitchen/oven/"))
+        assertEquals(null, GetDocumentUrlUseCase().wikiUrl(config.copy(mkDocsWebConfig = null)))
+    }
 }

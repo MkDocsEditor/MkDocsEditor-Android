@@ -337,6 +337,17 @@
     <string name="share_document_link">Invite someone to this page</string>
     <string name="share_document_link_unavailable">This server has no web client configured, so there is no link to share.</string>
     <string name="share_document_link_failed">Could not create the link. Check the connection and try again.</string>
+    <string name="print_page">Print / save as PDF…</string>
+    <string name="print_page_preparing">Preparing the page for printing…</string>
+    <string name="print_page_unknown">This page is not in the stored list of pages yet. Try again when connected.</string>
+    <string name="print_page_not_on_device">This page is not stored on this device yet. Open it once while connected.</string>
+    <string name="print_page_failed">The page could not be prepared for printing.</string>
+    <string name="print_page_cancelled">Printing was cancelled.</string>
+    <string name="print_missing_images_title">Print anyway?</string>
+    <string name="print_missing_image_one">The image \"%1$s\" could not be loaded. It prints as a box with its name.</string>
+    <string name="print_missing_images_many">%1$d images could not be loaded: %2$s. They print as a box with their name.</string>
+    <string name="print_missing_images_more">%1$s and %2$d more</string>
+    <string name="print_missing_images_print">Print</string>
     <string name="join_sender_not_here">Could not find the position of the person who invited you.</string>
     <string name="code_editor_edit_mode">Edit Mode</string>
     <string name="code_editor_enable_edit_mode">Edit</string>

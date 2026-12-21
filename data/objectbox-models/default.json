@@ -274,7 +274,7 @@
     },
     {
       "id": "6:5692318796492385646",
-      "lastPropertyId": "8:668614924436387623",
+      "lastPropertyId": "9:2979457414553168966",
       "name": "ResourceEntity",
       "properties": [
         {
@@ -322,6 +322,11 @@
           "id": "8:668614924436387623",
           "name": "modelRevision",
           "type": 9
+        },
+        {
+          "id": "9:2979457414553168966",
+          "name": "thumbnail",
+          "type": 1
         }
       ],
       "relations": []

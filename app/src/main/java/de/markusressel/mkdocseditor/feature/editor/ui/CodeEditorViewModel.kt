@@ -6,6 +6,9 @@ import de.markusressel.mkdocseditor.feature.dashboard.domain.pageBarAudience
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ServerEvents
 import de.markusressel.kodeeditor.library.compose.layout.KodeEditorLayout
 import de.markusressel.kodeeditor.library.compose.reveal.KodeEditorReveal
+import de.markusressel.mkdocseditor.feature.print.domain.PrintPage
+import de.markusressel.mkdocseditor.feature.print.domain.PrintPageUseCase
+import de.markusressel.mkdocseditor.feature.print.ui.PagePrinter
 import de.markusressel.mkdocseditor.feature.editor.domain.placeIn
 import de.markusressel.mkdocseditor.feature.editor.domain.captureView
 import de.markusressel.mkdocseditor.data.persistence.SavedDocumentView
@@ -186,6 +189,8 @@ internal class CodeEditorViewModel @Inject constructor(
     private val serverEvents: ServerEvents,
     pendingFiles: PendingFiles,
     private val observeUploadsBadge: ObserveUploadsBadgeUseCase,
+    private val printPage: PrintPageUseCase,
+    private val pagePrinter: PagePrinter,
 ) : ViewModel() {
 
     /** whether the server has settings for single pages, known after the first answer */
@@ -233,7 +238,8 @@ internal class CodeEditorViewModel @Inject constructor(
     /** staging the files of the image picker; cancelling it ends it, and nothing is inserted */
     private var uploadJob: Job? = null
 
-    private val _navigationEvents = Channel<NavigationRequest>(Channel.BUFFERED)
+    // a page to print that no screen took any more is closed, with what loads its images
+    private val _navigationEvents = Channel<NavigationRequest>(Channel.BUFFERED) { (it as? NavigationRequest.Print)?.page?.close() }
     internal val navigationEvents = _navigationEvents.receiveAsFlow()
 
     /** rename, move and delete of this page, the same dialogs as in the file browser */
@@ -252,6 +258,7 @@ internal class CodeEditorViewModel @Inject constructor(
         onDeleted = { _navigationEvents.send(NavigationRequest.Close) },
         pins = pinActions,
         audiences = feedAudienceActions,
+        print = { onPrintClicked() },
     )
 
     /**
@@ -296,6 +303,8 @@ internal class CodeEditorViewModel @Inject constructor(
 
     init {
         addCloseable(editorResources)
+        // closes the pages to print in it, see [_navigationEvents]
+        addCloseable { _navigationEvents.cancel() }
     }
 
     /** every new value asks the backend again who wrote what, once the text has settled */
@@ -886,6 +895,7 @@ internal class CodeEditorViewModel @Inject constructor(
             }
             is TopAppBarAction.CodeEditor.ShowInBrowserAction -> onOpenInBrowserClicked()
             is TopAppBarAction.CodeEditor.ShareLinkAction -> onShareLinkClicked()
+            is TopAppBarAction.CodeEditor.PrintAction -> onPrintClicked()
             is TopAppBarAction.CodeEditor.MoreAction,
             is TopAppBarAction.CodeEditor.MenuDivider -> Unit
             is TopAppBarAction.CodeEditor.RenameAction -> onItemAction(ItemAction.Rename)
@@ -1412,6 +1422,37 @@ internal class CodeEditorViewModel @Inject constructor(
         if (restoreViewEnabled()) dataRepository.saveView(documentId, view)
     }
 
+    /** whether a print of this page is loading, so that a second tap does not print it twice */
+    private var printLoading = false
+
+    /** the page as the editor shows it, also the last seconds of typing that the stored copies do not have yet */
+    private suspend fun onPrintClicked() {
+        val documentId = session.documentId.value ?: return
+        if (printLoading || pagePrinter.isPrinting(documentId)) return
+        printLoading = true
+        try {
+            printDocument(documentId)
+        } finally {
+            printLoading = false
+        }
+    }
+
+    private suspend fun printDocument(documentId: String) {
+        val state = uiState.value
+        val showsText = !state.loading && !state.isNoOfflineVersionVisible
+        when (
+            val outcome = printPage(
+                documentId = documentId,
+                tree = wikiTreeHolder.tree.value,
+                liveText = editorText.text.takeIf { showsText },
+                liveTitle = state.shownTitle.takeIf { showsText },
+            )
+        ) {
+            is PrintPageUseCase.Outcome.Ready -> _navigationEvents.send(NavigationRequest.Print(outcome.page))
+            is PrintPageUseCase.Outcome.Failed -> showMessage(context.getString(outcome.message))
+        }
+    }
+
     private suspend fun onShareLinkClicked() {
         val documentId = session.documentId.value ?: return
         try {
@@ -1805,6 +1846,9 @@ internal class CodeEditorViewModel @Inject constructor(
         data class ShareLink(val link: String) : NavigationRequest {
             override fun toString() = "ShareLink"
         }
+
+        /** prints [page] with the system dialog, which needs the activity; the printer closes the page */
+        data class Print(val page: PrintPage) : NavigationRequest
     }
 
     sealed class CodeEditorFabId {

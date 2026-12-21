@@ -41,6 +41,9 @@ class PreviewFileCache @Inject constructor(
         }
     }
 
+    /** the content of the resource if it is in memory already, without a download */
+    fun peek(resource: ResourceData): ByteArray? = cache.get("${resource.id}@${resource.modtime.time}")
+
     /** keeps the bytes of a file that was just uploaded, so the preview does not download them again */
     fun put(resourceId: String, modtime: java.util.Date, bytes: ByteArray) {
         if (bytes.size <= MAX_BYTES / 4) cache.put("$resourceId@${modtime.time}", bytes)

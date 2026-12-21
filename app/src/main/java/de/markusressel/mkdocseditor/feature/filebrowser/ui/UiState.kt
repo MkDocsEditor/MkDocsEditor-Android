@@ -343,4 +343,7 @@ internal sealed interface BrowserMessage {
 
     /** a move failed after its dialog was closed */
     data class MoveFailed(val name: String, @param:StringRes val reason: Int) : BrowserMessage
+
+    /** a message that needs nothing filled in */
+    data class Text(@param:StringRes val text: Int) : BrowserMessage
 }

@@ -20,14 +20,17 @@ commit="$(git -C "$work" rev-parse HEAD)"
     npm run check:preview
 )
 
-cp "$work/dist-preview/mkdocs-renderer.js" "$work/dist-preview/mkdocs-renderer.css" "$assets/"
+# the print stylesheet (with its fonts inlined) is loaded only by the print template
+cp "$work/dist-preview/mkdocs-renderer.js" "$work/dist-preview/mkdocs-renderer.css" \
+    "$work/dist-preview/mkdocs-renderer-print.css" "$assets/"
 echo "$commit" > "$assets/mkdocs-renderer.version"
 
 # the bundle does not carry every licence text, and the app has to ship them
 notices="$assets/mkdocs-renderer-notices.txt"
 : > "$notices"
 for package in markdown-it markdown-it-attrs markdown-it-deflist markdown-it-footnote markdown-it-mark \
-    markdown-it-task-lists entities linkify-it mdurl punycode.js uc.micro highlight.js dompurify js-yaml; do
+    markdown-it-task-lists entities linkify-it mdurl punycode.js uc.micro highlight.js dompurify js-yaml \
+    @fontsource/noto-sans @fontsource/noto-sans-mono; do
     dir="$work/node_modules/$package"
     version="$(node -p "require('$dir/package.json').version")"
     license="$(find "$dir" -maxdepth 1 -iname 'licen[cs]e*' | sort | head -n 1)"

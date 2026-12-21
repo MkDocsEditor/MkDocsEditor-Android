@@ -13,6 +13,8 @@ internal sealed interface TopAppBarAction {
     sealed interface CodeEditor : TopAppBarAction {
         data object ShowInBrowserAction : CodeEditor
         data object ShareLinkAction : CodeEditor
+        /** "Print / save as PDF…" */
+        data object PrintAction : CodeEditor
         /**
          * A menu with the actions that are not in the bar, so that a short title still fits
          *

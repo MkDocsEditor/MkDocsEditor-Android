@@ -11,19 +11,24 @@ internal class GetDocumentUrlUseCase @Inject constructor(
     suspend operator fun invoke(
         backendConfig: BackendConfig,
         entity: DocumentEntity,
-    ): String? {
+    ): String? = pageUrl(backendConfig, entity.url)
+
+    /**
+     * @param pagePath url encoded already, and where MkDocs serves the page: "" for the start page, "Foo/" for
+     * Foo/index.md
+     */
+    fun pageUrl(backendConfig: BackendConfig, pagePath: String): String? = wikiUrl(backendConfig)?.let { it + pagePath }
+
+    /** the address of the published wiki, ending with `/`; null without one in the settings */
+    fun wikiUrl(backendConfig: BackendConfig): String? {
         val mkdDocsWebConfig = backendConfig.mkDocsWebConfig
         val domain = mkdDocsWebConfig?.domain?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: return null
         val protocol = when (mkdDocsWebConfig.useSsl) {
             true -> "https"
             else -> "http"
         }
-
-        // url encoded already, and where MkDocs serves the page: "" for the start page, "Foo/" for Foo/index.md
-        val pagePath = entity.url
-
         // no credentials: the wiki accepts the session of the web client and sends others to its login
-        return "$protocol://${hostWithPort(domain, mkdDocsWebConfig.port, mkdDocsWebConfig.useSsl)}${sitePath(domain)}$pagePath"
+        return "$protocol://${hostWithPort(domain, mkdDocsWebConfig.port, mkdDocsWebConfig.useSsl)}${sitePath(domain)}"
     }
 }
 

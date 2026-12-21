@@ -24,4 +24,6 @@ data class ResourceModel(
      * only compared, never read. Only on models, from servers with model previews.
      */
     val modelRevision: String? = null,
+    /** whether `GET /resource/{id}/thumbnail/` works for the file; null from servers that don't say */
+    val thumbnail: Boolean? = null,
 )

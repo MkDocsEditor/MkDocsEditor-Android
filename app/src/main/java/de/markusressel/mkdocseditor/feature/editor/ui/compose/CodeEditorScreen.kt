@@ -4,8 +4,12 @@ import de.markusressel.mkdocseditor.feature.resource.ui.compose.ResourceScreen
 import de.markusressel.mkdocseditor.feature.editor.domain.ChangeLocation
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.ItemDialogs
 import android.content.Intent
+import de.markusressel.mkdocseditor.feature.print.ui.printPage
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -66,6 +70,8 @@ internal data class CodeEditorScreen(
     override fun Content() {
         val navigator = LocalNavigator.currentOrThrow
         val context = LocalContext.current
+        // the print asks about missing images in a dialog of the app theme
+        val darkTheme by rememberUpdatedState(MaterialTheme.colorScheme.background.luminance() < 0.5f)
 
         val viewModel = getViewModel<CodeEditorViewModel>()
         val uiState by viewModel.uiState.collectAsState()
@@ -139,6 +145,8 @@ internal data class CodeEditorScreen(
                         val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, request.link)
                         context.startActivity(Intent.createChooser(intent, null))
                     }
+
+                    is CodeEditorViewModel.NavigationRequest.Print -> printPage(context, request.page, darkTheme)
                 }
             }
         }

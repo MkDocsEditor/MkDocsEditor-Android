@@ -7,6 +7,8 @@ import de.markusressel.mkdocseditor.feature.uploads.ui.pendingPlaceholder
 import de.markusressel.mkdocseditor.feature.model.domain.ModelStills
 import de.markusressel.mkdocseditor.feature.model.domain.isModel
 import android.util.LruCache
+import com.github.ajalt.timberkt.Timber
+import de.markusressel.mkdocseditor.feature.print.domain.PrintPictures
 import android.webkit.MimeTypeMap
 import android.webkit.WebResourceResponse
 import androidx.compose.ui.graphics.ImageBitmap
@@ -42,7 +44,7 @@ private const val THUMBNAIL_CACHE_SIZE = 200
  * What the pickers and the preview show from other pages and files, for one screen. Its ViewModel closes it.
  */
 internal class EditorResources @Inject constructor(
-    restClient: IMkDocsRestClient,
+    private val restClient: IMkDocsRestClient,
     localDocumentStore: LocalDocumentStore,
     private val previewFileCache: PreviewFileCache,
     private val modelStills: ModelStills,
@@ -88,13 +90,20 @@ internal class EditorResources @Inject constructor(
      *
      * @param tree the tree with the files on their way to the server
      * @param pending those files as they are now: the tree is not built again for each chunk that arrives
+     * @param forPrint for a print (`docs/pdf.md` of the backend, section 4): large photos come as their 1024 px
+     * thumbnail, 3D models as a still of the same size, see [PrintPictures]
+     * @param sameServer for a print: whether its server is still the selected one; nothing loads after a switch
      * @param pendingLabel the text of the placeholder of someone else's file, and of the mark of an own rejected one
      */
     fun previewResourceLoader(
         tree: StateFlow<WikiTree?>,
         pending: StateFlow<List<PendingFile>> = MutableStateFlow(emptyList()),
+        forPrint: Boolean = false,
+        sameServer: suspend () -> Boolean = { true },
         pendingLabel: (PendingFile) -> String = { "" },
     ) = object : PreviewResourceLoader {
+        private val printPictures = if (forPrint) printPictures(sameServer) else null
+
         override val modelGeneration = tree.map { modelVersionsOf(it) }.distinctUntilChanged().withIndex().map { it.index }
 
         // an own file that reached the server leaves the pending ones before the tree has it: the page keeps the image
@@ -120,8 +129,12 @@ internal class EditorResources @Inject constructor(
             }
             if (isModel(resource.name)) {
                 // a PNG rendered by the server; without one the preview shows a tile, and a tap opens the model on its page
-                val still = runBlocking { modelStills.get(resource) } ?: return null
+                val still = runBlocking { printPictures?.still(resource) ?: modelStills.get(resource) } ?: return null
                 return WebResourceResponse("image/png", null, still.inputStream())
+            }
+            printPictures?.let { pictures ->
+                val picture = runBlocking { pictures.image(resource) } ?: return null
+                return WebResourceResponse(picture.mimeType ?: mimeTypeOf(resource.name), null, picture.bytes.inputStream())
             }
             val bytes = runBlocking { previewFileCache.get(resource) } ?: return null
             return WebResourceResponse(mimeTypeOf(resource.name), null, bytes.inputStream())
@@ -140,6 +153,22 @@ internal class EditorResources @Inject constructor(
             return WebResourceResponse(mimeTypeOf(file.name), null, bytes.inputStream())
         }
     }
+
+    private fun printPictures(sameServer: suspend () -> Boolean) = PrintPictures(
+        thumbnail = { resource, size ->
+            restClient.getResourceThumbnail(resource.id, size).fold(
+                success = { it.bytes },
+                failure = { e ->
+                    Timber.w(e) { "No thumbnail of ${resource.id} for the print, taking what the preview shows" }
+                    null
+                },
+            )
+        },
+        inMemory = previewFileCache::peek,
+        original = previewFileCache::get,
+        previewStill = { modelStills.get(it) },
+        sameServer = sameServer,
+    )
 
     private fun mimeTypeOf(name: String): String =
         MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"

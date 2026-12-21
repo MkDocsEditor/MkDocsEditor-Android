@@ -2,7 +2,11 @@ package de.markusressel.mkdocseditor.feature.filebrowser.ui.compose
 
 import de.markusressel.mkdocseditor.feature.uploads.ui.compose.UploadsScreen
 import android.widget.Toast
+import de.markusressel.mkdocseditor.feature.print.ui.printPage
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -35,6 +39,8 @@ object FileBrowserScreen : Screen {
     @Composable
     override fun Content() {
         val context = LocalContext.current
+        // the print asks about missing images in a dialog of the app theme
+        val darkTheme by rememberUpdatedState(MaterialTheme.colorScheme.background.luminance() < 0.5f)
         val navigator = LocalNavigator.currentOrThrow
 
         val viewModel = getViewModel<FileBrowserViewModel>()
@@ -75,6 +81,8 @@ object FileBrowserScreen : Screen {
                     is FileBrowserEvent.OpenResourceSelection -> {
                         navigator.push(FilePickerScreen())
                     }
+
+                    is FileBrowserEvent.Print -> printPage(context, event.page, darkTheme)
 
                     is FileBrowserEvent.Toast -> {
                         Toast.makeText(context, event.message.text(context), Toast.LENGTH_SHORT).show()
