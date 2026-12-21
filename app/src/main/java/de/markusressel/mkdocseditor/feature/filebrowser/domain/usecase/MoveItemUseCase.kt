@@ -1,6 +1,5 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase
 
-import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import androidx.annotation.StringRes
 import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.feature.common.ui.userMessage
@@ -55,16 +54,10 @@ sealed interface MoveOutcome {
  * right away (docs/references.md section 7 of the backend).
  */
 @Singleton
-internal class MoveItemUseCase(
+internal class MoveItemUseCase @Inject constructor(
     private val restClient: IMkDocsRestClient,
     private val localDocumentStore: LocalDocumentStore,
-    /** whether the wiki has an item at a path; null when that is not known */
-    private val treeHas: suspend (path: String) -> Boolean? = { null },
 ) {
-    @Inject
-    constructor(restClient: IMkDocsRestClient, localDocumentStore: LocalDocumentStore, loadWikiTree: LoadWikiTreeUseCase) :
-        this(restClient, localDocumentStore, { path -> loadWikiTree()?.let { it.itemAt(path) != null } })
-
     /**
      * @param parentId the target section, null to rename in place
      * @param name the new name (documents without `.md`), null to keep it
@@ -82,32 +75,8 @@ internal class MoveItemUseCase(
                 if (!result.dryRun) followWithLocalCopies(result)
                 MoveOutcome.Done(result)
             },
-            failure = { error -> reservedOrTaken(failure(error)) },
+            failure = { error -> failure(error) },
         )
-    }
-
-    /**
-     * The backend answers `exists` both for a path that is taken and for one a file on its way holds (or the folder
-     * such a file needs). Its list of reservations tells them apart, so the user learns why the path is not free.
-     */
-    private suspend fun reservedOrTaken(failed: MoveOutcome.Failed): MoveOutcome.Failed {
-        val path = failed.path?.takeIf { failed.reason == MoveOutcome.Failed.EXISTS } ?: return failed
-        // the backend checks for an item on disk first: a folder that is there and holds a pending file is taken
-        // TODO use `details.reserved` of the backend once B3 is deployed, and drop this guess and the request below
-        if (treeHas(path) == true) return failed
-        val reservations = restClient.listReservations().fold(
-            success = { it },
-            failure = { error ->
-                Timber.w(error, "Could not read the reservations to explain a taken path")
-                return failed
-            },
-        )
-        val reserved = reservations.any { reservation ->
-            val reservedPath = reservation.path
-            reservation.state in PENDING_STATES && reservedPath != null &&
-                (reservedPath == path || reservedPath.startsWith("$path/"))
-        }
-        return if (reserved) failed.copy(reason = MoveOutcome.Failed.RESERVED) else failed
     }
 
     /**
@@ -140,17 +109,20 @@ internal class MoveItemUseCase(
         fun failure(error: FuelError): MoveOutcome.Failed {
             val status = error.response.statusCode.takeIf { it > 0 }
             val body = ApiErrorModel.parse(error.response.data)
+            val reason = body?.details?.reason?.takeIf { it.isNotEmpty() }
             return MoveOutcome.Failed(
                 status = status,
-                reason = if (error.isUnsupportedEndpoint()) MoveOutcome.Failed.UNSUPPORTED else body?.details?.reason?.takeIf { it.isNotEmpty() },
+                reason = when {
+                    error.isUnsupportedEndpoint() -> MoveOutcome.Failed.UNSUPPORTED
+                    // the backend tells a path a pending file holds from one an item takes
+                    reason == MoveOutcome.Failed.EXISTS && body?.details?.reserved == true -> MoveOutcome.Failed.RESERVED
+                    else -> reason
+                },
                 message = body?.message.orEmpty(),
                 fallback = error.userMessage(),
                 path = body?.details?.path?.takeIf { it.isNotEmpty() },
             )
         }
-
-        /** the states in which a reservation holds its path on the server */
-        private val PENDING_STATES = setOf(ReservationState.REGISTERED, ReservationState.RECEIVING)
     }
 }
 

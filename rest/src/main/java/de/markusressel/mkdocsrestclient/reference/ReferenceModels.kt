@@ -191,6 +191,11 @@ data class ApiErrorDetailsModel(
     val path: String? = null,
     /** the bytes of an upload the server has, when a chunk did not start there (docs/offline-resources.md) */
     val received: Long? = null,
+    /**
+     * with `reason: exists`: a file on its way to the server holds the path, or the folder such a file needs; absent
+     * when an item is there (docs/offline-resources.md section 9)
+     */
+    val reserved: Boolean? = null,
 )
 
 /**

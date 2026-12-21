@@ -197,4 +197,5 @@ internal fun BrowserMessage.text(context: Context): String = when (this) {
     is BrowserMessage.Moved -> context.resources.getQuantityString(R.plurals.moved_to, documents, newPath, documents)
     is BrowserMessage.MoveFailed -> context.getString(R.string.move_failed_later, name, context.getString(reason))
     is BrowserMessage.Text -> context.getString(text)
+    is BrowserMessage.PathReserved -> context.getString(R.string.move_error_reserved, path)
 }

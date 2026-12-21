@@ -26,6 +26,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.serialization.saved
 import androidx.lifecycle.viewModelScope
 import com.github.ajalt.timberkt.Timber
+import com.github.kittinunf.fuel.core.FuelError
 import dagger.hilt.android.lifecycle.HiltViewModel
 import de.markusressel.mkdocseditor.auth.domain.AuthRepository
 import de.markusressel.mkdocseditor.event.BusEvent
@@ -476,6 +477,15 @@ internal class FileBrowserViewModel @Inject constructor(
     }
 
     private suspend fun createItem(dialog: DialogState.CreateItem, name: String) = reportingErrors {
+        try {
+            createItemOnServer(dialog, name)
+        } catch (e: FuelError) {
+            // a name that is taken, or held by a file on its way, says so; anything else is an error of the screen
+            _events.send(FileBrowserEvent.Toast(createConflictMessage(e) ?: throw e))
+        }
+    }
+
+    private suspend fun createItemOnServer(dialog: DialogState.CreateItem, name: String) {
         when (dialog.kind) {
             NewItemKind.Section -> {
                 createNewSectionUseCase(name, dialog.sectionId)
