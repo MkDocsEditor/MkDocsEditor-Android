@@ -3,7 +3,6 @@ package de.markusressel.mkdocseditor.storage
 import com.github.ajalt.timberkt.Timber
 import de.markusressel.mkdocsrestclient.reference.LinkedResourceModel
 import kotlinx.coroutines.CancellationException
-import java.io.IOException
 
 /** How a prefetch run ended */
 enum class PrefetchOutcome {
@@ -77,10 +76,13 @@ class PrefetchResources(
                     is ResourceVariant.Original -> downloadOriginal(resource, incoming)
                     is ResourceVariant.Still -> incoming.writeBytes(downloadStill(resource, variant.sizePx))
                 }
-                if (variant is ResourceVariant.Original && incoming.length() != resource.filesize) {
-                    throw IOException("Received ${incoming.length()} of ${resource.filesize} bytes")
-                }
                 failuresInARow = 0
+                // complete, as the server announced it, but not the size of the list: the file changed since, and
+                // this is not the version of the list. The next run takes the new one.
+                if (variant is ResourceVariant.Original && incoming.length() != resource.filesize) {
+                    Timber.i { "${resource.path ?: resource.id} changed on the server meanwhile, not kept" }
+                    continue
+                }
                 if (!stillSelected()) return PrefetchOutcome.Skipped
                 keep += key
                 files.moveIn(

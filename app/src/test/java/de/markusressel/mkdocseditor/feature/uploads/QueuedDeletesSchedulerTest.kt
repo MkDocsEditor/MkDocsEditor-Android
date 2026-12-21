@@ -16,6 +16,7 @@ import kotlinx.coroutines.test.runTest
 import java.util.Date
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class QueuedDeletesSchedulerTest {
@@ -25,7 +26,7 @@ class QueuedDeletesSchedulerTest {
     // the check for waiting deletes runs on Dispatchers.IO
     private val enqueued = java.util.concurrent.CopyOnWriteArrayList<ExistingWorkPolicy>()
     private val retriggers = MutableSharedFlow<Unit>()
-    private val scheduler = QueuedDeletesScheduler(store, owner = { anna }, work = { enqueued += it }, retriggers = retriggers)
+    private val scheduler = QueuedDeletesScheduler(store, owner = { anna }, work = { policy, delay -> enqueued += policy.also { assertEquals(0, delay) } }, retriggers = retriggers)
 
     private fun delete(resourceId: String) = QueuedDelete(
         owner = anna, resourceId = resourceId, path = "$resourceId.jpg", name = "$resourceId.jpg", sha256 = null,
@@ -45,6 +46,7 @@ class QueuedDeletesSchedulerTest {
 
         store.add(delete("r2"))
         assertEquals(2, enqueued.size)
+        assertTrue(enqueued.all { it == ExistingWorkPolicy.APPEND_OR_REPLACE }, "a new trigger must not cancel a running run")
 
         // the user deletes it anyway: due again
         store.update(first) { it.deletedAnyway() }

@@ -99,6 +99,8 @@ class ResourceFiles(
         try {
             synchronized(lock) {
                 if (root.absolutePath in removed) return null
+                // deleted on the server while it downloaded
+                if (id in dropped[root.absolutePath].orEmpty()) return null
                 val directory = target.parentFile!!
                 directory.mkdirs()
                 val sizeBefore = if (target.isFile) target.length() else 0L
@@ -181,8 +183,9 @@ class ResourceFiles(
         current <= budgetBytes
     }
 
-    /** drops every version of a file kept, after it was deleted on the server */
+    /** drops every version of a file kept, after it was deleted on the server; a download that ends later is not kept */
     fun drop(id: String) = synchronized(lock) {
+        dropped.getOrPut(root.absolutePath) { ConcurrentHashMap.newKeySet() } += id
         root.listFiles { file -> file.isDirectory && file.name.startsWith("$id@") }.orEmpty().forEach { version ->
             val size = sizeOf(version)
             if (version.deleteRecursively()) {
@@ -253,6 +256,9 @@ class ResourceFiles(
 
         private val locks = ConcurrentHashMap<String, Any>()
         private val removed = ConcurrentHashMap.newKeySet<String>()
+
+        /** per directory, the ids of files deleted on the server; ids are never given again */
+        private val dropped = ConcurrentHashMap<String, MutableSet<String>>()
 
         /** the directory of a version; ids are at most 64 characters of `[0-9a-z-]` (docs/stable-ids.md) */
         fun keyOf(id: String, modtime: Date): String = "$id@${modtime.time}"

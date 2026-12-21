@@ -11,6 +11,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteState
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteStore
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.feature.uploads.domain.HashedFile
 import de.markusressel.mkdocseditor.feature.uploads.domain.QueueDelete
 import de.markusressel.mkdocseditor.feature.uploads.domain.QueuedDeleteActions
 import de.markusressel.mkdocseditor.feature.uploads.domain.QueuedDeleteApi
@@ -31,6 +32,7 @@ import java.util.Date
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -89,13 +91,20 @@ class QueuedDeletesTest {
         var answers = ArrayDeque<Result<ConditionalDeleteAnswer, FuelError>>()
         val deletes = mutableListOf<String>()
         var hashed = 0
+        /** the bytes downloaded, null for the size of the file */
+        var length: Long? = null
+        /** runs while the links are read, and while the file downloads */
+        var duringBacklinks: () -> Unit = {}
+        var duringDownload: () -> Unit = {}
 
-        override suspend fun backlinks(resourceId: String) = links
+        override suspend fun backlinks(resourceId: String) = links.also { duringBacklinks() }
         override suspend fun resource(resourceId: String): Result<ResourceModel, FuelError> =
             Result.success(ResourceModel(type = "resource", id = resourceId, name = "x.jpg", filesize = filesize, modtime = modtime))
-        override suspend fun sha256(resourceId: String): Result<String, FuelError> {
+        override suspend fun sha256(resourceId: String): Result<HashedFile, FuelError> {
             hashed++
-            return Result.success(hash)
+            val result = HashedFile(hash, length ?: filesize)
+            duringDownload()
+            return Result.success(result)
         }
         override suspend fun deleteIf(resourceId: String, sha256: String): Result<ConditionalDeleteAnswer, FuelError> {
             deletes += sha256
@@ -124,7 +133,7 @@ class QueuedDeletesTest {
     fun `the version the user saw goes, with its hash, and its kept copy with it`() = runTest {
         queue()
 
-        assertEquals(QueuedDeletesOutcome.Done, send.run())
+        assertIs<QueuedDeletesOutcome.Done>(send.run())
 
         assertEquals(listOf(seenHash), api.deletes)
         assertTrue(store.all.isEmpty())
@@ -157,7 +166,7 @@ class QueuedDeletesTest {
         assertEquals(QueuedDeleteState.MoreLinks, kept.state)
         assertEquals(listOf(LinkingSource("added-meanwhile", "added-meanwhile.md")), kept.newPages)
 
-        QueuedDeleteActions(store, owner = { anna }) {}.deleteAnyway(id)
+        QueuedDeleteActions(store, owner = { anna }).deleteAnyway(id)
         send.run()
         assertEquals(listOf(seenHash), api.deletes)
         assertTrue(store.all.isEmpty())
@@ -196,7 +205,7 @@ class QueuedDeletesTest {
         assertEquals(QueuedDeleteState.Changed, changed.state)
         assertEquals(FileVersion(Date(9), 12), changed.currentVersion)
 
-        QueuedDeleteActions(store, owner = { anna }) {}.deleteAnyway(id)
+        QueuedDeleteActions(store, owner = { anna }).deleteAnyway(id)
         api.hash = otherHash
         send.run()
 
@@ -209,7 +218,7 @@ class QueuedDeletesTest {
         val id = queue(sha256 = null)
         api.modtime = Date(9)
         send.run()
-        QueuedDeleteActions(store, owner = { anna }) {}.deleteAnyway(id)
+        QueuedDeleteActions(store, owner = { anna }).deleteAnyway(id)
 
         api.modtime = Date(11)
         send.run()
@@ -227,7 +236,7 @@ class QueuedDeletesTest {
         assertEquals(QueuedDeleteState.Changed, store.get(id)!!.state)
         assertEquals(otherHash, store.get(id)!!.currentSha256)
 
-        QueuedDeleteActions(store, owner = { anna }) {}.deleteAnyway(id)
+        QueuedDeleteActions(store, owner = { anna }).deleteAnyway(id)
         send.run()
 
         assertEquals(listOf(seenHash, otherHash), api.deletes)
@@ -243,7 +252,7 @@ class QueuedDeletesTest {
         assertEquals(listOf(seenHash), api.deletes, "asked once, then it waits for the user")
         assertEquals(QueuedDeleteState.Changed, store.get(id)!!.state)
 
-        QueuedDeleteActions(store, owner = { anna }) {}.deleteAnyway(id)
+        QueuedDeleteActions(store, owner = { anna }).deleteAnyway(id)
         assertTrue(store.get(id)!!.anyVersion)
         api.hash = otherHash
         api.modtime = Date(9)
@@ -258,7 +267,7 @@ class QueuedDeletesTest {
         val id = queue()
         api.links = Result.success(listOf(page("p1"), page("p2")))
         send.run()
-        QueuedDeleteActions(store, owner = { anna }) {}.deleteAnyway(id)
+        QueuedDeleteActions(store, owner = { anna }).deleteAnyway(id)
         assertEquals(listOf("p1", "p2"), store.get(id)!!.seenPages)
 
         api.links = Result.success(listOf(page("p1"), page("p2"), page("p3")))
@@ -279,8 +288,74 @@ class QueuedDeletesTest {
         assertEquals(0, store.get(id)!!.failures)
 
         api.links = Result.error(httpError(404))
-        assertEquals(QueuedDeletesOutcome.Done, send.run())
+        assertIs<QueuedDeletesOutcome.Done>(send.run())
         assertTrue(store.all.isEmpty())
+    }
+
+    @Test
+    fun `a delete cancelled during the run is not sent`() = runTest {
+        val id = queue()
+        // "Cancel delete" on the uploads screen
+        api.duringBacklinks = { store.remove(id) }
+
+        send.run()
+
+        assertTrue(api.deletes.isEmpty())
+        assertTrue(store.all.isEmpty())
+    }
+
+    @Test
+    fun `a delete cancelled while an earlier one was sent is skipped`() = runTest {
+        val first = queue()
+        val second = store.add(store.get(first)!!.copy(id = 0, resourceId = "r2", createdAt = now + 1))
+        var calls = 0
+        api.duringBacklinks = { if (++calls == 1) store.remove(second) }
+
+        send.run()
+
+        assertEquals(1, calls, "the second one was not even looked at")
+        assertEquals(listOf(seenHash), api.deletes)
+    }
+
+    @Test
+    fun `without the bytes, a file replaced while it downloaded is not deleted`() = runTest {
+        val id = queue(sha256 = null)
+        api.duringDownload = { api.modtime = Date(9) }
+
+        send.run()
+
+        assertTrue(api.deletes.isEmpty(), "the hash may be of a version the user never saw")
+        assertEquals(QueuedDeleteState.Changed, store.get(id)!!.state)
+        assertEquals(FileVersion(Date(9), 10), store.get(id)!!.currentVersion)
+    }
+
+    @Test
+    fun `without the bytes, a download of another length is not deleted`() = runTest {
+        val id = queue(sha256 = null)
+        api.length = 11
+
+        send.run()
+
+        assertTrue(api.deletes.isEmpty())
+        assertEquals(QueuedDeleteState.Changed, store.get(id)!!.state)
+    }
+
+    @Test
+    fun `a run tells when the earliest delete waiting after an error is due`() = runTest {
+        val id = queue()
+        api.answers += Result.success(ConditionalDeleteAnswer.Failed(500))
+
+        val outcome = assertIs<QueuedDeletesOutcome.Done>(send.run())
+
+        assertEquals(store.get(id)!!.retryAt, outcome.nextDueAt)
+        assertTrue(outcome.nextDueAt!! > now)
+    }
+
+    @Test
+    fun `a run with nothing left to wait for needs no other`() = runTest {
+        queue()
+
+        assertEquals(QueuedDeletesOutcome.Done(nextDueAt = null), send.run())
     }
 
     @Test
@@ -311,7 +386,7 @@ class QueuedDeletesTest {
     fun `keeping gives the delete up, and the list holds only the own account`() = runTest {
         queue(owner = ben)
         val id = queue()
-        val actions = QueuedDeleteActions(store, owner = { anna }) {}
+        val actions = QueuedDeleteActions(store, owner = { anna })
 
         assertEquals(listOf(id), actions.deletes.first().map { it.id })
         actions.keep(id)

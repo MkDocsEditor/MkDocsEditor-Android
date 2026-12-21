@@ -85,20 +85,27 @@ internal class QueueDelete(
 }
 
 /** How a run of [SendQueuedDeletes] ended */
-internal enum class QueuedDeletesOutcome {
-    /** every due delete got an answer */
-    Done,
+internal sealed interface QueuedDeletesOutcome {
+    /**
+     * every due delete got an answer
+     *
+     * @param nextDueAt when the earliest delete that waits after an error is due, null without one
+     */
+    data class Done(val nextDueAt: Long? = null) : QueuedDeletesOutcome
 
     /** no connection to the server: worth another try */
-    Unreachable,
+    data object Unreachable : QueuedDeletesOutcome
 }
+
+/** a file downloaded and hashed */
+internal data class HashedFile(val sha256: String, val length: Long)
 
 /** what [SendQueuedDeletes] needs from the server; a seam for the tests */
 internal interface QueuedDeleteApi {
     suspend fun backlinks(resourceId: String): Result<List<BacklinkModel>, FuelError>
     suspend fun resource(resourceId: String): Result<ResourceModel, FuelError>
     /** the hash of the file on the server now, streamed, so a file of any size never has to fit into memory */
-    suspend fun sha256(resourceId: String): Result<String, FuelError>
+    suspend fun sha256(resourceId: String): Result<HashedFile, FuelError>
     suspend fun deleteIf(resourceId: String, sha256: String): Result<ConditionalDeleteAnswer, FuelError>
 }
 
@@ -119,9 +126,11 @@ internal class SendQueuedDeletes(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     suspend fun run(): QueuedDeletesOutcome {
-        val current = owner() ?: return QueuedDeletesOutcome.Done
+        val current = owner() ?: return QueuedDeletesOutcome.Done()
         val due = withContext(Dispatchers.IO) { store.ofOwner(current) }.filter { it.isDue(now()) }
-        for (delete in due) {
+        for (listed in due) {
+            // the user may have cancelled it, or kept the file, while earlier ones were sent
+            val delete = stillQueued(listed) ?: continue
             val outcome = try {
                 send(delete)
             } catch (e: CancellationException) {
@@ -133,8 +142,16 @@ internal class SendQueuedDeletes(
             }
             if (outcome == Step.Unreachable) return QueuedDeletesOutcome.Unreachable
         }
-        return QueuedDeletesOutcome.Done
+        // those that wait after an error, and those queued during this run
+        val nextDueAt = withContext(Dispatchers.IO) { store.ofOwner(current) }
+            .filter { it.state == QueuedDeleteState.Queued }
+            .minOfOrNull { it.retryAt }
+        return QueuedDeletesOutcome.Done(nextDueAt)
     }
+
+    /** the record as it is now, null when it is gone or waits for the user */
+    private suspend fun stillQueued(delete: QueuedDelete): QueuedDelete? =
+        withContext(Dispatchers.IO) { store.get(delete.id) }?.takeIf { it.state == QueuedDeleteState.Queued }
 
     private enum class Step { Next, Unreachable }
 
@@ -164,12 +181,29 @@ internal class SendQueuedDeletes(
                 update(delete) { it.copy(state = QueuedDeleteState.Changed, currentVersion = version) }
                 return Step.Next
             }
-            api.sha256(delete.resourceId).fold(
+            val hashed = api.sha256(delete.resourceId).fold(
                 success = { it },
                 failure = { error -> return handleError(delete, error) },
             )
+            if (!delete.anyVersion) {
+                // replaced between the check and the download: the bytes hashed may be a version the user never saw
+                val after = api.resource(delete.resourceId).fold(
+                    success = { it },
+                    failure = { error -> return handleError(delete, error) },
+                )
+                val unchanged = hashed.length == delete.filesize &&
+                    after.modtime.time == delete.modtime.time && after.filesize == delete.filesize
+                if (!unchanged) {
+                    val version = FileVersion(after.modtime, after.filesize)
+                    update(delete) { it.copy(state = QueuedDeleteState.Changed, currentVersion = version) }
+                    return Step.Next
+                }
+            }
+            hashed.sha256
         }
 
+        // the last moment to give it up: the user may have cancelled it while the links and the version were checked
+        if (stillQueued(delete) == null) return Step.Next
         return api.deleteIf(delete.resourceId, sha256).fold(
             success = { answer ->
                 when (answer) {
@@ -217,12 +251,13 @@ internal class SendQueuedDeletes(
     }
 }
 
-/** The queued deletes of the selected server and account, and what the user does with them on the uploads screen */
+/**
+ * The queued deletes of the selected server and account, and what the user does with them on the uploads screen. A
+ * delete that goes to the server again is due again, which starts the work (see `QueuedDeletesScheduler`).
+ */
 internal class QueuedDeleteActions(
     private val store: QueuedDeleteStore,
     private val owner: suspend () -> UploadOwner?,
-    /** a delete goes to the server again */
-    private val onQueued: suspend () -> Unit,
 ) {
     @OptIn(ExperimentalCoroutinesApi::class)
     val deletes: Flow<List<QueuedDelete>> = store.changes.mapLatest { list ->
@@ -232,8 +267,7 @@ internal class QueuedDeleteActions(
 
     /** deletes the version on the server now, with the pages that link to it now */
     suspend fun deleteAnyway(id: Long) {
-        withContext(Dispatchers.IO) { store.update(id) { it.deletedAnyway() } } ?: return
-        onQueued()
+        withContext(Dispatchers.IO) { store.update(id) { it.deletedAnyway() } }
     }
 
     /** keeps the file on the server: the delete is given up */

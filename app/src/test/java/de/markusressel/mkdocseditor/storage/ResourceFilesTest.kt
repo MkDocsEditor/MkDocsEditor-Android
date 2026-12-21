@@ -7,6 +7,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ResourceFilesTest {
@@ -160,6 +161,9 @@ class ResourceFilesTest {
         assertFalse(files.has("gone", Date(1), original("g.jpg")))
         assertTrue(files.has("gone-too", Date(1), original("t.jpg")), "an id that starts the same stays")
         assertEquals(7, files.totalBytes())
+
+        assertNull(files.write("gone", Date(1), original("g.jpg"), ByteArray(10), shown = now), "a download that ends afterwards")
+        assertFalse(files.has("gone", Date(1), original("g.jpg")))
     }
 
     @Test

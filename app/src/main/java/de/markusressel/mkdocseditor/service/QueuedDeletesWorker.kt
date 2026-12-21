@@ -35,11 +35,16 @@ internal class QueuedDeletesWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted workerParams: WorkerParameters,
     private val send: SendQueuedDeletes,
+    private val work: DeleteWork,
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result = try {
-        when (send.run()) {
-            QueuedDeletesOutcome.Done -> Result.success()
+        when (val outcome = send.run()) {
+            is QueuedDeletesOutcome.Done -> {
+                // a delete that waits after an error: a run when it is due, after this one
+                outcome.nextDueAt?.let { work.enqueue(ExistingWorkPolicy.APPEND_OR_REPLACE, delayUntil(it)) }
+                Result.success()
+            }
             QueuedDeletesOutcome.Unreachable -> Result.retry()
         }
     } catch (e: CancellationException) {
@@ -52,14 +57,19 @@ internal class QueuedDeletesWorker @AssistedInject constructor(
 
 /** The unique work of the [QueuedDeletesWorker] */
 internal fun interface DeleteWork {
-    fun enqueue(policy: ExistingWorkPolicy)
+    /** @param delayMs how long the run waits before it starts */
+    fun enqueue(policy: ExistingWorkPolicy, delayMs: Long)
 }
+
+/** how long until [time], not less than nothing */
+internal fun delayUntil(time: Long, now: Long = System.currentTimeMillis()): Long = (time - now).coerceAtLeast(0)
 
 internal class WorkManagerDeleteWork @Inject constructor(
     @ApplicationContext private val context: Context,
 ) : DeleteWork {
-    override fun enqueue(policy: ExistingWorkPolicy) {
+    override fun enqueue(policy: ExistingWorkPolicy, delayMs: Long) {
         val request = OneTimeWorkRequestBuilder<QueuedDeletesWorker>()
+            .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.LINEAR, RETRY_DELAY_MINUTES, TimeUnit.MINUTES)
             .build()
@@ -85,23 +95,20 @@ internal class QueuedDeletesScheduler(
 ) {
     fun start(scope: CoroutineScope) {
         scope.launch {
-            // only for deletes new to the queue: the worker itself takes deletes out of it, and starting it again
-            // then would cancel its run
+            // only for deletes new to the queue: the worker itself takes deletes out of it, and needs no other run
+            // for that
             var known = emptySet<Long>()
             store.changes.map { list -> list.filter { it.isDue(Long.MAX_VALUE) }.mapTo(mutableSetOf()) { it.id } }
                 .distinctUntilChanged()
                 .collect { queued ->
-                    if ((queued - known).isNotEmpty()) work.enqueue(ExistingWorkPolicy.REPLACE)
+                    if ((queued - known).isNotEmpty()) work.enqueue(ExistingWorkPolicy.APPEND_OR_REPLACE, 0)
                     known = queued
                 }
         }
         scope.launch {
-            retriggers.collect { if (hasQueued()) work.enqueue(ExistingWorkPolicy.REPLACE) }
+            retriggers.collect { if (hasQueued()) work.enqueue(ExistingWorkPolicy.APPEND_OR_REPLACE, 0) }
         }
     }
-
-    /** the user deletes a file anyway: it goes now, not after the waiting time of earlier errors */
-    fun sendNow() = work.enqueue(ExistingWorkPolicy.REPLACE)
 
     private suspend fun hasQueued(): Boolean {
         val owner = owner() ?: return false

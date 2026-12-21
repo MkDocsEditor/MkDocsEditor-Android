@@ -15,6 +15,7 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.QueuedDeleteActions
 import de.markusressel.mkdocseditor.feature.uploads.domain.QueuedDeleteApi
 import de.markusressel.mkdocseditor.feature.uploads.domain.SendQueuedDeletes
 import de.markusressel.mkdocseditor.feature.uploads.domain.sha256Of
+import de.markusressel.mkdocseditor.feature.uploads.domain.HashedFile
 import com.github.ajalt.timberkt.Timber
 import com.github.kittinunf.fuel.core.FuelError
 import com.github.kittinunf.result.Result
@@ -136,10 +137,11 @@ internal object UploadsModule {
             override suspend fun backlinks(resourceId: String) =
                 restClient.getBacklinks(ItemType.RESOURCE, resourceId).map { it.backlinks }
             override suspend fun resource(resourceId: String) = restClient.getResource(resourceId)
-            override suspend fun sha256(resourceId: String): Result<String, FuelError> {
+            override suspend fun sha256(resourceId: String): Result<HashedFile, FuelError> {
                 val target = resourceStore.current().incoming()
                 try {
-                    return restClient.downloadResourceTo(resourceId, target).map { file -> file.inputStream().use(::sha256Of) }
+                    return restClient.downloadResourceTo(resourceId, target)
+                        .map { file -> HashedFile(file.inputStream().use(::sha256Of), file.length()) }
                 } finally {
                     if (target.exists() && !target.delete()) Timber.w { "Could not delete the download ${target.name}" }
                 }
@@ -171,6 +173,6 @@ internal object UploadsModule {
     )
 
     @Provides
-    fun provideQueuedDeleteActions(store: QueuedDeleteStore, owners: UploadOwners, scheduler: QueuedDeletesScheduler): QueuedDeleteActions =
-        QueuedDeleteActions(store, owner = { owners.current()?.owner }) { scheduler.sendNow() }
+    fun provideQueuedDeleteActions(store: QueuedDeleteStore, owners: UploadOwners): QueuedDeleteActions =
+        QueuedDeleteActions(store, owner = { owners.current()?.owner })
 }
