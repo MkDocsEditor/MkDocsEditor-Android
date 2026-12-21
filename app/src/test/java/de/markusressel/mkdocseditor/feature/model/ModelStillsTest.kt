@@ -53,11 +53,15 @@ class ModelStillsTest {
 
     private fun keyOf(resource: ResourceData) = "${resource.id}@${resource.modtime.time}"
 
-    private fun TestScope.stills() = ModelStills(
-        client, cache, backgroundScope, now = { now },
+    private var wiki: ModelStills.Source = ModelStills.Source(
+        wiki = "1/anna",
+        client = client,
         readKept = { kept[keyOf(it)] },
         keep = { resource, bytes -> kept[keyOf(resource)] = bytes },
     )
+
+    private fun TestScope.stills(cache: ModelCache = this@ModelStillsTest.cache) =
+        ModelStills({ wiki }, cache, backgroundScope, now = { now })
 
     private val scad = res("r-scad", "halter.scad")
     private val stl = res("r-stl", "halter.stl")
@@ -83,10 +87,10 @@ class ModelStillsTest {
         assertContentEquals(png, kept[keyOf(stl)])
 
         // the next app session: nothing in memory
-        cache.stills.remove("r-stl@${stl.modtime.time}")
+        cache.stills.remove("1/anna/r-stl@${stl.modtime.time}")
         answer = httpError(500)
         val sent = sentEtags.size
-        assertContentEquals(png, ModelStills(client, ModelCache(), backgroundScope, now = { now }, readKept = { kept[keyOf(it)] }).get(stl))
+        assertContentEquals(png, stills(ModelCache()).get(stl))
         assertEquals(sent, sentEtags.size)
     }
 
@@ -98,7 +102,7 @@ class ModelStillsTest {
 
         kept[keyOf(scad)] = png
         answer = httpError(-1)
-        assertContentEquals(png, ModelStills(client, ModelCache(), backgroundScope, now = { now }, readKept = { kept[keyOf(it)] }).get(scad))
+        assertContentEquals(png, stills(ModelCache()).get(scad))
     }
 
     @Test
@@ -187,5 +191,24 @@ class ModelStillsTest {
         runCurrent()
         assertContentEquals(png, stills.get(scad))
         assertEquals(1, sentEtags.size)
+    }
+
+    @Test
+    fun `a still that loads while another wiki is selected is kept in its own`() = runTest {
+        val other = mutableMapOf<String, ByteArray>()
+        val stills = stills()
+        gate = CompletableDeferred()
+        val first = async { stills.get(stl) }
+        runCurrent()
+
+        wiki = ModelStills.Source("2/anna", client, readKept = { other[keyOf(it)] }, keep = { resource, bytes -> other[keyOf(resource)] = bytes })
+        gate!!.complete(Unit)
+        assertContentEquals(png, first.await())
+
+        assertContentEquals(png, kept[keyOf(stl)])
+        assertEquals(emptyMap(), other)
+        // the file with the same id and time there is another one
+        answer = Result.success(newerPng)
+        assertContentEquals(newerPng, stills.get(stl))
     }
 }

@@ -53,7 +53,7 @@ data class HistoryScreen(
                 when (event) {
                     is HistoryEvent.OpenInEditor -> {
                         // the history usually opens from the editor of the document, which takes the change
-                        val open = navigator.items.editorOf(documentId)
+                        val open = navigator.items.editorOf(documentId, viewModel.backendId())
                         if (open != null) {
                             navigator.popUntil { it === open }
                             requests.handChange(MainNavigationRequests.EditorChange(open.key, event.change))

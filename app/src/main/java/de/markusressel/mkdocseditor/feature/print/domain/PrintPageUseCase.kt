@@ -4,15 +4,14 @@ import android.content.Context
 import androidx.annotation.StringRes
 import dagger.hilt.android.qualifiers.ApplicationContext
 import de.markusressel.mkdocseditor.R
-import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigUseCase
 import de.markusressel.mkdocseditor.feature.editor.domain.EditorResources
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.filebrowser.data.withPending
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.LoadWikiTreeUseCase
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFiles
 import de.markusressel.mkdocseditor.feature.uploads.ui.pendingLabel
-import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import javax.inject.Inject
 import javax.inject.Provider
@@ -23,10 +22,9 @@ import javax.inject.Provider
  */
 internal class PrintPageUseCase @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val textSource: PrintTextSource,
     private val loadWikiTree: LoadWikiTreeUseCase,
     private val pendingFiles: PendingFiles,
-    private val getCurrentBackendConfig: GetCurrentBackendConfigUseCase,
+    private val wikis: BoundWikis,
     private val editorResources: Provider<EditorResources>,
 ) {
     sealed interface Outcome {
@@ -47,15 +45,15 @@ internal class PrintPageUseCase @Inject constructor(
         liveTitle: String? = null,
     ): Outcome {
         // everything of the print comes from this server, also after a switch while it loads
-        val backendConfig = getCurrentBackendConfig()
-        val origin = backendConfig?.serverConfig?.let { AutomergeDocumentSyncManager.originOf(it.domain, it.port) }
+        val wiki = wikis.current() ?: return Outcome.Failed(R.string.error_no_backend)
+        val textSource = PrintTextSource.of(wiki)
         val baseTree = (tree?.takeIf { it.documentById(documentId) != null } ?: loadWikiTree())
             ?: return Outcome.Failed(R.string.print_page_unknown)
         // own files on their way print from their staged copies, others' as their placeholder
         val pending = pendingFiles.files
         val fullTree = baseTree.withPending(pending.value)
         val document = fullTree.documentById(documentId) ?: return Outcome.Failed(R.string.print_page_unknown)
-        val text = textSource.load(documentId, origin, liveText) ?: return Outcome.Failed(R.string.print_page_not_on_device)
+        val text = textSource.load(documentId, wiki.owner.origin, liveText) ?: return Outcome.Failed(R.string.print_page_not_on_device)
 
         val section = fullTree.parentOfDocument(documentId)
         val resources = editorResources.get()
@@ -68,12 +66,12 @@ internal class PrintPageUseCase @Inject constructor(
                 fileName = document.name,
                 pagePath = fullTree.pathOf(WikiItem.Document(document)),
                 changed = document.modtime.time.takeIf { it > 0 }?.let { document.modtime.toInstant().toString() },
-                links = PrintLinks.of(backendConfig?.webClientUrl, fullTree),
+                links = PrintLinks.of(wiki.backend.webClientUrl, fullTree),
                 resourceLoader = resources.previewResourceLoader(
                     tree = MutableStateFlow(fullTree),
                     pending = pending,
                     print = PrintKind.PAGE,
-                    sameServer = { getCurrentBackendConfig()?.id == backendConfig?.id },
+                    sameServer = { wiki.isSelected() },
                     pendingLabel = { pendingLabel(context.resources, it) },
                 ),
                 resources = resources,

@@ -2,6 +2,7 @@ package de.markusressel.mkdocseditor.service
 
 import de.markusressel.mkdocseditor.feature.editor.domain.OpenDocuments
 import de.markusressel.mkdocseditor.feature.editor.domain.TooLargeCopies
+import de.markusressel.mkdocseditor.feature.editor.domain.idsIn
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -19,13 +20,20 @@ internal class PendingUploads @Inject constructor(
     private val openDocuments: OpenDocuments,
     private val tooLargeCopies: TooLargeCopies,
 ) {
+    /** those of the selected server and account */
     val flow: Flow<Set<String>> = combine(
         store.unsyncedIds,
-        openDocuments.idsFlow,
-        tooLargeCopies.ids,
+        openDocuments.copiesFlow,
+        tooLargeCopies.copies,
     ) { unsynced, open, tooLarge ->
-        unsynced - open - tooLarge
+        val selected = store.pinned()
+        unsynced - open.idsIn(selected) - tooLarge.idsIn(selected)
     }.distinctUntilChanged()
 
-    fun current(): Set<String> = store.unsyncedIds.value - openDocuments.ids - tooLargeCopies.ids.value
+    /** those of the selected server and account, as far as [LocalDocumentStore.scanUnsynced] found them */
+    fun current(): Set<String> = of(store.pinned())
+
+    /** @param copies the local copies of one server and account */
+    fun of(copies: LocalDocumentStore): Set<String> =
+        copies.unsyncedIds.value - openDocuments.copies.idsIn(copies) - tooLargeCopies.copies.value.idsIn(copies)
 }

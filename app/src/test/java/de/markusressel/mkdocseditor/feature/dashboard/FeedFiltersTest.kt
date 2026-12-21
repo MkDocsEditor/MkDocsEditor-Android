@@ -95,7 +95,7 @@ class FeedFiltersTest {
             { FakeAuthApi().apply { onServerInfo = { ServerInfo(name = "Wiki", features = features) } } },
             deviceName = "Pixel 8",
         )
-        return LoadFeedUseCase(client, ServerFeatures(backends, authRepository))
+        return LoadFeedUseCase(ServerFeatures(backends, authRepository))
     }
 
     @Test
@@ -103,8 +103,8 @@ class FeedFiltersTest {
         val filters = FeedFilters(who = FeedWho.Me)
         val useCase = useCase(listOf(ServerFeature.FEED_FILTERS))
 
-        val (newest, filtered) = useCase.newest(filters)
-        val older = useCase.older("c1", filters, filtered)
+        val (newest, filtered) = useCase.newest(client, backendConfig(1), filters)
+        val older = useCase.older(client, "c1", filters, filtered)
 
         assertTrue(filtered)
         assertEquals(listOf<Pair<String?, FeedFilter?>>(null to filters.toRequest(), "c1" to filters.toRequest()), requests)
@@ -117,8 +117,8 @@ class FeedFiltersTest {
     fun `a server without filters is asked as before, and the changes of pages that are gone are left out`() = runTest {
         val useCase = useCase(emptyList())
 
-        val (newest, filtered) = useCase.newest(FeedFilters(who = FeedWho.Me))
-        val older = useCase.older("c1", FeedFilters(), filtered)
+        val (newest, filtered) = useCase.newest(client, backendConfig(1), FeedFilters(who = FeedWho.Me))
+        val older = useCase.older(client, "c1", FeedFilters(), filtered)
 
         assertFalse(filtered)
         assertEquals(listOf<Pair<String?, FeedFilter?>>(null to null, "c1" to null), requests)

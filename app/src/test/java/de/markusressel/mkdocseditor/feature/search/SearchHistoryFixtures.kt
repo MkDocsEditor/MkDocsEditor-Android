@@ -10,6 +10,6 @@ internal fun searchHistoryOnDevice(deviceHistory: RecentSearchStore) = SearchHis
     deviceHistory = deviceHistory,
     account = { null },
     serverHasHistory = { false },
-    server = { error("no server") },
+    server = { _, _ -> error("no server") },
     requestSync = {},
 )

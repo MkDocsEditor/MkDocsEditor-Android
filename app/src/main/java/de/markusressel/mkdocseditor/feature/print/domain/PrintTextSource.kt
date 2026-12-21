@@ -2,16 +2,14 @@ package de.markusressel.mkdocseditor.feature.print.domain
 
 import com.github.ajalt.timberkt.Timber
 import com.github.kittinunf.fuel.core.FuelError
-import de.markusressel.mkdocseditor.data.persistence.DocumentContentPersistenceManager
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DocumentData
-import de.markusressel.mkdocsrestclient.IMkDocsRestClient
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
 import de.markusressel.mkdocsrestclient.RequestKind
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeTextDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import javax.inject.Inject
 
 /** the text of the local Automerge copy of a page, and whether it has changes the server is not known to have */
 internal class LocalText(val text: String, val unsynced: Boolean)
@@ -114,31 +112,11 @@ internal suspend fun folderTexts(
  * Reads the text of a page for a print, see [printText]
  */
 internal class PrintTextSource(
+    /** the copies of the wiki of the page, as everything here: the user may select another one while it loads */
     private val localDocumentStore: LocalDocumentStore,
     private val storedText: (documentId: String) -> StoredText?,
     private val serverText: suspend (documentId: String) -> ServerText,
 ) {
-    @Inject
-    constructor(
-        localDocumentStore: LocalDocumentStore,
-        documentContentPersistenceManager: DocumentContentPersistenceManager,
-        restClient: IMkDocsRestClient,
-    ) : this(
-        localDocumentStore = localDocumentStore,
-        storedText = { documentContentPersistenceManager.findByDocumentId(it)?.let { stored -> StoredText(stored.text, stored.modtime) } },
-        serverText = { documentId ->
-            // a slow server is not waited for long: the device has a stored copy
-            restClient.getDocumentContent(documentId, RequestKind.Blocking).fold(
-                success = { ServerText.Text(it) },
-                failure = { e ->
-                    // offline, the copies on the device
-                    Timber.w(e) { "Could not load page $documentId from the server for the print" }
-                    ServerText.Unavailable(unavailableReasonOf(e))
-                },
-            )
-        },
-    )
-
     /**
      * @param origin the server of the selected account (`host:port`): ids come from the path, so the store can hold a
      * copy of another server under the same id, which must not print
@@ -180,5 +158,23 @@ internal class PrintTextSource(
     } catch (e: Exception) {
         Timber.w(e) { "Could not read $what of a page for the print" }
         null
+    }
+
+    companion object {
+        fun of(wiki: BoundWiki) = PrintTextSource(
+            localDocumentStore = wiki.documents,
+            storedText = { wiki.pages.contents.findByDocumentId(it)?.let { stored -> StoredText(stored.text, stored.modtime) } },
+            serverText = { documentId ->
+                // a slow server is not waited for long: the device has a stored copy
+                wiki.client.getDocumentContent(documentId, RequestKind.Blocking).fold(
+                    success = { ServerText.Text(it) },
+                    failure = { e ->
+                        // offline, the copies on the device
+                        Timber.w(e) { "Could not load page $documentId from the server for the print" }
+                        ServerText.Unavailable(unavailableReasonOf(e))
+                    },
+                )
+            },
+        )
     }
 }

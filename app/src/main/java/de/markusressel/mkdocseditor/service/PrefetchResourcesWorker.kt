@@ -19,7 +19,6 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocseditor.storage.ResourceStore
 import de.markusressel.mkdocseditor.storage.prefetchFrom
 import com.github.kittinunf.result.map
-import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import kotlinx.coroutines.CancellationException
 
 internal const val PREFETCH_WORK_NAME = "prefetch-resources"
@@ -44,7 +43,6 @@ internal fun PrefetchOutcome.toWorkResult(attempt: Int): androidx.work.Listenabl
 internal class PrefetchResourcesWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted workerParams: WorkerParameters,
-    private val restClient: IMkDocsRestClient,
     private val resourceStore: ResourceStore,
     private val wikis: BoundWikis,
     private val preferencesHolder: KutePreferencesHolder,
@@ -62,9 +60,9 @@ internal class PrefetchResourcesWorker @AssistedInject constructor(
     private suspend fun work(): PrefetchOutcome {
         val budget = resourceStore.budget()
         // the files of one server and account, also when another one is selected during the run
-        val wiki = wikis.current()
-        val client = wiki?.client ?: restClient
-        val files = wiki?.files ?: resourceStore.current()
+        val wiki = wikis.current() ?: return PrefetchOutcome.Skipped
+        val client = wiki.client
+        val files = wiki.files
         return prefetchFrom(
             budget = budget,
             list = { client.getLinkedResources().map { it.resources } },
@@ -76,7 +74,7 @@ internal class PrefetchResourcesWorker @AssistedInject constructor(
                     // into a file as it arrives: a large video would not fit into memory
                     downloadOriginal = { resource, target -> client.downloadResourceTo(resource.id, target).get() },
                     downloadStill = { resource, size -> client.getResourceThumbnail(resource.id, size).get().bytes },
-                    stillSelected = { resourceStore.current() === files },
+                    stillSelected = wiki.isSelected,
                 ).run(resources)
             },
         )

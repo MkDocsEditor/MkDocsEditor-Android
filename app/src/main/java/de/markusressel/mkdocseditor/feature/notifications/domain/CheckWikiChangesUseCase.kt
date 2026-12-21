@@ -12,6 +12,15 @@ import javax.inject.Inject
 internal interface WikiChangesServer {
     /** @return who is signed in on the selected server, null without a server or a session */
     suspend fun signedInAccount(): SignedInAccount?
+}
+
+/**
+ * An account signed in to a server, and what that server has for it. It stays with that server when another one is
+ * selected, so the changes of one are never marked as seen on the other.
+ */
+internal interface SignedInAccount {
+    val backendId: Long
+    val accountId: String
 
     /** @return null for a server without pins */
     suspend fun pins(): PinsModel?
@@ -19,8 +28,6 @@ internal interface WikiChangesServer {
     /** @return null for a server without a feed */
     suspend fun feed(before: String?, limit: Int): FeedPageModel?
 }
-
-internal data class SignedInAccount(val backendId: Long, val accountId: String)
 
 /** Shows what [CheckWikiChangesUseCase] found */
 internal interface WikiChangesNotifier {
@@ -49,9 +56,10 @@ internal class CheckWikiChangesUseCase @Inject constructor(
 
     private suspend fun check() {
         val account = server.signedInAccount() ?: return
-        val (backendId, accountId) = account
+        val backendId = account.backendId
+        val accountId = account.accountId
         val seenUntil = marks.seenUntil(backendId, accountId)
-        val entries = readFeed(seenUntil) ?: return
+        val entries = account.readFeed(seenUntil) ?: return
 
         val edited = marks.editedPages(backendId, accountId) + editedBy(entries, accountId)
         marks.setEditedPages(backendId, accountId, edited)
@@ -65,7 +73,7 @@ internal class CheckWikiChangesUseCase @Inject constructor(
 
         val fresh = entries.filter { it.time.time > seenUntil }
         if (fresh.isEmpty()) return
-        val pins = server.pins() ?: PinsModel()
+        val pins = account.pins() ?: PinsModel()
         val watched = edited + (pins.family + pins.personal).map { it.documentId }
         val changes = findPageChanges(fresh, accountId, watched)
         if (changes.isNotEmpty()) notifier.show(backendId, changes)
@@ -78,11 +86,11 @@ internal class CheckWikiChangesUseCase @Inject constructor(
      *
      * @return newest first, null for a server without a feed
      */
-    private suspend fun readFeed(seenUntil: Long?): List<FeedEntryModel>? {
+    private suspend fun SignedInAccount.readFeed(seenUntil: Long?): List<FeedEntryModel>? {
         val entries = mutableListOf<FeedEntryModel>()
         var before: String? = null
         repeat(MAX_PAGES) {
-            val page = server.feed(before, PAGE_SIZE) ?: return null
+            val page = feed(before, PAGE_SIZE) ?: return null
             entries += page.entries
             val oldest = page.entries.lastOrNull() ?: return entries
             if (seenUntil != null && oldest.time.time <= seenUntil) return entries

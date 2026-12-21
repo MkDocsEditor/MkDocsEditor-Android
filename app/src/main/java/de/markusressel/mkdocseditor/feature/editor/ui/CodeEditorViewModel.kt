@@ -150,11 +150,12 @@ import de.markusressel.mkdocseditor.feature.qr.domain.QrKey
 import de.markusressel.mkdocseditor.feature.qr.domain.QrKeys
 import de.markusressel.mkdocseditor.feature.qr.domain.QrLookup
 import de.markusressel.mkdocseditor.feature.qr.domain.ResolveQrCodeUseCase
+import de.markusressel.mkdocseditor.feature.uploads.domain.PageMemory
 import javax.inject.Inject
 
 @HiltViewModel
 internal class CodeEditorViewModel @Inject constructor(
-    private val dataRepository: DataRepository,
+    dataRepository: DataRepository,
     private val sessionEnvironment: AndroidDocumentSessionEnvironment,
     private val preferencesHolder: KutePreferencesHolder,
     private val stageFilesUseCase: StageFilesUseCase,
@@ -180,10 +181,8 @@ internal class CodeEditorViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     clientInstanceId: ClientInstanceId,
     private val editorModeMemory: EditorModeMemory,
-    moveItemUseCase: MoveItemUseCase,
     getBacklinksUseCase: GetBacklinksUseCase,
     loadWikiTreeUseCase: LoadWikiTreeUseCase,
-    deleteItemUseCase: DeleteItemUseCase,
     pinActions: PinActions,
     private val feedAudienceActions: FeedAudienceActions,
     private val serverEvents: ServerEvents,
@@ -242,18 +241,20 @@ internal class CodeEditorViewModel @Inject constructor(
     private val _navigationEvents = Channel<NavigationRequest>(Channel.BUFFERED) { (it as? NavigationRequest.Print)?.page?.close() }
     internal val navigationEvents = _navigationEvents.receiveAsFlow()
 
+    private val deleteItem = DeleteItemUseCase({ session.wiki?.bound }, dataRepository)
+
     /** rename, move and delete of this page, the same dialogs as in the file browser */
     private val itemActions = ItemActions(
         state = DialogSlot({ _uiState.value.itemDialog }) { change ->
             _uiState.update { it.copy(itemDialog = change(it.itemDialog)) }
         },
-        moveItem = moveItemUseCase,
+        moveItem = MoveItemUseCase.of { session.wiki?.bound },
         getBacklinks = { getBacklinksUseCase(it) },
         loadTree = { loadWikiTreeUseCase() },
         showMessage = { showMessage(it.text(context)) },
         // the page follows a move through its connection, the tree is for the pickers and the preview
         reload = { launch { uiState.value.documentId?.let { refreshWikiTree(it) } } },
-        deleteItem = { item, force, seen -> deleteItemUseCase(item, force, seen) },
+        deleteItem = { item, force, seen -> deleteItem(item, force, seen) },
         ownConnection = true,
         onDeleted = { _navigationEvents.send(NavigationRequest.Close) },
         pins = pinActions,
@@ -549,7 +550,7 @@ internal class CodeEditorViewModel @Inject constructor(
 
         launch {
             session.connectionStatus.filterNotNull().collectLatest {
-                val backendId = session.backendId
+                val backendId = session.wiki?.backendId
                 when {
                     backendId != null && it.isAuthenticationFailure -> showSnackbar(SnackbarData.SignedOut(backendId))
                     uiState.value.snackbar is SnackbarData.SignedOut -> dismissSnackbar()
@@ -853,6 +854,8 @@ internal class CodeEditorViewModel @Inject constructor(
         val section = tree.section(sectionId) ?: return
         // one upload at a time: both ways share the progress
         if (uiState.value.uploading) return
+        // the files belong to the page, which stays in its wiki when another one is selected
+        val wiki = session.wiki?.bound ?: return
         _uiState.update { old -> old.copy(uploading = true) }
         val target = StageTarget(
             folderPath = tree.pathOf(section),
@@ -862,7 +865,7 @@ internal class CodeEditorViewModel @Inject constructor(
         )
         // lazy: the job is known before it reports progress
         val job = viewModelScope.async(start = CoroutineStart.LAZY) {
-            stageFilesUseCase(target, uris, altText, imageMaxWidth.value) { progress ->
+            stageFilesUseCase(wiki, target, uris, altText, imageMaxWidth.value) { progress ->
                 _uiState.update { old -> old.copy(uploadProgress = progress) }
             }
         }
@@ -1090,17 +1093,18 @@ internal class CodeEditorViewModel @Inject constructor(
      * at hand moves to that id.
      */
     private suspend fun loadSplitRatio(documentId: String) {
-        val saved = dataRepository.getSplitRatio(documentId)
+        val pages = session.awaitWiki().pages
+        val saved = pages.splitRatio(documentId)
         val current = uiState.value.splitRatio
         when {
             saved != null -> _uiState.update { it.copy(splitRatio = saved.coerceIn(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO)) }
-            current != DEFAULT_SPLIT_RATIO -> dataRepository.saveSplitRatio(documentId, current)
+            current != DEFAULT_SPLIT_RATIO -> pages.saveSplitRatio(documentId, current)
         }
     }
 
     private suspend fun saveSplitRatio() {
         val documentId = session.documentId.value ?: return
-        dataRepository.saveSplitRatio(documentId, uiState.value.splitRatio)
+        session.wiki?.pages?.saveSplitRatio(documentId, uiState.value.splitRatio)
     }
 
     private fun onSnackbarAction(snackbar: SnackbarData) {
@@ -1127,6 +1131,9 @@ internal class CodeEditorViewModel @Inject constructor(
         }
     }
 
+    /** @return the server of the document, once it is open */
+    internal suspend fun awaitBackendId(): Long = session.awaitWiki().backendId
+
     /**
      * Sets the current document id for this CodeEditor instance
      */
@@ -1137,7 +1144,8 @@ internal class CodeEditorViewModel @Inject constructor(
             seenChangesAsked = documentId
             launch {
                 // not inside update: it runs its block again when the state changed meanwhile, and each run marks seen
-                val changes = seenChanges.open(documentId)
+                val wiki = session.awaitWiki().bound ?: return@launch
+                val changes = seenChanges.open(SeenChangesUseCase.Reader(wiki), documentId)
                 _uiState.update { it.copy(changesSinceSeen = changes) }
                 seenChangesOpened = true
             }
@@ -1186,7 +1194,8 @@ internal class CodeEditorViewModel @Inject constructor(
         if (!seenChangesOpened) return
         val documentId = uiState.value.documentId ?: seenChangesAsked ?: return
         // after the editor is closed: it is a short request, and without it the own edits come back as news
-        launch(NonCancellable) { seenChanges.leave(documentId) }
+        val wiki = session.wiki?.bound ?: return
+        launch(NonCancellable) { seenChanges.leave(SeenChangesUseCase.Reader(wiki), documentId) }
     }
 
     /**
@@ -1355,12 +1364,14 @@ internal class CodeEditorViewModel @Inject constructor(
      */
     private fun saveEditorState() {
         val documentId = session.documentId.value ?: return
+        // now, not after the delay: the text belongs to this page of this wiki
+        val pages = session.wiki?.pages ?: return
         val text = editorText.text
         val selection = editorText.selection.start
         saveJob?.cancel()
         saveJob = launch {
             delay(SAVE_DELAY_MS)
-            dataRepository.saveEditorState(documentId = documentId, text = text, selection = selection)
+            pages.saveEditorState(documentId = documentId, text = text, selection = selection)
         }
     }
 
@@ -1381,7 +1392,7 @@ internal class CodeEditorViewModel @Inject constructor(
                 viewRestoreDone = true
                 return@launch
             }
-            val saved = if (restoreViewEnabled()) dataRepository.getView(documentId) else null
+            val saved = if (restoreViewEnabled()) session.wiki?.pages?.view(documentId) else null
             if (saved != null && !viewRestoreSkipped && !openedByJoinLink.value && uiState.value.following == null) {
                 val placed = saved.placeIn(editorText.text)
                 // the user may have placed the cursor already
@@ -1422,7 +1433,7 @@ internal class CodeEditorViewModel @Inject constructor(
         viewSaveJob?.cancel()
         viewSaveJob = launch {
             delay(VIEW_SAVE_DELAY_MS)
-            currentView()?.let { (documentId, view) -> saveView(documentId, view) }
+            currentView()?.let { (documentId, view) -> saveView(session.wiki?.pages, documentId, view) }
         }
     }
 
@@ -1430,7 +1441,8 @@ internal class CodeEditorViewModel @Inject constructor(
     private fun saveViewOnLeave() {
         if (!viewRestoreDone) return
         val (documentId, view) = currentView() ?: return
-        launch(NonCancellable) { saveView(documentId, view) }
+        val pages = session.wiki?.pages
+        launch(NonCancellable) { saveView(pages, documentId, view) }
     }
 
     private fun currentView(): Pair<String, SavedDocumentView>? {
@@ -1440,8 +1452,8 @@ internal class CodeEditorViewModel @Inject constructor(
         return documentId to captureView(editorText.text, editorTop, pageTop, viewZoom, selection.start, selection.end)
     }
 
-    private suspend fun saveView(documentId: String, view: SavedDocumentView) {
-        if (restoreViewEnabled()) dataRepository.saveView(documentId, view)
+    private suspend fun saveView(pages: PageMemory?, documentId: String, view: SavedDocumentView) {
+        if (restoreViewEnabled()) pages?.saveView(documentId, view)
     }
 
     /** whether a print of this page is loading, so that a second tap does not print it twice */

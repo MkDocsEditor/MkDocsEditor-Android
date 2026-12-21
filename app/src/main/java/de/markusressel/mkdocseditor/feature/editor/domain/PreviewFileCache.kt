@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.Date
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -42,12 +43,14 @@ class PreviewFileCache internal constructor(
      * @return the content of the resource, or null if it can't be loaded
      */
     suspend fun get(resource: ResourceData): ByteArray? {
-        val key = "${resource.id}@${resource.modtime.time}"
+        val files = currentFiles()
+        val key = keyOf(files, resource.id, resource.modtime)
         cache.get(key)?.let { return it }
         return try {
-            val path = keptStill(resource) ?: download(resource)
+            val path = keptStill(files, resource) ?: download(resource)
             Files.readAllBytes(path).also {
-                if (it.size <= MAX_BYTES / 4) cache.put(key, it)
+                // another wiki selected meanwhile: the download may be of its file with the same id
+                if (it.size <= MAX_BYTES / 4 && currentFiles() === files) cache.put(key, it)
             }
         } catch (ex: CancellationException) {
             throw ex
@@ -58,20 +61,26 @@ class PreviewFileCache internal constructor(
     }
 
     /** the still of a large image that was prefetched without its original */
-    private suspend fun keptStill(resource: ResourceData): Path? = withContext(Dispatchers.IO) {
-        val files = currentFiles()
+    private suspend fun keptStill(files: ResourceFiles, resource: ResourceData): Path? = withContext(Dispatchers.IO) {
         if (files.has(resource.id, resource.modtime, ResourceVariant.Original(resource.name))) return@withContext null
         val still = ResourceVariant.Still(ResourceVariant.THUMBNAIL_PX)
         files.file(resource.id, resource.modtime, still).takeIf { it.isFile }?.also { files.markShown(resource.id, resource.modtime) }?.toPath()
     }
 
     /** the content of the resource if it is in memory already, without a download */
-    fun peek(resource: ResourceData): ByteArray? = cache.get("${resource.id}@${resource.modtime.time}")
+    fun peek(resource: ResourceData): ByteArray? = cache.get(keyOf(currentFiles(), resource.id, resource.modtime))
 
-    /** keeps the bytes of a file that was just uploaded, so the preview does not download them again */
-    fun put(resourceId: String, modtime: java.util.Date, bytes: ByteArray) {
-        if (bytes.size <= MAX_BYTES / 4) cache.put("$resourceId@${modtime.time}", bytes)
+    /**
+     * Keeps the bytes of a file that was just uploaded, so the preview does not download them again
+     *
+     * @param files of the server and account it was uploaded for
+     */
+    fun put(files: ResourceFiles, resourceId: String, modtime: Date, bytes: ByteArray) {
+        if (bytes.size <= MAX_BYTES / 4) cache.put(keyOf(files, resourceId, modtime), bytes)
     }
+
+    /** two wikis can have a file with the same id, and even with the same time */
+    private fun keyOf(files: ResourceFiles, resourceId: String, modtime: Date) = "${files.root.path}/$resourceId@${modtime.time}"
 
     /** forgets a resource, after it was replaced */
     fun evictAll() = cache.evictAll()

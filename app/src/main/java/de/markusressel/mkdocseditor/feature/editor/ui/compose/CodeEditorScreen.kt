@@ -66,6 +66,10 @@ internal data class CodeEditorScreen(
      */
     override val key: ScreenKey = uniqueScreenKey
 
+    /** the server the document is open on, null until it is; not kept across process death, it then opens anew */
+    @Transient
+    internal var backendId: Long? = null
+
     @Composable
     override fun Content() {
         val navigator = LocalNavigator.currentOrThrow
@@ -111,6 +115,8 @@ internal data class CodeEditorScreen(
                 viewModel.onChangeOpened(it.change)
             }
         }
+
+        LaunchedEffect(viewModel) { backendId = viewModel.awaitBackendId() }
 
         LaunchedEffect(viewModel) {
             viewModel.navigationEvents.collect { request ->

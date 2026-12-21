@@ -1,8 +1,7 @@
 package de.markusressel.mkdocseditor.feature.dashboard.domain
 
 import com.github.kittinunf.result.Result
-import de.markusressel.mkdocseditor.feature.filebrowser.data.DataRepository
-import de.markusressel.mkdocsrestclient.IMkDocsRestClient
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
 import de.markusressel.mkdocsrestclient.dashboard.FeedPageModel
 import de.markusressel.mkdocsrestclient.dashboard.PinsModel
 import de.markusressel.mkdocsrestclient.reference.isUnsupportedEndpoint
@@ -29,14 +28,12 @@ internal data class DashboardContent(
  * Loads the pins and the newest page of the feed. Pinned pages are kept offline, so their text is stored too.
  */
 internal class LoadDashboardUseCase @Inject constructor(
-    private val restClient: IMkDocsRestClient,
-    private val dataRepository: DataRepository,
     private val loadFeedUseCase: LoadFeedUseCase,
 ) {
     /** @throws Exception when the server could not be reached */
-    suspend operator fun invoke(filters: FeedFilters): DashboardContent = coroutineScope {
-        val pins = async { restClient.getPins().orNullIfUnsupported() }
-        val feed = async { loadFeedUseCase.newest(filters) }
+    suspend operator fun invoke(wiki: BoundWiki, filters: FeedFilters): DashboardContent = coroutineScope {
+        val pins = async { wiki.client.getPins().orNullIfUnsupported() }
+        val feed = async { loadFeedUseCase.newest(wiki.client, wiki.backend, filters) }
         val (page, filtered) = feed.await()
         DashboardContent(pins = pins.await(), feed = page, feedFiltered = filtered)
     }
@@ -44,11 +41,13 @@ internal class LoadDashboardUseCase @Inject constructor(
     /**
      * Stores the text of pinned pages that have no local copy yet. A failure stays quiet: the background sync stores
      * them later.
+     *
+     * @param wiki the one the pins are from
      */
-    suspend fun keepOffline(pins: PinsModel, hasCopy: (documentId: String) -> Boolean) {
+    suspend fun keepOffline(wiki: BoundWiki, pins: PinsModel, hasCopy: (documentId: String) -> Boolean) {
         (pins.family + pins.personal).map { it.documentId }.distinct().filterNot(hasCopy).forEach { documentId ->
             try {
-                restClient.getDocumentContent(documentId).get().let { dataRepository.updateDocumentContentInCache(documentId, it) }
+                wiki.client.getDocumentContent(documentId).get().let { wiki.pages.saveText(documentId, it) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -58,8 +57,8 @@ internal class LoadDashboardUseCase @Inject constructor(
     }
 
     /** see [LoadFeedUseCase.older] */
-    suspend fun olderFeed(before: String, filters: FeedFilters, filtered: Boolean): FeedPageModel =
-        loadFeedUseCase.older(before, filters, filtered)
+    suspend fun olderFeed(wiki: BoundWiki, before: String, filters: FeedFilters, filtered: Boolean): FeedPageModel =
+        loadFeedUseCase.older(wiki.client, before, filters, filtered)
 }
 
 /** an older server without the endpoint answers null */

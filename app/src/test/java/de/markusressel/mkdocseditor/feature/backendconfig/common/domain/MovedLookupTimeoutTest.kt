@@ -3,6 +3,7 @@ package de.markusressel.mkdocseditor.feature.backendconfig.common.domain
 import android.app.Application
 import de.markusressel.mkdocsrestclient.MkDocsRestClient
 import de.markusressel.mkdocsrestclient.RequestManager
+import de.markusressel.mkdocsrestclient.RequestTarget
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Test
@@ -48,7 +49,7 @@ class MovedLookupTimeoutTest {
 
     @Test
     fun `looking up moves gives up soon on a server that does not answer`() = runBlocking<Unit> {
-        val client = MkDocsRestClient(RequestManager(baseUrl = { "http://127.0.0.1:${server.localPort}/" }))
+        val client = MkDocsRestClient(RequestManager { RequestTarget("http://127.0.0.1:${server.localPort}/") })
 
         val startedAt = System.nanoTime()
         val failure = client.getMoved(listOf("page")).component2()

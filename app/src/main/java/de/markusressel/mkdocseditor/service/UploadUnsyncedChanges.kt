@@ -1,12 +1,12 @@
 package de.markusressel.mkdocseditor.service
 
 import com.github.ajalt.timberkt.Timber
-import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigUseCase
+import de.markusressel.mkdocseditor.feature.editor.domain.CopyOfPage
 import de.markusressel.mkdocseditor.feature.editor.domain.SyncedDocumentFactory
 import de.markusressel.mkdocseditor.feature.editor.domain.TooLargeCopies
-import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalCopyRedirects
-import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import de.markusressel.mkdocsrestclient.sync.automerge.UnsyncedUploadWatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -19,15 +19,31 @@ import javax.inject.Inject
  *
  * A copy only goes to the server it came from: ids derive from paths, so the same id on another
  * backend is another page. Old copies that do not know their server wait until they are opened.
+ *
+ * A run stays with the server and account that were selected when it began. When the user selects another one, it ends
+ * after the current document, and the run for the other one follows, see [UnsyncedChangesScheduler].
  */
 internal class UploadUnsyncedChanges(
-    private val pending: () -> Set<String>,
-    private val followMoves: suspend () -> Unit,
-    private val currentOrigin: suspend () -> String?,
-    private val originOf: (documentId: String) -> String?,
-    private val upload: suspend (documentId: String) -> Outcome,
-    private val onTooLarge: (documentId: String) -> Unit,
+    /** the copies of the selected server and account, null when none may go to a server */
+    private val source: suspend () -> Source?,
 ) {
+    /** The local copies of one server and account, and how they get to that server */
+    interface Source {
+        val origin: String
+
+        val isSelected: Boolean
+
+        fun pending(): Set<String>
+
+        suspend fun followMoves()
+
+        fun originOf(documentId: String): String?
+
+        suspend fun upload(documentId: String): Outcome
+
+        fun onTooLarge(documentId: String)
+    }
+
     enum class Outcome {
         Done,
         Unreachable,
@@ -41,60 +57,63 @@ internal class UploadUnsyncedChanges(
 
     @Inject
     constructor(
-        store: LocalDocumentStore,
+        wikis: BoundWikis,
         pendingUploads: PendingUploads,
         redirects: LocalCopyRedirects,
-        backend: GetCurrentBackendConfigUseCase,
         factory: SyncedDocumentFactory,
         tooLargeCopies: TooLargeCopies,
-    ) : this(
-        pending = pendingUploads::current,
-        followMoves = {
-            store.scanUnsynced()
-            redirects.followAll()
-        },
-        currentOrigin = {
-            backend()?.serverConfig?.let { AutomergeDocumentSyncManager.originOf(it.domain, it.port) }
-        },
-        originOf = { store.load(it)?.origin },
-        upload = { documentId -> uploadOne(documentId, backend, factory) },
-        onTooLarge = { documentId -> tooLargeCopies.set(documentId, true) },
-    )
+    ) : this(source = { wikis.current()?.let { BoundSource(it, pendingUploads, redirects, factory, tooLargeCopies) } })
 
     suspend operator fun invoke(): Result {
-        followMoves()
-        val origin = currentOrigin() ?: return Result.Finished
+        val source = source() ?: return Result.Finished
+        source.followMoves()
         // uploading takes a while, and another document may get changes meanwhile
         val attempted = mutableSetOf<String>()
-        while (true) {
-            val documentId = pending().firstOrNull { it !in attempted } ?: return Result.Finished
+        while (source.isSelected) {
+            val documentId = source.pending().firstOrNull { it !in attempted } ?: return Result.Finished
             attempted += documentId
-            if (originOf(documentId) != origin) continue
-            when (upload(documentId)) {
+            if (source.originOf(documentId) != source.origin) continue
+            when (source.upload(documentId)) {
                 Outcome.Done -> Unit
                 Outcome.TooLarge -> {
                     Timber.w { "The server refused the changes of $documentId as too large" }
-                    onTooLarge(documentId)
+                    source.onTooLarge(documentId)
                 }
                 Outcome.SignedOut -> return Result.Finished
                 // the next documents would only wait for the same server
                 Outcome.Unreachable -> return Result.TryAgainLater
             }
         }
+        return Result.Finished
     }
 
-    private companion object {
-        const val UPLOAD_TIMEOUT_MS = 30_000L
+    private class BoundSource(
+        private val wiki: BoundWiki,
+        private val pendingUploads: PendingUploads,
+        private val redirects: LocalCopyRedirects,
+        private val factory: SyncedDocumentFactory,
+        private val tooLargeCopies: TooLargeCopies,
+    ) : Source {
+        override val origin = wiki.owner.origin
 
-        suspend fun uploadOne(
-            documentId: String,
-            backend: GetCurrentBackendConfigUseCase,
-            factory: SyncedDocumentFactory,
-        ): Outcome {
-            val config = backend() ?: return Outcome.SignedOut
-            val serverConfig = config.serverConfig ?: return Outcome.SignedOut
+        override val isSelected get() = wiki.isSelected()
+
+        override fun pending() = pendingUploads.of(wiki.documents)
+
+        override suspend fun followMoves() {
+            withContext(Dispatchers.IO) {
+                wiki.documents.scanUnsynced()
+                redirects.followAll(wiki.copies)
+            }
+        }
+
+        override fun originOf(documentId: String) = wiki.documents.load(documentId)?.origin
+
+        override fun onTooLarge(documentId: String) = tooLargeCopies.set(CopyOfPage(wiki.documents, documentId), true)
+
+        override suspend fun upload(documentId: String): Outcome {
             val watcher = UnsyncedUploadWatcher()
-            val document = factory.create(documentId, serverConfig, config.id, watcher)
+            val document = factory.create(wiki, documentId, watcher)
             try {
                 if (!document.hasUnsyncedChanges) return Outcome.Done
                 withContext(Dispatchers.Main) { document.connect() }
@@ -111,5 +130,9 @@ internal class UploadUnsyncedChanges(
                 withContext(NonCancellable + Dispatchers.Main) { document.shutdown() }
             }
         }
+    }
+
+    private companion object {
+        const val UPLOAD_TIMEOUT_MS = 30_000L
     }
 }

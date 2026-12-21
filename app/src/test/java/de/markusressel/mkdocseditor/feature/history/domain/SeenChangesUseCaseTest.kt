@@ -57,11 +57,12 @@ class SeenChangesUseCaseTest {
         { FakeAuthApi().apply { onServerInfo = { ServerInfo(name = "Wiki", features = serverFeatures) } } },
         deviceName = "Pixel 8",
     )
-    private val useCase = SeenChangesUseCase(client, backends, authRepository, ServerFeatures(backends, authRepository))
+    private val useCase = SeenChangesUseCase(ServerFeatures(backends, authRepository))
+    private val reader = SeenChangesUseCase.Reader(client, backendConfig(1), "carol")
 
     @Test
     fun `changes of someone else are told, and the page counts as seen with the token of the answer`() = runTest {
-        val changes = useCase.open("d1")
+        val changes = useCase.open(reader, "d1")
 
         assertEquals(listOf(alice), changes?.authors)
         assertEquals(listOf("now"), seen)
@@ -70,24 +71,24 @@ class SeenChangesUseCaseTest {
     @Test
     fun `the own edits are no news, those of an own agent are`() = runTest {
         answer = Result.success(changes(listOf(carol)))
-        assertNull(useCase.open("d1"))
+        assertNull(useCase.open(reader, "d1"))
 
         answer = Result.success(changes(listOf(carol.copy(agents = listOf("Claude Code")))))
-        assertEquals("Claude Code", useCase.open("d1")?.authors?.single()?.agents?.single())
+        assertEquals("Claude Code", useCase.open(reader, "d1")?.authors?.single()?.agents?.single())
     }
 
     @Test
     fun `the account itself is left out of the names, next to someone else`() = runTest {
         answer = Result.success(changes(listOf(carol, alice)))
 
-        assertEquals(listOf(alice), useCase.open("d1")?.authors)
+        assertEquals(listOf(alice), useCase.open(reader, "d1")?.authors)
     }
 
     @Test
     fun `a page seen for the first time has no news, but is marked`() = runTest {
         answer = Result.success(DocumentChangesModel(since = null, seenToken = "now"))
 
-        assertNull(useCase.open("d1"))
+        assertNull(useCase.open(reader, "d1"))
         assertEquals(listOf("now"), seen)
     }
 
@@ -95,15 +96,15 @@ class SeenChangesUseCaseTest {
     fun `an unchanged page has no news`() = runTest {
         answer = Result.success(changes(emptyList()))
 
-        assertNull(useCase.open("d1"))
+        assertNull(useCase.open(reader, "d1"))
     }
 
     @Test
     fun `a server without the endpoint tells nothing and marks nothing`() = runTest {
         answer = Result.error(FuelError.wrap(RuntimeException("404"), Response(URL("http://localhost/"), statusCode = 404)))
 
-        assertNull(useCase.open("d1"))
-        useCase.leave("d1")
+        assertNull(useCase.open(reader, "d1"))
+        useCase.leave(reader, "d1")
         assertEquals(emptyList(), seen)
     }
 
@@ -111,25 +112,25 @@ class SeenChangesUseCaseTest {
     fun `a server without the changes feature is not asked`() = runTest {
         serverFeatures = emptyList()
         var asked = false
-        val useCase = SeenChangesUseCase(
+        val reader = SeenChangesUseCase.Reader(
             object : IMkDocsRestClient by client {
                 override suspend fun getDocumentChanges(documentId: String, since: String?): Result<DocumentChangesModel, FuelError> {
                     asked = true
                     return answer
                 }
             },
-            backends, authRepository, ServerFeatures(backends, authRepository),
+            backendConfig(1), "carol",
         )
 
-        assertNull(useCase.open("d1"))
-        useCase.leave("d1")
+        assertNull(useCase.open(reader, "d1"))
+        useCase.leave(reader, "d1")
         assertEquals(false, asked)
         assertEquals(emptyList(), seen)
     }
 
     @Test
     fun `leaving the page marks it as it is now`() = runTest {
-        useCase.leave("d1")
+        useCase.leave(reader, "d1")
 
         assertEquals(listOf("now"), seen)
     }

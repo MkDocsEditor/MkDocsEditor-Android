@@ -10,6 +10,14 @@ import kotlin.test.assertNull
 
 class LocalCopyRedirectsTest {
 
+    private class Following(store: LocalDocumentStore, lookup: suspend (List<String>) -> Map<String, String>) {
+        private val redirects = LocalCopyRedirects()
+        private val copies = LocalCopyRedirects.Copies(store, lookup)
+        suspend fun followAll() = redirects.followAll(copies)
+        suspend fun beforeOpening(documentId: String) = redirects.beforeOpening(copies, documentId)
+    }
+
+
     private val dir: File = createTempDirectory("redirects").toFile()
     private val store = FileDocumentStore(dir)
 
@@ -30,7 +38,7 @@ class LocalCopyRedirectsTest {
         store.save("moved", copy("offline edit"))
         store.save("current", copy("current"))
         store.save("gone", copy("deleted on the server"))
-        val redirects = LocalCopyRedirects(store) { mapOf("moved" to "new") }
+        val redirects = Following(store) { mapOf("moved" to "new") }
 
         assertEquals(mapOf("moved" to "new"), redirects.followAll())
         assertEquals(listOf("current", "gone", "new"), store.ids())
@@ -41,7 +49,7 @@ class LocalCopyRedirectsTest {
     @Test
     fun `opening the new id finds the copy stored under the old id`() = runBlocking {
         store.save("old", copy("offline edit"))
-        val redirects = LocalCopyRedirects(store) { ids -> if ("old" in ids) mapOf("old" to "new") else emptyMap() }
+        val redirects = Following(store) { ids -> if ("old" in ids) mapOf("old" to "new") else emptyMap() }
 
         assertEquals("new", redirects.beforeOpening("new"))
         assertEquals("offline edit", textOf("new"))
@@ -49,7 +57,7 @@ class LocalCopyRedirectsTest {
 
     @Test
     fun `opening an old id without a copy opens the new id`() = runBlocking {
-        val redirects = LocalCopyRedirects(store) { ids -> if ("old" in ids) mapOf("old" to "new") else emptyMap() }
+        val redirects = Following(store) { ids -> if ("old" in ids) mapOf("old" to "new") else emptyMap() }
         assertEquals("new", redirects.beforeOpening("old"))
         assertEquals("other", redirects.beforeOpening("other"))
     }
@@ -58,7 +66,7 @@ class LocalCopyRedirectsTest {
     fun `a copy of another lineage under the new id is kept as a backup`() = runBlocking {
         store.save("old", copy("moved document", epoch = "e1"))
         store.save("new", copy("stale copy of a deleted document", epoch = "e0"))
-        LocalCopyRedirects(store) { ids -> if ("old" in ids) mapOf("old" to "new") else emptyMap() }.followAll()
+        Following(store) { ids -> if ("old" in ids) mapOf("old" to "new") else emptyMap() }.followAll()
 
         assertEquals(listOf("new"), store.ids())
         assertEquals("moved document", textOf("new"))
@@ -71,7 +79,7 @@ class LocalCopyRedirectsTest {
         store.save("a", copy("a"))
         store.save("b", copy("b"))
         val requests = mutableListOf<List<String>>()
-        LocalCopyRedirects(store) { ids ->
+        Following(store) { ids ->
             requests += ids
             emptyMap()
         }.followAll()
@@ -86,7 +94,7 @@ class LocalCopyRedirectsTest {
             override fun ids() = ids
         }
         val requests = mutableListOf<List<String>>()
-        LocalCopyRedirects(fakeStore) { part ->
+        Following(fakeStore) { part ->
             requests += part
             emptyMap()
         }.followAll()
@@ -103,7 +111,7 @@ class LocalCopyRedirectsTest {
         }
         store.save("old", copy("offline edit"))
         var requests = 0
-        val moved = LocalCopyRedirects(fakeStore) { part ->
+        val moved = Following(fakeStore) { part ->
             if (requests++ == 0) throw java.io.IOException("no network")
             if ("old" in part) mapOf("old" to "new") else emptyMap()
         }.followAll()

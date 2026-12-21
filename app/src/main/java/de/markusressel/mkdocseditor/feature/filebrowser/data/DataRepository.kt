@@ -1,28 +1,28 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.data
 
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.Dispatchers
 import com.github.ajalt.timberkt.Timber
 import com.github.kittinunf.fuel.core.FuelError
 import com.github.kittinunf.result.Result
-import de.markusressel.mkdocseditor.data.persistence.DocumentContentPersistenceManager
-import de.markusressel.mkdocseditor.data.persistence.DocumentLayoutPersistenceManager
-import de.markusressel.mkdocseditor.data.persistence.SavedDocumentView
+import com.github.kittinunf.result.map
 import de.markusressel.mkdocseditor.data.persistence.DocumentPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.ResourcePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.SectionPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.entity.DocumentEntity
 import de.markusressel.mkdocseditor.data.persistence.entity.ResourceEntity
 import de.markusressel.mkdocseditor.data.persistence.entity.SectionEntity
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.SyncStatusStore
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.FileBrowserViewModel.Companion.ROOT_SECTION_ID
 import de.markusressel.mkdocseditor.feature.search.domain.SearchQuery
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocseditor.util.Resource
 import de.markusressel.mkdocseditor.util.networkBoundResource
-import de.markusressel.mkdocsrestclient.IMkDocsRestClient
+import de.markusressel.mkdocsrestclient.BackendNotConfiguredException
 import de.markusressel.mkdocsrestclient.document.DocumentModel
 import de.markusressel.mkdocsrestclient.resource.ResourceModel
 import de.markusressel.mkdocsrestclient.section.SectionModel
 import io.objectbox.kotlin.query
+import java.util.Date
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,13 +36,14 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class DataRepository @Inject constructor(
-    private val restClient: IMkDocsRestClient,
+class DataRepository @Inject internal constructor(
+    // these follow the selected wiki: only for reading what is stored now, never for an answer of a server
     private val sectionPersistenceManager: SectionPersistenceManager,
     private val documentPersistenceManager: DocumentPersistenceManager,
-    private val documentContentPersistenceManager: DocumentContentPersistenceManager,
-    private val documentLayoutPersistenceManager: DocumentLayoutPersistenceManager,
     private val resourcePersistenceManager: ResourcePersistenceManager,
+    /** whatever comes from a server is stored through the wiki it was asked for */
+    private val wikis: BoundWikis,
+    private val syncStatusStore: SyncStatusStore,
 
     private val dataFactory: DataFactory,
 ) {
@@ -109,16 +110,19 @@ class DataRepository @Inject constructor(
     data class FoundItem(val item: Any, val path: List<String>)
 
 
-    private val sourceOfTruth = SourceOfTruth.of<String, SectionEntity, SectionData>(
+    /** the tree a server answered with, and the wiki it is stored in */
+    private class FetchedTree(private val wiki: BoundWiki, private val root: SectionEntity) {
+        fun store() = wiki.pages.sections.insertOrUpdateRoot(root)
+    }
+
+    private val sourceOfTruth = SourceOfTruth.of<String, FetchedTree, SectionData>(
         reader = { sectionId ->
             // null tells the store that there is nothing yet: without it get() waits forever on an empty cache,
             // and a folder that is gone from the server never finishes loading
             observeStoredSection(sectionId)
         },
-        writer = { key, entity ->
-            // NOTE: this always stores the whole tree
-            sectionPersistenceManager.insertOrUpdateRoot(entity)
-        },
+        // NOTE: this always stores the whole tree
+        writer = { _, tree -> tree.store() },
         delete = { sectionId ->
             sectionPersistenceManager.delete(sectionId)
         },
@@ -127,12 +131,9 @@ class DataRepository @Inject constructor(
         }
     )
 
-    val sectionStore = StoreBuilder.from<String, SectionEntity, SectionData>(
-        fetcher = Fetcher.of {
-            val rootSectionModel = fetchTree().get()
-            // NOTE: this always fetches the whole tree
-            rootSectionModel.asEntity()
-        },
+    val sectionStore = StoreBuilder.from<String, FetchedTree, SectionData>(
+        // NOTE: this always fetches the whole tree
+        fetcher = Fetcher.of { fetchTree().get() },
         sourceOfTruth = sourceOfTruth,
     )
         // a cache in memory would keep showing the tree of the previous server after a switch
@@ -140,16 +141,24 @@ class DataRepository @Inject constructor(
         .build()
 
     /**
-     * The tree of the selected server. When another one was selected while the answer came, it is that one's tree: the
-     * answer would replace the stored tree of the wrong wiki.
+     * The tree of the selected server. When another one was selected while the answer came, that one's tree is read
+     * instead: the screens show it now.
      */
-    private suspend fun fetchTree(): Result<SectionModel, FuelError> {
+    private suspend fun fetchTree(): Result<FetchedTree, FuelError> {
         while (true) {
-            val database = sectionPersistenceManager.standardOperation().store
-            val tree = restClient.getItemTree()
-            if (sectionPersistenceManager.standardOperation().store === database) return tree
+            val wiki = wikis.current() ?: return Result.error(FuelError.wrap(BackendNotConfiguredException()))
+            val tree = fetchTree(wiki)
+            // a switch from here on changes nothing: the tree goes into the wiki it came from
+            if (wiki.isSelected()) return tree
             Timber.i { "Another wiki was selected while the tree was read, reading it again" }
         }
+    }
+
+    private suspend fun fetchTree(wiki: BoundWiki): Result<FetchedTree, FuelError> {
+        val tree = wiki.client.getItemTree()
+        // the server that answered, which may not be the selected one any more
+        if (tree is Result.Success) syncStatusStore.setLastSync(wiki.backendId, Date())
+        return tree.map { FetchedTree(wiki, it.asEntity()) }
     }
 
     private fun SectionModel.asEntity(parentSection: SectionEntity? = null): SectionEntity {
@@ -196,19 +205,18 @@ class DataRepository @Inject constructor(
         return r
     }
 
+    /** @param wiki where the document is: an open one stays with its wiki when another one is selected */
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun getDocument(documentId: String): Flow<Resource<DocumentEntity?>> = networkBoundResource(
+    internal fun getDocument(wiki: BoundWiki, documentId: String): Flow<Resource<DocumentEntity?>> = networkBoundResource(
         query = {
-            documentPersistenceManager.observeById(documentId)
+            wiki.pages.documents.observeById(documentId)
         },
         fetch = {
-            fetchTree()
+            fetchTree(wiki)
         },
         saveFetchResult = {
             it.fold(
-                success = { sectionModel ->
-                    sectionPersistenceManager.insertOrUpdateRoot(sectionModel.asEntity())
-                },
+                success = { tree -> tree.store() },
                 failure = { error ->
                     Timber.e(error)
                     throw error
@@ -227,9 +235,7 @@ class DataRepository @Inject constructor(
         },
         saveFetchResult = {
             it.fold(
-                success = { sectionModel ->
-                    sectionPersistenceManager.insertOrUpdateRoot(sectionModel.asEntity())
-                },
+                success = { tree -> tree.store() },
                 failure = { error ->
                     Timber.e(error)
                     throw error
@@ -239,14 +245,16 @@ class DataRepository @Inject constructor(
     )
 
     suspend fun createNewSection(sectionName: String, parentSectionId: String) {
-        val parentSection = sectionPersistenceManager.findById(parentSectionId)
+        val wiki = wikis.current() ?: throw BackendNotConfiguredException()
+        val sections = wiki.pages.sections
+        val parentSection = sections.findById(parentSectionId)
         if (parentSection == null) {
             Timber.e { "Parent section could not be found in persistence while trying to create a new section in it" }
             throw IllegalStateException("Parent section not found")
         }
 
-        restClient.createSection(parentSectionId, sectionName).fold(success = {
-            sectionPersistenceManager.addSubsection(parentSection, it.asEntity())
+        wiki.client.createSection(parentSectionId, sectionName).fold(success = {
+            sections.addSubsection(parentSection, it.asEntity())
         }, failure = {
             Timber.e(it) { "Error creating section" }
             throw it
@@ -254,16 +262,17 @@ class DataRepository @Inject constructor(
     }
 
     suspend fun createNewDocument(documentName: String, parentSectionId: String): String {
-        val parentSection = sectionPersistenceManager.findById(parentSectionId)
+        val wiki = wikis.current() ?: throw BackendNotConfiguredException()
+        val parentSection = wiki.pages.sections.findById(parentSectionId)
             ?: throw IllegalStateException(
                 "Parent section could not be found in persistence" +
                     " while trying to create a new document in it"
             )
 
-        return restClient.createDocument(parentSectionId, documentName).fold<String>(
+        return wiki.client.createDocument(parentSectionId, documentName).fold<String>(
             success = {
                 // insert it into persistence
-                documentPersistenceManager.standardOperation().put(
+                wiki.pages.documents.standardOperation().put(
                     it.asEntity(parentSection = parentSection)
                 )
                 return it.id
@@ -271,47 +280,6 @@ class DataRepository @Inject constructor(
                 Timber.e(it) { "Error creating document" }
                 throw it
             })
-    }
-
-    suspend fun updateDocumentContentInCache(documentId: String, text: String) = withContext(Dispatchers.IO) {
-        documentContentPersistenceManager.insertOrUpdate(
-            documentId = documentId,
-            text = text
-        )
-    }
-
-    suspend fun getSplitRatio(documentId: String): Float? = withContext(Dispatchers.IO) {
-        documentLayoutPersistenceManager.getSplitRatio(documentId)
-    }
-
-    suspend fun saveSplitRatio(documentId: String, ratio: Float) = withContext(Dispatchers.IO) {
-        documentLayoutPersistenceManager.saveSplitRatio(documentId, ratio)
-    }
-
-    suspend fun getView(documentId: String): SavedDocumentView? = withContext(Dispatchers.IO) {
-        documentLayoutPersistenceManager.getView(documentId)
-    }
-
-    suspend fun saveView(documentId: String, view: SavedDocumentView) = withContext(Dispatchers.IO) {
-        documentLayoutPersistenceManager.saveView(documentId, view)
-    }
-
-    suspend fun saveEditorState(
-        documentId: String,
-        text: String?,
-        selection: Int,
-        zoomLevel: Float = 1F,
-        panX: Float = 0F,
-        panY: Float = 0F,
-    ) = withContext(Dispatchers.IO) {
-        documentContentPersistenceManager.insertOrUpdate(
-            documentId = documentId,
-            text = text,
-            selection = selection,
-            zoomLevel = zoomLevel,
-            panX = panX,
-            panY = panY
-        )
     }
 
     suspend fun getAllDocuments(): List<DocumentData> {
@@ -331,6 +299,9 @@ class DataRepository @Inject constructor(
             // the entity of the flow may already be replaced, and its relations empty
             sectionPersistenceManager.readTree(sectionId, dataFactory::toSectionData)
         }
+
+    /** @return the stored tree of [wiki], null while there is none. Never asks the server. */
+    internal fun storedTree(wiki: BoundWiki): SectionData? = wiki.pages.sections.readTree(ROOT_SECTION_ID, dataFactory::toSectionData)
 
     /** @return a flow with a value at the start and whenever the sections in the database change */
     fun observeSectionChanges(sectionId: String): Flow<Unit> =

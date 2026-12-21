@@ -3,9 +3,10 @@ package de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase
 import de.markusressel.mkdocseditor.feature.common.data.TransferProgress
 import de.markusressel.mkdocseditor.feature.common.data.percentSteps
 import com.github.ajalt.timberkt.Timber
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocseditor.storage.ResourceFiles
-import de.markusressel.mkdocseditor.storage.ResourceStore
 import de.markusressel.mkdocseditor.storage.ResourceVariant
+import de.markusressel.mkdocsrestclient.BackendNotConfiguredException
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -23,13 +24,16 @@ import javax.inject.Singleton
  */
 @Singleton
 class DownloadResourceUseCase internal constructor(
-    private val restClient: IMkDocsRestClient,
-    /** the files of the selected server and account */
-    private val currentFiles: () -> ResourceFiles,
+    /** the selected server and account now: its client and the files kept of it, always together */
+    private val source: suspend () -> Source,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
+    internal class Source(val client: IMkDocsRestClient, val files: ResourceFiles)
+
     @Inject
-    constructor(restClient: IMkDocsRestClient, resourceStore: ResourceStore) : this(restClient, resourceStore::current)
+    internal constructor(wikis: BoundWikis) : this(
+        source = { wikis.current()?.let { Source(it.client, it.files) } ?: throw BackendNotConfiguredException() },
+    )
 
     /**
      * A version kept on the device is used without a download. Cancelling the coroutine ends the download.
@@ -45,7 +49,8 @@ class DownloadResourceUseCase internal constructor(
         onProgress: (TransferProgress) -> Unit = {},
         orStored: Boolean = true,
     ): Path {
-        val files = currentFiles()
+        val source = source()
+        val files = source.files
         val variant = ResourceVariant.Original(name)
         val stored = files.file(resourceId, modtime, variant)
         if (withContext(Dispatchers.IO) { stored.isFile }) {
@@ -57,7 +62,7 @@ class DownloadResourceUseCase internal constructor(
         return try {
             val progress = TransferProgress.start(name, upload = false)
             onProgress(progress)
-            restClient.downloadResourceTo(resourceId, incoming, percentSteps { done, total ->
+            source.client.downloadResourceTo(resourceId, incoming, percentSteps { done, total ->
                 onProgress(progress.copy(doneBytes = done, totalBytes = total))
             }).get()
             val kept = withContext(Dispatchers.IO) { files.moveIn(resourceId, modtime, variant, incoming, shown = now()) }

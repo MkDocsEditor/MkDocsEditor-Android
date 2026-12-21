@@ -10,6 +10,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import cafe.adriel.voyager.core.screen.Screen
+import cafe.adriel.voyager.core.screen.ScreenKey
+import cafe.adriel.voyager.core.screen.uniqueScreenKey
 import cafe.adriel.voyager.hilt.getViewModel
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
@@ -27,6 +29,13 @@ import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.UiEven
  */
 data class ResourceScreen(val resourceId: String) : Screen {
 
+    /** the key scopes the view model: the pages of two files, or of the same id in two wikis, are on the stack together */
+    override val key: ScreenKey = uniqueScreenKey
+
+    /** the server the file is on, null until the page is shown; not kept across process death, it then opens anew */
+    @Transient
+    internal var backendId: Long? = null
+
     @Composable
     override fun Content() {
         val context = LocalContext.current
@@ -35,7 +44,10 @@ data class ResourceScreen(val resourceId: String) : Screen {
         val viewModel = getViewModel<ResourceViewModel>()
         val uiState by viewModel.uiState.collectAsState()
 
-        LaunchedEffect(viewModel, resourceId) { viewModel.initialize(resourceId) }
+        LaunchedEffect(viewModel, resourceId) {
+            viewModel.initialize(resourceId)
+            backendId = viewModel.backendId()
+        }
 
         val lifecycleOwner = LocalLifecycleOwner.current
         LaunchedEffect(viewModel, lifecycleOwner) {

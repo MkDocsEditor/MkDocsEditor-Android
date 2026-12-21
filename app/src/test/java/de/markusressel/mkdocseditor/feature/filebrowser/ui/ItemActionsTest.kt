@@ -134,7 +134,7 @@ class ItemActionsTest {
             state = DialogSlot({ state.value.currentDialogState }) { change ->
                 state.update { it.copy(currentDialogState = change(it.currentDialogState)) }
             },
-            moveItem = MoveItemUseCase(client, NoStore),
+            moveItem = MoveItemUseCase(wiki = { MoveItemUseCase.Wiki(client, NoStore) }),
             getBacklinks = backlinks,
             loadTree = tree,
             showMessage = { messages += it },
@@ -491,7 +491,7 @@ class ItemActionsTest {
             state = DialogSlot({ state.value.currentDialogState }) { change ->
                 state.update { it.copy(currentDialogState = change(it.currentDialogState)) }
             },
-            moveItem = MoveItemUseCase(DummyMkDocsRestClient(), NoStore),
+            moveItem = MoveItemUseCase(wiki = { MoveItemUseCase.Wiki(DummyMkDocsRestClient(), NoStore) }),
             getBacklinks = { Result.success(emptyList()) },
             loadTree = { null },
             showMessage = { messages += it },
@@ -997,7 +997,7 @@ class ItemActionsTest {
             state = DialogSlot({ state.value.currentDialogState }) { change ->
                 state.update { it.copy(currentDialogState = change(it.currentDialogState)) }
             },
-            moveItem = MoveItemUseCase(server, NoStore),
+            moveItem = MoveItemUseCase(wiki = { MoveItemUseCase.Wiki(server, NoStore) }),
             getBacklinks = { Result.success(emptyList()) },
             loadTree = { audienceTree },
             showMessage = { messages += it },
@@ -1034,10 +1034,12 @@ class ItemActionsTest {
         override suspend fun signedInAccount(): SignedInAccount {
             asked++
             if (!known) throw IllegalStateException("offline")
-            return SignedInAccount(7, id)
+            return object : SignedInAccount {
+                override val backendId = 7L
+                override val accountId = id
+                override suspend fun pins(): PinsModel? = null
+                override suspend fun feed(before: String?, limit: Int): FeedPageModel? = null
+            }
         }
-
-        override suspend fun pins(): PinsModel? = null
-        override suspend fun feed(before: String?, limit: Int): FeedPageModel? = null
     }
 }

@@ -32,7 +32,7 @@ internal class CompleteStagedUpload(
             // the page shows it right away
             files.copy(id, modtime, ResourceVariant.Original(name), file, shown = System.currentTimeMillis())
         },
-        keepPreview = { id, modtime, bytes -> previewFileCache.put(id, modtime, bytes) },
+        keepPreview = { id, modtime, bytes -> previewFileCache.put(files, id, modtime, bytes) },
     )
 
     override suspend fun complete(upload: StagedUpload, resource: ResourceModel?) {

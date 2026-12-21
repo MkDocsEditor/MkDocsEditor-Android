@@ -127,7 +127,7 @@ internal class SearchHistoryRepository(
 
         val sent = storeLock.withLock { store.outbox(account) }
         val answer = try {
-            server.sync(sent) ?: return true
+            server.sync(account, sent) ?: return true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

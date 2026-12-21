@@ -8,6 +8,8 @@ import com.squareup.moshi.Moshi
 import de.markusressel.mkdocseditor.data.persistence.QueuedDeletePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendServerConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WikiScope
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.BoundRestClients
 import de.markusressel.mkdocseditor.feature.editor.domain.PreviewFileCache
@@ -22,10 +24,13 @@ import de.markusressel.mkdocseditor.storage.ResourceStore
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocsrestclient.reference.ItemType
 import de.markusressel.mkdocsrestclient.reservation.ReservationApi
+import de.markusressel.mkdocsrestclient.sync.automerge.LocalCopyRedirects
+import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import io.objectbox.BoxStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
+import javax.inject.Provider
 
 /**
  * The staged files of one server and account, with the client that talks to that server as that account
@@ -53,20 +58,40 @@ internal class DeleteTarget(
 )
 
 /**
- * One server and account with everything uploads and deletes need of it: database, staged bytes, kept files and REST
+ * One server and account with its data on this device: database, local copies, staged bytes, kept files and REST
  * client. None of it follows the selection, so work that began before the user selected another wiki ends in its own:
  * no request goes to the other server, and no answer changes the other database, where the same ids are other records.
+ * Ids of pages and files come from their paths, so two wikis share many of them (each has an `index.md`).
  */
 internal class BoundWiki(
-    val backendId: Long,
+    val backend: BackendConfig,
+    val serverConfig: BackendServerConfig,
     val owner: UploadOwner,
     /** see [CurrentOwner] */
     val maySend: Boolean,
     val client: IMkDocsRestClient,
     val database: BoxStore,
+    /** the local copies of pages */
+    val documents: LocalDocumentStore,
     val files: ResourceFiles,
     val uploads: UploadTarget,
 ) {
+    val backendId: Long get() = backend.id
+
+    /** names this server and account in caches that hold data of several */
+    val key: String get() = "$backendId/${owner.account}"
+
+    /** whether the app still shows this server and account */
+    val isSelected: () -> Boolean get() = uploads.isSelected
+
+    /** what the database keeps of single pages */
+    val pages = PageStore(database)
+
+    /** for [LocalCopyRedirects] */
+    val copies = LocalCopyRedirects.Copies(documents) { oldIds ->
+        client.getMoved(oldIds).get().moved.filter { it.item.type == ItemType.DOCUMENT }.associate { it.oldId to it.item.id }
+    }
+
     val deletes = DeleteTarget(
         owner = owner,
         store = ObjectBoxQueuedDeleteStore(QueuedDeletePersistenceManager(WikiDatabase(database)), Moshi.Builder().build()),
@@ -80,7 +105,8 @@ internal class BoundWikis @Inject constructor(
     private val wikiScope: WikiScope,
     private val clients: BoundRestClients,
     private val resourceStore: ResourceStore,
-    private val previewFileCache: PreviewFileCache,
+    /** later: it downloads files itself, with a wiki from here */
+    private val previewFileCache: Provider<PreviewFileCache>,
 ) {
     /** @return the selected server and account, null without one */
     suspend fun current(): BoundWiki? = withContext(Dispatchers.IO) { read() }
@@ -91,24 +117,27 @@ internal class BoundWikis @Inject constructor(
     /** reads the database, so not on the main thread */
     fun read(): BoundWiki? {
         val selected = wikiScope.selected() ?: return null
-        val current = ownerOf(selected.backend.serverConfig ?: return null, selected.session?.username, selected.lastAccount)
-        val client = clients.of(selected.backend, selected.session)
+        val serverConfig = selected.backend.serverConfig ?: return null
+        val current = ownerOf(serverConfig, selected.session?.username, selected.lastAccount)
+        val client = clients.of(selected.backend, selected.session, current.owner.account)
         val files = resourceStore.filesIn(selected.resourceDirectory)
         // a database that never switches
         val database = WikiDatabase(selected.database)
         val store = ObjectBoxStagedUploadStore(StagedUploadPersistenceManager(database), selected.stagedBlobs, Moshi.Builder().build())
         return BoundWiki(
-            backendId = selected.backend.id,
+            backend = selected.backend,
+            serverConfig = serverConfig,
             owner = current.owner,
             maySend = current.maySend,
             client = client,
             database = selected.database,
+            documents = selected.documents,
             files = files,
             uploads = UploadTarget(
                 owner = current.owner,
                 store = store,
                 api = client,
-                completion = CompleteStagedUpload(store, files, previewFileCache),
+                completion = CompleteStagedUpload(store, files, previewFileCache.get()),
                 isSelected = selected.isSelected,
             ),
         )

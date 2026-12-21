@@ -104,7 +104,7 @@ class HistoryViewModelTest {
     fun tearDown() = Dispatchers.resetMain()
 
     private fun TestScope.viewModel(canRestore: Boolean = true, canCheckRevert: Boolean = false) =
-        HistoryViewModel(client).also { viewModel ->
+        HistoryViewModel { HistoryViewModel.Wiki(1, client) }.also { viewModel ->
             backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.events.collect { events += it } }
             viewModel.initialize("d1", canRestore, canRevert = true, canCheckRevert = canCheckRevert)
         }

@@ -44,13 +44,14 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.main.data.MainNavigationRequests
 import de.markusressel.mkdocseditor.feature.notifications.data.NotificationPermission
 import de.markusressel.mkdocseditor.feature.preferences.data.KutePreferencesHolder
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocsrestclient.dashboard.DashboardSnapshotModel
 import de.markusressel.mkdocsrestclient.dashboard.FeedEntryModel
 import de.markusressel.mkdocsrestclient.dashboard.FeedKind
 import de.markusressel.mkdocsrestclient.dashboard.PinModel
 import de.markusressel.mkdocsrestclient.dashboard.PinScope
 import de.markusressel.mkdocsrestclient.dashboard.PinsModel
-import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import de.markusressel.mkdocsrestclient.sync.events.ServerEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -89,7 +90,7 @@ internal class DashboardViewModel @Inject constructor(
     private val setPinUseCase: SetPinUseCase,
     private val familyPinPermission: FamilyPinPermission,
     private val wikiTreeHolder: WikiTreeHolder,
-    private val localDocumentStore: LocalDocumentStore,
+    private val boundWikis: BoundWikis,
     private val externalLinkOpener: ExternalLinkOpener,
     private val mainNavigationRequests: MainNavigationRequests,
     private val notificationPermission: NotificationPermission,
@@ -239,10 +240,13 @@ internal class DashboardViewModel @Inject constructor(
     }
 
     private suspend fun refreshDashboard() {
-        val config = currentConfig() ?: return
+        // the answer is stored for the server and account that were asked, see [BoundWiki]
+        val wiki = boundWikis.current() ?: return
+        val config = wiki.backend
+        val account = username(config)
         val filters = uiState.value.feedFilters
         val content = try {
-            loadDashboardUseCase(filters)
+            loadDashboardUseCase(wiki, filters)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -250,7 +254,7 @@ internal class DashboardViewModel @Inject constructor(
             _uiState.update { it.copy(lastSyncFailed = true) }
             return
         }
-        if (currentConfig()?.id != config.id) return
+        if (!wiki.isSelected() || username(config) != account) return
         // the user changed the filters meanwhile, and the refresh for them shows its answer
         if (uiState.value.feedFilters != filters) return
         olderFeed?.cancel()
@@ -261,11 +265,11 @@ internal class DashboardViewModel @Inject constructor(
             pins = content.pins ?: PinsModel(),
             feed = content.feed ?: de.markusressel.mkdocsrestclient.dashboard.FeedPageModel(),
         )
-        withContext(Dispatchers.IO) { dashboardStore.save(config.id, username(config), snapshot) }
+        withContext(Dispatchers.IO) { dashboardStore.save(config.id, account, snapshot) }
         content.pins?.let { pins ->
             val tree = wikiTreeHolder.tree.value
-            loadDashboardUseCase.keepOffline(pins) { id ->
-                tree?.documentById(id)?.isOfflineAvailable == true || localDocumentStore.contains(id)
+            loadDashboardUseCase.keepOffline(wiki, pins) { id ->
+                tree?.documentById(id)?.isOfflineAvailable == true || wiki.documents.contains(id)
             }
         }
     }
@@ -300,9 +304,10 @@ internal class DashboardViewModel @Inject constructor(
         if (olderFeed?.isActive == true) return
         val filters = uiState.value.feedFilters
         olderFeed = launch {
+            val wiki = boundWikis.current() ?: return@launch
             _uiState.update { it.copy(loadingOlder = true) }
             try {
-                val page = loadDashboardUseCase.olderFeed(next, filters, uiState.value.feedFiltered)
+                val page = loadDashboardUseCase.olderFeed(wiki, next, filters, uiState.value.feedFiltered)
                 _uiState.update { old ->
                     // a refresh in between started the feed over
                     if (old.feedNext != next || old.feedFilters != filters) old

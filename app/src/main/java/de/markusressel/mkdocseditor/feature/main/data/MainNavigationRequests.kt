@@ -14,6 +14,7 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import de.markusressel.mkdocseditor.feature.auth.common.data.AuthBackends
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.CodeEditorScreen
 import de.markusressel.mkdocseditor.feature.history.ui.compose.HistoryScreen
 import de.markusressel.mkdocseditor.feature.resource.ui.compose.ResourceScreen
@@ -157,20 +158,20 @@ class MainNavigationRequests @Inject constructor() {
         fun mainNavigationRequests(): MainNavigationRequests
         fun pendingJoin(): PendingJoin
         fun editorJoins(): EditorJoins
+        fun authBackends(): AuthBackends
     }
 }
 
 /** opens the document of a join link in the editors on top of this file browser */
 @Composable
 internal fun OpenJoinedDocument(navigator: Navigator) {
-    val context = LocalContext.current.applicationContext
-    val accessor = remember(context) { EntryPointAccessors.fromApplication(context, MainNavigationRequests.Accessor::class.java) }
+    val accessor = rememberMainNavigationAccessor()
     val pendingJoin = remember(accessor) { accessor.pendingJoin() }
     val target by pendingJoin.open.collectAsState()
     LaunchedEffect(target) {
         target?.let {
             pendingJoin.opened()
-            val open = navigator.items.editorOf(it.documentId)
+            val open = navigator.items.editorOf(it.documentId, accessor.authBackends().selected()?.id)
             if (open != null) {
                 navigator.popUntil { screen -> screen === open }
                 accessor.editorJoins().hand(EditorJoin(open.key, it.from, it.instance))
@@ -184,12 +185,13 @@ internal fun OpenJoinedDocument(navigator: Navigator) {
 /** opens the document of a notification in the editors on top of this file browser */
 @Composable
 internal fun OpenRequestedDocument(navigator: Navigator) {
-    val requests = rememberMainNavigationRequests()
+    val accessor = rememberMainNavigationAccessor()
+    val requests = accessor.mainNavigationRequests()
     val request by requests.documentToOpen.collectAsState()
     LaunchedEffect(request) {
         request?.let {
             requests.documentOpened(it)
-            val open = navigator.items.editorOf(it.documentId)
+            val open = navigator.items.editorOf(it.documentId, accessor.authBackends().selected()?.id)
             if (open != null) {
                 navigator.popUntil { screen -> screen === open }
                 it.change?.let { change -> requests.handChange(MainNavigationRequests.EditorChange(open.key, change)) }
@@ -203,12 +205,13 @@ internal fun OpenRequestedDocument(navigator: Navigator) {
 /** opens the file of a link on top of this file browser */
 @Composable
 internal fun OpenRequestedResource(navigator: Navigator) {
-    val requests = rememberMainNavigationRequests()
+    val accessor = rememberMainNavigationAccessor()
+    val requests = accessor.mainNavigationRequests()
     val request by requests.resourceToOpen.collectAsState()
     LaunchedEffect(request) {
         request?.let {
             requests.resourceOpened(it)
-            val open = navigator.items.filterIsInstance<ResourceScreen>().lastOrNull { screen -> screen.resourceId == it.resourceId }
+            val open = navigator.items.resourcePageOf(it.resourceId, accessor.authBackends().selected()?.id)
             if (open != null) navigator.popUntil { screen -> screen === open } else navigator.push(ResourceScreen(it.resourceId))
         }
     }
@@ -245,14 +248,23 @@ internal fun Navigator.upToFolder(requests: MainNavigationRequests, folderId: St
 /** the screens that show one document or file, which Up hands over to the file browser */
 internal fun Screen.isWikiPage(): Boolean = this is CodeEditorScreen || this is ResourceScreen || this is HistoryScreen
 
-/** @return the editor of [documentId] nearest to the top, null if there is none */
-internal fun List<Screen>.editorOf(documentId: String): CodeEditorScreen? =
-    filterIsInstance<CodeEditorScreen>().lastOrNull { it.documentId == documentId }
+/**
+ * @param backendId the server of the page: another one can have a page with the same id open. A screen that does not know
+ * its server yet was not shown yet, and opens in the selected one.
+ * @return the editor of [documentId] nearest to the top, null if there is none
+ */
+internal fun List<Screen>.editorOf(documentId: String, backendId: Long?): CodeEditorScreen? =
+    filterIsInstance<CodeEditorScreen>().lastOrNull { it.documentId == documentId && (it.backendId ?: backendId) == backendId }
+
+/** see [editorOf], for the page of a file */
+internal fun List<Screen>.resourcePageOf(resourceId: String, backendId: Long?): ResourceScreen? =
+    filterIsInstance<ResourceScreen>().lastOrNull { it.resourceId == resourceId && (it.backendId ?: backendId) == backendId }
 
 @Composable
-fun rememberMainNavigationRequests(): MainNavigationRequests {
+private fun rememberMainNavigationAccessor(): MainNavigationRequests.Accessor {
     val context = LocalContext.current.applicationContext
-    return remember(context) {
-        EntryPointAccessors.fromApplication(context, MainNavigationRequests.Accessor::class.java).mainNavigationRequests()
-    }
+    return remember(context) { EntryPointAccessors.fromApplication(context, MainNavigationRequests.Accessor::class.java) }
 }
+
+@Composable
+fun rememberMainNavigationRequests(): MainNavigationRequests = rememberMainNavigationAccessor().mainNavigationRequests()

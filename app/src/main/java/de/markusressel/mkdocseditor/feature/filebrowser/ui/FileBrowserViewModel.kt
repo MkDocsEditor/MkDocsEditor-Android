@@ -53,7 +53,6 @@ import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.MoveItemU
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.uploads.domain.StageFilesUseCase
 import de.markusressel.mkdocseditor.feature.uploads.domain.StageTarget
-import org.mobilenativefoundation.store.store5.impl.extensions.get
 import de.markusressel.mkdocseditor.ui.fragment.base.FabConfig
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import kotlinx.coroutines.CancellationException
@@ -78,6 +77,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import de.markusressel.mkdocseditor.feature.common.data.TransferProgress
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import org.mobilenativefoundation.store.store5.StoreReadResponse
 import org.mobilenativefoundation.store.store5.impl.extensions.fresh
 import javax.inject.Inject
@@ -91,6 +91,7 @@ internal class FileBrowserViewModel @Inject constructor(
     private val createNewDocumentUseCase: CreateNewDocumentUseCase,
     moveItemUseCase: MoveItemUseCase,
     private val syncStatusStore: SyncStatusStore,
+    private val boundWikis: BoundWikis,
     getBacklinksUseCase: GetBacklinksUseCase,
     loadWikiTreeUseCase: LoadWikiTreeUseCase,
     private val dataRepository: DataRepository,
@@ -388,11 +389,8 @@ internal class FileBrowserViewModel @Inject constructor(
     private fun StoreReadResponse<SectionData>.isAnswerFromBackend() =
         this is StoreReadResponse.NoNewData || (this is StoreReadResponse.Data && origin is StoreReadResponseOrigin.Fetcher)
 
-    private suspend fun onBackendAnswered() {
-        val now = Date()
-        getCurrentBackendConfigFlowUseCase().first()?.let { syncStatusStore.setLastSync(it.id, now) }
-        _uiState.update { old -> old.copy(lastSync = now, lastSyncFailed = false) }
-    }
+    /** when it did is stored with the tree, see [DataRepository] */
+    private fun onBackendAnswered() = _uiState.update { old -> old.copy(lastSync = Date(), lastSyncFailed = false) }
 
     private fun onLoadFailed(sectionId: String, userAsked: Boolean, @StringRes message: Int) {
         _uiState.update { old -> old.copy(lastSyncFailed = true) }
@@ -542,19 +540,21 @@ internal class FileBrowserViewModel @Inject constructor(
         pendingUpload?.cancel()
         val sectionId = navigator.currentSectionId.value
         pendingUpload = launch {
+            // the folder is in this wiki, also when another one is selected while the picker is open
+            val wiki = boundWikis.current() ?: return@launch
             val uri = eventBusManager.observe<BusEvent.FeatureEvent.FilePickerEvent.FilePickerResult>().first().uri
                 ?: return@launch
             transfer { onProgress ->
                 reportingErrors {
                     // the stored tree is enough, the file goes to the server in the background
-                    val tree = WikiTree(dataRepository.sectionStore.get(ROOT_SECTION_ID))
+                    val tree = WikiTree(requireNotNull(withContext(Dispatchers.IO) { dataRepository.storedTree(wiki) }) { "No stored tree" })
                     val section = requireNotNull(tree.section(sectionId)) { "Unknown folder $sectionId" }
                     val target = StageTarget(
                         folderPath = tree.pathOf(section),
                         namesInFolder = section.resources.map { it.name } + section.documents.map { it.name + ".md" } +
                             section.subsections.map { it.name },
                     )
-                    val result = stageFilesUseCase(target, listOf(uri), onProgress = onProgress)
+                    val result = stageFilesUseCase(wiki, target, listOf(uri), onProgress = onProgress)
                     val failure = result.failure
                     if (failure != null) setError(failure)
                     else _events.send(FileBrowserEvent.Toast(BrowserMessage.FileStaged))

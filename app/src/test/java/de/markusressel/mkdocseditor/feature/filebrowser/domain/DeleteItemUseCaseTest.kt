@@ -9,7 +9,6 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteItemUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteOutcome
-import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteQueue
 import de.markusressel.mkdocsrestclient.DummyMkDocsRestClient
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocsrestclient.reference.BacklinkModel
@@ -28,7 +27,6 @@ class DeleteItemUseCaseTest {
 
     private var answer: Result<String, FuelError> = Result.success("")
     private val queued = mutableListOf<Triple<String, String, List<BacklinkModel>?>>()
-    private var mayQueue = true
 
     private val client = object : IMkDocsRestClient by DummyMkDocsRestClient() {
         override suspend fun deleteResource(id: String) = answer
@@ -36,9 +34,13 @@ class DeleteItemUseCaseTest {
     }
 
     private val useCase = DeleteItemUseCase(
-        restClient = client,
-        deleteQueue = { DeleteQueue { resource, path, seen -> queued += Triple(resource.id, path, seen) }.takeIf { mayQueue } },
-        storedPathOf = { "garten/${it.name}" },
+        wiki = {
+            DeleteItemUseCase.Wiki(
+                client = client,
+                deleteQueue = { resource, path, seen -> queued += Triple(resource.id, path, seen) },
+                storedPathOf = { "garten/${it.name}" },
+            )
+        },
     )
 
     private val noResponse: FuelError = FuelError.wrap(ConnectException("offline"))
@@ -83,12 +85,9 @@ class DeleteItemUseCaseTest {
     }
 
     @Test
-    fun `a file not on the server yet, or without a server to queue for, fails as before`() = runTest {
+    fun `a file not on the server yet fails, and is not queued`() = runTest {
         answer = Result.error(noResponse)
         assertFailsWith<FuelError> { useCase(resource(pending = true), force = false) }
-
-        mayQueue = false
-        assertFailsWith<FuelError> { useCase(resource(), force = false) }
         assertTrue(queued.isEmpty())
     }
 }

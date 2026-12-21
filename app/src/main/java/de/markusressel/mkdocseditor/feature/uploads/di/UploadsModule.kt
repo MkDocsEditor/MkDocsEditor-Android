@@ -30,7 +30,9 @@ import de.markusressel.mkdocseditor.network.NetworkManager
 import de.markusressel.mkdocseditor.network.newValues
 import de.markusressel.mkdocseditor.service.StagedFilesScheduler
 import de.markusressel.mkdocseditor.feature.uploads.domain.ServerReservations
+import de.markusressel.mkdocseditor.service.UnsyncedChangesWork
 import de.markusressel.mkdocseditor.service.UploadWork
+import de.markusressel.mkdocseditor.service.WorkManagerUnsyncedChangesWork
 import de.markusressel.mkdocseditor.service.WorkManagerUploadWork
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -70,6 +72,10 @@ internal object UploadsModule {
     @Provides
     @Singleton
     fun provideUploadWork(work: WorkManagerUploadWork): UploadWork = work
+
+    @Provides
+    @Singleton
+    fun provideUnsyncedChangesWork(work: WorkManagerUnsyncedChangesWork): UnsyncedChangesWork = work
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Provides

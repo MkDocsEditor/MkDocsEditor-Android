@@ -18,6 +18,7 @@ import de.markusressel.mkdocseditor.feature.common.data.TransferProgress
 import de.markusressel.mkdocseditor.feature.common.ui.ShownTransfer
 import de.markusressel.mkdocseditor.feature.common.ui.userMessage
 import de.markusressel.mkdocseditor.feature.editor.domain.WikiTreeHolder
+import de.markusressel.mkdocseditor.feature.filebrowser.data.DataRepository
 import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteItemUseCase
@@ -49,6 +50,7 @@ import de.markusressel.mkdocseditor.feature.resource.domain.lookUpResource
 import de.markusressel.mkdocseditor.feature.resource.domain.previewKindOf
 import de.markusressel.mkdocseditor.feature.resource.domain.textPreviewOf
 import de.markusressel.mkdocseditor.feature.resource.domain.version
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocsrestclient.reference.BacklinkModel
 import de.markusressel.mkdocsrestclient.reference.isUnsupportedEndpoint
 import kotlinx.coroutines.CancellationException
@@ -68,6 +70,8 @@ import timber.log.Timber
 import java.nio.file.Files
 import java.nio.file.Path
 import javax.inject.Inject
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 
 /**
  * The page of a file of the wiki: its preview, facts, the pages that use it, and what can be done with it. The page
@@ -83,9 +87,9 @@ internal class ResourceViewModel @Inject constructor(
     private val shareFileUseCase: ShareFileUseCase,
     private val getBacklinksUseCase: GetBacklinksUseCase,
     private val loadServerModelUseCase: LoadServerModelUseCase,
-    moveItemUseCase: MoveItemUseCase,
     loadWikiTreeUseCase: LoadWikiTreeUseCase,
-    deleteItemUseCase: DeleteItemUseCase,
+    dataRepository: DataRepository,
+    wikis: BoundWikis,
 ) : ViewModel() {
 
     // the stored tree comes first, and must not count as the newest
@@ -118,23 +122,29 @@ internal class ResourceViewModel @Inject constructor(
         onDownloaded = { resource, path -> file = resource.id to path },
     )
 
+    /** the wiki of the file: it is moved and deleted there, also when another one with a file of the same id is selected */
+    private val openedIn = viewModelScope.async(start = CoroutineStart.LAZY) { wikis.current() }
+
+    private val deleteItem = DeleteItemUseCase({ openedIn.await() }, dataRepository)
+
     private val itemActions = ItemActions(
         state = DialogSlot({ _uiState.value.dialog }) { change ->
             _uiState.update { it.copy(dialog = change(it.dialog)) }
         },
-        moveItem = moveItemUseCase,
+        moveItem = MoveItemUseCase.of { openedIn.await() },
         getBacklinks = { getBacklinksUseCase(it) },
         loadTree = { loadWikiTreeUseCase() },
         showMessage = { _events.send(ResourceEvent.Toast(it.text(context))) },
         // a move gives the file a new id, the newer tree leads to it
         reload = { launch { refreshTree() } },
-        deleteItem = { item, force, seen -> deleteItemUseCase(item, force, seen) },
+        deleteItem = { item, force, seen -> deleteItem(item, force, seen) },
         onDeleted = { _events.send(ResourceEvent.Close) },
     )
 
     fun initialize(resourceId: String) {
         if (this.resourceId.value != null) return
         this.resourceId.value = resourceId
+        openedIn.start()
         launch {
             wikiTreeHolder.loadStored()
             refreshTree()
@@ -143,6 +153,9 @@ internal class ResourceViewModel @Inject constructor(
         launch { loadPreviews() }
         launch { loadBacklinks() }
     }
+
+    /** the server of the file, null without one */
+    suspend fun backendId(): Long? = openedIn.await()?.backendId
 
     /** keeps the tree up to date until cancelled, while the page is visible */
     suspend fun followTreeChanges() {

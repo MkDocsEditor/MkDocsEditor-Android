@@ -2,8 +2,8 @@ package de.markusressel.mkdocseditor.feature.editor.ui
 
 import de.markusressel.mkdocsrestclient.sync.automerge.AgentReveal
 import com.github.ajalt.timberkt.Timber
-import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
-import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendServerConfig
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
+import de.markusressel.mkdocseditor.feature.uploads.domain.PageMemory
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import de.markusressel.mkdocsrestclient.sync.automerge.DocumentNotLoadableException
 import de.markusressel.mkdocsrestclient.sync.automerge.KeptText
@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
@@ -110,30 +111,42 @@ internal interface DocumentSessionEnvironment {
     /** a backend id, whenever its session changes */
     val sessionChanges: Flow<Long>
 
-    fun isSignedIn(backendId: Long): Boolean
+    /** the wiki a document opens in: the selected one now, null without one. Not on the main thread, it reads the database. */
+    suspend fun currentWiki(): DocumentWiki?
 
-    /** The server refused the session of the backend */
-    fun onUnauthenticated(backendId: Long)
+    /**
+     * @param wiki where the document is
+     * @param documentId the document of this session, null if none
+     */
+    fun onDocumentOpen(wiki: DocumentWiki?, documentId: String?)
+}
 
-    /** The backend answered a sync of the document, so it counts as the last sync with it */
-    fun onServerAnswered(backendId: Long)
+/**
+ * The server and account of an open document, with the data of both on this device. The document stays there when the
+ * user selects another wiki while it is open, where the same id is another page: nothing here follows the selection.
+ */
+internal interface DocumentWiki {
+    val backendId: Long
+
+    /** everything of this wiki, for what the editor does with it besides the document itself; null only in tests */
+    val bound: BoundWiki?
+
+    /** where the user was in the document, and its text for reading offline */
+    val pages: PageMemory
+
+    fun isSignedIn(): Boolean
+
+    /** The server refused the session of the document */
+    fun onUnauthenticated()
+
+    /** The server answered a sync of the document, so it counts as the last sync with it */
+    fun onServerAnswered()
 
     /** @param tooLarge whether the server refused the changes of the local copy as too large, see [ConnectionStatus.isTooLarge] */
     fun onTooLarge(documentId: String, tooLarge: Boolean)
 
-    suspend fun currentBackend(): BackendConfig?
-
     /** Reads and parses the local copy, so this is not called on the main thread */
-    fun createSyncedDocument(
-        documentId: String,
-        serverConfig: BackendServerConfig,
-        backendId: Long,
-        listener: AutomergeDocumentSyncManager.Listener,
-        instanceId: String,
-    ): SyncedDocument
-
-    /** @param documentId the document of this session, null if none */
-    fun onDocumentOpen(documentId: String?)
+    fun createSyncedDocument(documentId: String, listener: AutomergeDocumentSyncManager.Listener, instanceId: String): SyncedDocument
 
     fun hasLocalCopy(documentId: String): Boolean
 
@@ -150,9 +163,6 @@ internal interface DocumentSessionEnvironment {
      * @param onCached called with what the database knows, before the server is asked
      */
     suspend fun loadDocument(documentId: String, onCached: (CachedDocument?) -> Unit): DocumentLoad
-
-    /** keeps the old offline cache up to date */
-    suspend fun updateContentCache(documentId: String, text: String)
 }
 
 /**
@@ -287,9 +297,12 @@ internal class DocumentSession(
     /** see [onPresenceIndexesChanged] */
     private var presenceIndexes = false
 
-    /** the backend of the open document */
-    var backendId: Long? = null
-        private set
+    /** the wiki of the open document, null while none is open */
+    val wiki: DocumentWiki? get() = _wiki.value
+    private val _wiki = MutableStateFlow<DocumentWiki?>(null)
+
+    /** @return [wiki] as soon as the document is open */
+    suspend fun awaitWiki(): DocumentWiki = _wiki.filterNotNull().first()
 
     /** the document could not be loaded from the server, until the server is back */
     private var documentLoadFailed = false
@@ -308,7 +321,7 @@ internal class DocumentSession(
         scope.launch {
             // sync again as soon as the user signed in again
             environment.sessionChanges.collect { backendId ->
-                if (backendId == this@DocumentSession.backendId && environment.isSignedIn(backendId) &&
+                if (backendId == wiki?.backendId && wiki?.isSignedIn() == true &&
                     syncedDocument?.isConnected == false && !_state.value.tooLargeForServer && !_state.value.notLoadable
                 ) {
                     reconnect()
@@ -346,20 +359,22 @@ internal class DocumentSession(
         if (documentId != null && syncedDocument?.documentId == documentId) {
             // the open document moved: the manager already follows its new id
             _state.update { old -> old.copy(documentId = documentId) }
-            environment.onDocumentOpen(documentId)
+            environment.onDocumentOpen(wiki, documentId)
             scope.launch { host.loadWikiTree(documentId) }
             load(documentId, connect = false)
             return
         }
-        if (documentId != null &&
-            withContext(environment.ioDispatcher) { !environment.hasLocalCopy(documentId) }
+        // everything from here on is about this wiki, also when the user selects another one before the document is open
+        val wiki = if (documentId == null) null else environment.currentWiki()
+        if (documentId != null && wiki != null &&
+            withContext(environment.ioDispatcher) { !wiki.hasLocalCopy(documentId) }
         ) {
             // a copy held under an old id of this document (moved while the app was
             // offline) must be re-keyed before the copy is loaded, or its edits would not
             // show up
             _state.update { old -> old.copy(loading = true) }
             val currentId = withTimeoutOrNull(REDIRECT_TIMEOUT_MS) {
-                withContext(environment.ioDispatcher) { environment.followRedirect(documentId) }
+                withContext(environment.ioDispatcher) { wiki.followRedirect(documentId) }
             }
             if (currentId != null && currentId != documentId) {
                 _documentId.value = currentId
@@ -382,7 +397,8 @@ internal class DocumentSession(
         // nothing may reach the old document while the next one loads
         syncedDocument = null
         openingTimeout?.cancel()
-        environment.onDocumentOpen(documentId)
+        _wiki.value = wiki
+        environment.onDocumentOpen(wiki, documentId)
         text.unbind()
         localCopyAvailable.value = false
         unsyncedChanges.value = false
@@ -391,16 +407,13 @@ internal class DocumentSession(
 
         if (documentId == null) return
 
-        val backend = environment.currentBackend()
-        val serverConfig = backend?.serverConfig
-        if (serverConfig == null) {
+        if (wiki == null) {
             host.onBackendGone()
             return
         }
-        backendId = backend.id
 
         val document = withContext(environment.ioDispatcher) {
-            environment.createSyncedDocument(documentId, serverConfig, backend.id, listener(documentId, backend.id), instanceId)
+            wiki.createSyncedDocument(documentId, listener(documentId, wiki), instanceId)
         }
         syncedDocument = document
         document.onLocalColorChanged(localColor)
@@ -416,12 +429,12 @@ internal class DocumentSession(
         load(documentId, connect = true)
     }
 
-    private fun listener(documentId: String, backendId: Long) = object : AutomergeDocumentSyncManager.Listener {
+    private fun listener(documentId: String, wiki: DocumentWiki) = object : AutomergeDocumentSyncManager.Listener {
         override fun onConnectionStatusChanged(connected: Boolean, closeCode: Int?, throwable: Throwable?) {
             val status = ConnectionStatus(connected, closeCode, throwable)
             if (status.isAuthenticationFailure) {
                 // edits stay in the local copy and sync after the next sign-in
-                environment.onUnauthenticated(backendId)
+                wiki.onUnauthenticated()
             }
             if (status.isNotLoadable) {
                 // the manager stopped trying, only the user tries again
@@ -430,7 +443,7 @@ internal class DocumentSession(
             if (status.isTooLarge) {
                 // the manager does not reconnect, the changes stay in the local copy
                 _state.update { old -> old.copy(tooLargeForServer = true) }
-                environment.onTooLarge(syncedDocument?.documentId ?: documentId, true)
+                wiki.onTooLarge(syncedDocument?.documentId ?: documentId, true)
             }
             _connectionStatus.value = status
             // without a local copy the text is still on its way. A failed connection
@@ -445,7 +458,7 @@ internal class DocumentSession(
             _state.update { old -> old.copy(loading = false, noOfflineVersion = false) }
 
             scope.launch {
-                environment.updateContentCache(syncedDocument?.documentId ?: documentId, text)
+                wiki.pages.saveText(syncedDocument?.documentId ?: documentId, text)
             }
         }
 
@@ -496,7 +509,7 @@ internal class DocumentSession(
             if (!unsynced) {
                 // the server took them after all, after a try of the user: its limits may have changed
                 _state.update { old -> old.copy(tooLargeForServer = false) }
-                environment.onTooLarge(syncedDocument?.documentId ?: documentId, false)
+                wiki.onTooLarge(syncedDocument?.documentId ?: documentId, false)
             }
         }
 
@@ -506,7 +519,7 @@ internal class DocumentSession(
         }
 
         override fun onServerAnswered() {
-            environment.onServerAnswered(backendId)
+            wiki.onServerAnswered()
         }
 
         override fun onLocalEditsKeptAside() {
@@ -521,7 +534,8 @@ internal class DocumentSession(
         // the text comes through the connection, it does not wait for the item tree
         if (connect) reconnect()
 
-        val result = environment.loadDocument(documentId) { cached ->
+        val wiki = wiki ?: return
+        val result = wiki.loadDocument(documentId) { cached ->
             if (connect) {
                 // the offline version, if the server does not answer in time
                 loadedDocument = cached
@@ -589,20 +603,23 @@ internal class DocumentSession(
     }
 
     private suspend fun loadKeptTexts(documentId: String) {
-        val kept = withContext(environment.ioDispatcher) { environment.keptTexts(documentId).isNotEmpty() }
+        val wiki = wiki ?: return
+        val kept = withContext(environment.ioDispatcher) { wiki.keptTexts(documentId).isNotEmpty() }
         if (_documentId.value == documentId) _state.update { old -> old.copy(hasKeptText = kept) }
     }
 
     /** @return the texts the device kept for the open document, see [State.hasKeptText] */
     suspend fun keptTexts(): List<KeptText> {
         val documentId = _documentId.value ?: return emptyList()
-        return withContext(environment.ioDispatcher) { environment.keptTexts(documentId) }
+        val wiki = wiki ?: return emptyList()
+        return withContext(environment.ioDispatcher) { wiki.keptTexts(documentId) }
     }
 
     /** Deletes the texts the device kept for the open document, see [State.hasKeptText] */
     suspend fun discardKeptTexts() {
         val documentId = _documentId.value ?: return
-        withContext(environment.ioDispatcher) { environment.discardKeptTexts(documentId) }
+        val wiki = wiki ?: return
+        withContext(environment.ioDispatcher) { wiki.discardKeptTexts(documentId) }
         _state.update { old -> old.copy(hasKeptText = false) }
     }
 
@@ -673,6 +690,6 @@ internal class DocumentSession(
 
     fun close() {
         syncedDocument?.shutdown()
-        environment.onDocumentOpen(null)
+        environment.onDocumentOpen(null, null)
     }
 }

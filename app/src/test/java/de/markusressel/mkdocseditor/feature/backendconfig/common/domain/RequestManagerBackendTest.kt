@@ -1,10 +1,10 @@
 package de.markusressel.mkdocseditor.feature.backendconfig.common.domain
 
 import android.app.Application
-import de.markusressel.mkdocsrestclient.AuthorizationProvider
 import de.markusressel.mkdocsrestclient.BackendNotConfiguredException
 import de.markusressel.mkdocsrestclient.MkDocsRestClient
 import de.markusressel.mkdocsrestclient.RequestManager
+import de.markusressel.mkdocsrestclient.RequestTarget
 import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
 import org.junit.runner.RunWith
@@ -83,10 +83,7 @@ class RequestManagerBackendTest {
     @Test
     fun theFirstRequestOfANewClientGoesToTheBackendWithTheSession() = runBlocking<Unit> {
         val client = MkDocsRestClient(
-            RequestManager(
-                baseUrl = { serverUrl },
-                authorizationProvider = AuthorizationProvider.bearer { "token" },
-            )
+            RequestManager { RequestTarget(serverUrl, authorization = "Bearer token") }
         )
 
         client.isHostAlive()
@@ -96,7 +93,7 @@ class RequestManagerBackendTest {
 
     @Test
     fun theBaseUrlKeepsItsPath() = runBlocking<Unit> {
-        val client = MkDocsRestClient(RequestManager(baseUrl = { serverUrl + "wiki/" }))
+        val client = MkDocsRestClient(RequestManager { RequestTarget(serverUrl + "wiki/") })
 
         client.isHostAlive()
 
@@ -106,7 +103,7 @@ class RequestManagerBackendTest {
     @Test
     fun aChangedBackendCountsFromTheNextRequestOn() = runBlocking<Unit> {
         var baseUrl: String? = null
-        val client = MkDocsRestClient(RequestManager(baseUrl = { baseUrl }))
+        val client = MkDocsRestClient(RequestManager { RequestTarget(baseUrl ?: throw BackendNotConfiguredException()) })
 
         client.isHostAlive()
         assertEquals(0, server.received.size)
@@ -124,7 +121,7 @@ class RequestManagerBackendTest {
     fun anUnauthorizedAnswerCallsTheListener() = runBlocking<Unit> {
         var calls = 0
         server.status = 401
-        val client = MkDocsRestClient(RequestManager(baseUrl = { serverUrl }, unauthorizedListener = { calls++ }))
+        val client = MkDocsRestClient(RequestManager { RequestTarget(serverUrl, onUnauthorized = { calls++ }) })
 
         client.isHostAlive()
 

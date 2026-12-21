@@ -195,11 +195,24 @@ class AuthRepositoryTest {
 
     @Test
     fun `login required until the next sign in`() = runTest {
-        repository.onUnauthenticated(7)
+        repository.onUnauthenticated(7, token = null)
         assertEquals(setOf(7L), repository.loginRequired.value)
         api.onLogin = { _, _ -> okResponse() }
         repository.login(backend, "markus", "pw")
         assertTrue(repository.loginRequired.value.isEmpty())
+    }
+
+    @Test
+    fun `a late rejection of a replaced session of the same account keeps the new one`() = runTest {
+        store.put(7, AuthSession(token = "new", expiresAt = null, username = "markus"))
+
+        repository.onUnauthenticated(7, token = "old")
+        assertEquals("new", repository.token(7))
+        assertTrue(repository.loginRequired.value.isEmpty())
+
+        repository.onUnauthenticated(7, token = "new")
+        assertNull(repository.token(7))
+        assertEquals(setOf(7L), repository.loginRequired.value)
     }
 
     private fun account(role: String) = AccountInfo(id = "id1", username = "markus", displayName = "Markus", role = role)
