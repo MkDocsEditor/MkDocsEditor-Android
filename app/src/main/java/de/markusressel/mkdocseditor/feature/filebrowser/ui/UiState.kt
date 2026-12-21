@@ -83,6 +83,8 @@ internal sealed interface DialogState {
         val usedByUnavailable: Boolean = false,
         val openElsewhere: Boolean = false,
         val working: Boolean = false,
+        /** the references shown, which a delete queued without a connection counts as confirmed */
+        val seen: List<BacklinkModel>? = null,
     ) : DialogState
 
     /**

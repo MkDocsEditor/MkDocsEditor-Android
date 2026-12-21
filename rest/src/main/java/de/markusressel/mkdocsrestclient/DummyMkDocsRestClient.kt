@@ -26,6 +26,7 @@ import de.markusressel.mkdocsrestclient.reference.BacklinksModel
 import de.markusressel.mkdocsrestclient.reference.DocumentReferencesModel
 import de.markusressel.mkdocsrestclient.reference.LinkResultModel
 import de.markusressel.mkdocsrestclient.reference.LinkedResourcesModel
+import de.markusressel.mkdocsrestclient.resource.ConditionalDeleteAnswer
 import de.markusressel.mkdocsrestclient.reference.MoveRequestModel
 import de.markusressel.mkdocsrestclient.reference.MoveResultModel
 import de.markusressel.mkdocsrestclient.reference.MovedListModel
@@ -274,6 +275,9 @@ class DummyMkDocsRestClient : IMkDocsRestClient {
     override suspend fun deleteResource(id: String): Result<String, FuelError> {
         return Result.success("")
     }
+
+    override suspend fun deleteResourceIf(id: String, sha256: String): Result<ConditionalDeleteAnswer, FuelError> =
+        Result.success(ConditionalDeleteAnswer.Deleted)
 
     override fun enableLogging() {}
     override fun disableLogging() {}

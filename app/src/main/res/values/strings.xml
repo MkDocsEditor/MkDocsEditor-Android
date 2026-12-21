@@ -237,6 +237,18 @@
         <item quantity="other">%1$d files are not uploaded and will be lost for %2$s. This cannot be undone.</item>
     </plurals>
     <string name="uploads_other_account_discard_confirm">Discard for good</string>
+    <string name="delete_queued">No connection. The file is deleted on the server once it can be reached again.</string>
+    <string name="uploads_deletes_headline">Deletes waiting for the server</string>
+    <string name="uploads_delete_state_queued">Deleted on this device, waiting for the server.</string>
+    <string name="uploads_delete_state_error">The server did not answer. Next try at %1$s.</string>
+    <string name="uploads_delete_changed_title">%1$s was not deleted</string>
+    <string name="uploads_delete_changed">Someone changed the file after you deleted it. It stays on the server until you decide.</string>
+    <string name="uploads_delete_more_links_title">%1$s was not deleted</string>
+    <string name="uploads_delete_more_links">More pages link to it now than you were shown. It stays on the server until you decide.</string>
+    <string name="uploads_delete_new_pages">Also linked from</string>
+    <string name="uploads_delete_anyway">Delete anyway</string>
+    <string name="uploads_delete_keep">Keep it</string>
+    <string name="uploads_delete_cancel">Cancel delete</string>
     <string name="file_staged">Added. The file goes to the server in the background, also when it can only be reached later.</string>
     <string name="transfer_uploading">Uploading %1$s</string>
     <string name="transfer_downloading">Downloading %1$s</string>

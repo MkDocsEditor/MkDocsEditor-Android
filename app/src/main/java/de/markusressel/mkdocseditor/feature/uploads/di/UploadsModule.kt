@@ -6,7 +6,25 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import de.markusressel.mkdocseditor.auth.domain.AuthRepository
+import de.markusressel.mkdocseditor.data.persistence.QueuedDeletePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
+import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxQueuedDeleteStore
+import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteStore
+import de.markusressel.mkdocseditor.feature.uploads.domain.QueueDelete
+import de.markusressel.mkdocseditor.feature.uploads.domain.QueuedDeleteActions
+import de.markusressel.mkdocseditor.feature.uploads.domain.QueuedDeleteApi
+import de.markusressel.mkdocseditor.feature.uploads.domain.SendQueuedDeletes
+import de.markusressel.mkdocseditor.feature.uploads.domain.sha256Of
+import com.github.ajalt.timberkt.Timber
+import com.github.kittinunf.fuel.core.FuelError
+import com.github.kittinunf.result.Result
+import com.github.kittinunf.result.map
+import de.markusressel.mkdocseditor.service.DeleteWork
+import de.markusressel.mkdocseditor.service.QueuedDeletesScheduler
+import de.markusressel.mkdocseditor.service.WorkManagerDeleteWork
+import de.markusressel.mkdocseditor.storage.ResourceStore
+import de.markusressel.mkdocseditor.storage.ResourceVariant
+import de.markusressel.mkdocsrestclient.reference.ItemType
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WikiScope
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.AppScope
 import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxStagedUploadStore
@@ -91,4 +109,68 @@ internal object UploadsModule {
         reservationsChanged = reservations.changes,
         listReservations = { reservations.read().result },
     )
+
+    @Provides
+    @Singleton
+    fun provideQueuedDeleteStore(persistence: QueuedDeletePersistenceManager): QueuedDeleteStore =
+        ObjectBoxQueuedDeleteStore(persistence, Moshi.Builder().build())
+
+    @Provides
+    fun provideQueueDelete(store: QueuedDeleteStore, owners: UploadOwners, resourceStore: ResourceStore): QueueDelete = QueueDelete(
+        store = store,
+        owner = { owners.current()?.owner },
+        keptFile = { resource ->
+            resourceStore.current().file(resource.id, resource.modtime, ResourceVariant.Original(resource.name)).takeIf { it.isFile }
+        },
+    )
+
+    @Provides
+    fun provideSendQueuedDeletes(
+        store: QueuedDeleteStore,
+        restClient: IMkDocsRestClient,
+        owners: UploadOwners,
+        resourceStore: ResourceStore,
+    ): SendQueuedDeletes = SendQueuedDeletes(
+        store = store,
+        api = object : QueuedDeleteApi {
+            override suspend fun backlinks(resourceId: String) =
+                restClient.getBacklinks(ItemType.RESOURCE, resourceId).map { it.backlinks }
+            override suspend fun resource(resourceId: String) = restClient.getResource(resourceId)
+            override suspend fun sha256(resourceId: String): Result<String, FuelError> {
+                val target = resourceStore.current().incoming()
+                try {
+                    return restClient.downloadResourceTo(resourceId, target).map { file -> file.inputStream().use(::sha256Of) }
+                } finally {
+                    if (target.exists() && !target.delete()) Timber.w { "Could not delete the download ${target.name}" }
+                }
+            }
+            override suspend fun deleteIf(resourceId: String, sha256: String) = restClient.deleteResourceIf(resourceId, sha256)
+        },
+        // a server that answers only owners with a send right; signed out as another account, nothing goes
+        owner = { owners.current()?.takeIf { it.maySend }?.owner },
+        onDeleted = { delete -> resourceStore.current().drop(delete.resourceId) },
+    )
+
+    @Provides
+    fun provideDeleteWork(work: WorkManagerDeleteWork): DeleteWork = work
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Provides
+    @Singleton
+    fun provideQueuedDeletesScheduler(
+        store: QueuedDeleteStore,
+        owners: UploadOwners,
+        work: DeleteWork,
+        networkManager: NetworkManager,
+        authRepository: AuthRepository,
+    ): QueuedDeletesScheduler = QueuedDeletesScheduler(
+        store = store,
+        owner = { owners.current()?.takeIf { it.maySend }?.owner },
+        work = work,
+        retriggers = merge(networkManager.defaultNetwork.newValues().map { }, authRepository.sessionChanges.map { }),
+    )
+
+    @Provides
+    fun provideQueuedDeleteActions(store: QueuedDeleteStore, owners: UploadOwners, scheduler: QueuedDeletesScheduler): QueuedDeleteActions =
+        QueuedDeleteActions(store, owner = { owners.current()?.owner }) { scheduler.sendNow() }
 }

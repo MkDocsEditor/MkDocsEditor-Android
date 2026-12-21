@@ -128,7 +128,7 @@ internal class ResourceViewModel @Inject constructor(
         showMessage = { _events.send(ResourceEvent.Toast(it.text(context))) },
         // a move gives the file a new id, the newer tree leads to it
         reload = { launch { refreshTree() } },
-        deleteItem = { item, force -> deleteItemUseCase(item, force) },
+        deleteItem = { item, force, seen -> deleteItemUseCase(item, force, seen) },
         onDeleted = { _events.send(ResourceEvent.Close) },
     )
 

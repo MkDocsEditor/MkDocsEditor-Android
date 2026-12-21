@@ -196,6 +196,8 @@ data class ApiErrorDetailsModel(
      * when an item is there (docs/offline-resources.md section 9)
      */
     val reserved: Boolean? = null,
+    /** with `precondition-failed`: the hash of the version of the file there now (docs/offline-resources.md section 14) */
+    val sha256: String? = null,
 )
 
 /**

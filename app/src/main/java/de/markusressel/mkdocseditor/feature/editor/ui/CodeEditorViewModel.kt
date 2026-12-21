@@ -251,7 +251,7 @@ internal class CodeEditorViewModel @Inject constructor(
         showMessage = { showMessage(it.text(context)) },
         // the page follows a move through its connection, the tree is for the pickers and the preview
         reload = { launch { uiState.value.documentId?.let { refreshWikiTree(it) } } },
-        deleteItem = { item, force -> deleteItemUseCase(item, force) },
+        deleteItem = { item, force, seen -> deleteItemUseCase(item, force, seen) },
         ownConnection = true,
         onDeleted = { _navigationEvents.send(NavigationRequest.Close) },
         pins = pinActions,

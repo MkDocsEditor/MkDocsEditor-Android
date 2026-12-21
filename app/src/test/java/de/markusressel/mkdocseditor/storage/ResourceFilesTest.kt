@@ -149,6 +149,20 @@ class ResourceFilesTest {
     }
 
     @Test
+    fun `a file deleted on the server is dropped in every form, and no longer counts`() {
+        files.write("gone", Date(1), original("g.jpg"), ByteArray(10), shown = now)
+        files.write("gone", Date(1), ResourceVariant.Still(ResourceVariant.THUMBNAIL_PX), ByteArray(5), shown = now)
+        files.write("gone-too", Date(1), original("t.jpg"), ByteArray(7), shown = now)
+        assertEquals(22, files.totalBytes())
+
+        files.drop("gone")
+
+        assertFalse(files.has("gone", Date(1), original("g.jpg")))
+        assertTrue(files.has("gone-too", Date(1), original("t.jpg")), "an id that starts the same stays")
+        assertEquals(7, files.totalBytes())
+    }
+
+    @Test
     fun `clearing drops everything`() {
         files.write("a", Date(1), original("a"), ByteArray(10), shown = now)
         files.clear()

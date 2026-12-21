@@ -20,7 +20,9 @@ package de.markusressel.mkdocsrestclient.resource
 
 import com.github.kittinunf.fuel.core.FuelError
 import com.github.kittinunf.fuel.core.Method
+import de.markusressel.mkdocsrestclient.reference.ApiErrorModel
 import com.github.kittinunf.result.Result
+import com.github.kittinunf.result.map
 import de.markusressel.mkdocsrestclient.CachedDownload
 import de.markusressel.mkdocsrestclient.RequestKind
 import de.markusressel.mkdocsrestclient.RequestManager
@@ -72,5 +74,20 @@ class ResourceApiImpl(
     override suspend fun deleteResource(id: String): Result<String, FuelError> {
         return requestManager.doRequest(url = "/resource/$id/", method = Method.DELETE, kind = RequestKind.LongAction)
     }
+
+    override suspend fun deleteResourceIf(id: String, sha256: String): Result<ConditionalDeleteAnswer, FuelError> =
+        requestManager.answer(
+            url = "/resource/$id/",
+            method = Method.DELETE,
+            kind = RequestKind.LongAction,
+            headers = mapOf("If-Match" to "\"sha256:$sha256\""),
+        ).map { response ->
+            when (response.statusCode) {
+                in 200..299 -> ConditionalDeleteAnswer.Deleted
+                412 -> ConditionalDeleteAnswer.Changed(ApiErrorModel.parse(response.data)?.details?.sha256)
+                404 -> ConditionalDeleteAnswer.Gone
+                else -> ConditionalDeleteAnswer.Failed(response.statusCode)
+            }
+        }
 
 }

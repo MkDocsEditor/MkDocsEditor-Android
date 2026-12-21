@@ -181,6 +181,20 @@ class ResourceFiles(
         current <= budgetBytes
     }
 
+    /** drops every version of a file kept, after it was deleted on the server */
+    fun drop(id: String) = synchronized(lock) {
+        root.listFiles { file -> file.isDirectory && file.name.startsWith("$id@") }.orEmpty().forEach { version ->
+            val size = sizeOf(version)
+            if (version.deleteRecursively()) {
+                total = total?.let { it - size }
+            } else {
+                Timber.w { "Could not delete the kept file ${version.name}" }
+                // partly deleted: read the total from the disk again
+                total = null
+            }
+        }
+    }
+
     /** drops everything kept */
     fun clear() = synchronized(lock) {
         versions().forEach { if (!it.deleteRecursively()) Timber.w { "Could not delete the kept file ${it.name}" } }

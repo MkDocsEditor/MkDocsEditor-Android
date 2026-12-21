@@ -39,6 +39,7 @@ import de.markusressel.mkdocseditor.feature.common.ui.compose.TabContentScaffold
 import de.markusressel.mkdocseditor.feature.common.ui.compose.topbar.MkDocsEditorTopAppBar
 import de.markusressel.mkdocseditor.feature.theme.MkDocsEditorTheme
 import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
+import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
@@ -54,6 +55,7 @@ import java.util.Date
  * @param uploads null while not known yet
  * @param otherAccounts files other accounts staged here: this account sees only how many, and may discard them only
  * behind a warning (section 16 of docs/offline-resources.md in the backend)
+ * @param deletes the files deleted without a connection, see [QueuedDeleteCard]
  */
 @Composable
 internal fun UploadsScreenContent(
@@ -67,6 +69,9 @@ internal fun UploadsScreenContent(
     now: Long = System.currentTimeMillis(),
     otherAccounts: List<OtherAccountFiles> = emptyList(),
     onDiscardOtherAccount: (OtherAccountFiles) -> Unit = {},
+    deletes: List<QueuedDelete> = emptyList(),
+    onDeleteAnyway: (id: Long) -> Unit = {},
+    onKeep: (id: Long) -> Unit = {},
 ) {
     var confirmDiscard by rememberSaveable { mutableStateOf<String?>(null) }
     // the files shown when the user asked: those are the ones the warning is about
@@ -81,7 +86,7 @@ internal fun UploadsScreenContent(
         ) {
             when {
                 uploads == null -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                uploads.isEmpty() && otherAccounts.isEmpty() -> Text(
+                uploads.isEmpty() && otherAccounts.isEmpty() && deletes.isEmpty() -> Text(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .padding(24.dp),
@@ -93,6 +98,12 @@ internal fun UploadsScreenContent(
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(otherAccounts, key = { "account-${it.account}" }) { other ->
                             OtherAccountCard(other) { discardingAccount = other }
+                        }
+                        if (deletes.isNotEmpty()) {
+                            item(key = "deletes-headline") { Headline(R.string.uploads_deletes_headline) }
+                            items(deletes, key = { "delete-${it.id}" }) { delete ->
+                                QueuedDeleteCard(delete, now, onDeleteAnyway, onKeep, onOpenPage)
+                            }
                         }
                         if (failed.isNotEmpty()) {
                             item(key = "failed-headline") { Headline(R.string.uploads_failed_headline) }

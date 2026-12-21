@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.uploads.domain
 
+import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -15,17 +16,28 @@ import javax.inject.Inject
  */
 data class UploadsBadge(val count: Int, val failed: Int, val others: Int = 0)
 
-/** null while nothing waits: then the uploads screen has no button */
-internal fun uploadsBadgeOf(files: List<StagedUpload>, others: Int = 0): UploadsBadge? =
-    if (files.isEmpty() && others == 0) null
-    else UploadsBadge(count = files.size, failed = files.count { it.needsUser }, others = others)
+/**
+ * null while nothing waits: then the uploads screen has no button
+ *
+ * @param deletes files deleted without a connection, which count like files on their way
+ */
+internal fun uploadsBadgeOf(files: List<StagedUpload>, others: Int = 0, deletes: List<QueuedDelete> = emptyList()): UploadsBadge? =
+    if (files.isEmpty() && others == 0 && deletes.isEmpty()) null
+    else UploadsBadge(
+        count = files.size + deletes.size,
+        failed = files.count { it.needsUser } + deletes.count { it.needsUser },
+        others = others,
+    )
 
 /** the badge of the uploads buttons of the file browser, the dashboard and the editor */
 internal class ObserveUploadsBadgeUseCase @Inject constructor(
     private val own: OwnStagedFiles,
     private val others: OtherAccountsFiles,
+    private val deletes: QueuedDeleteActions,
 ) {
     operator fun invoke(): Flow<UploadsBadge?> =
-        combine(own.files, others.waiting) { files, waiting -> uploadsBadgeOf(files, waiting.sumOf { it.count }) }
+        combine(own.files, others.waiting, deletes.deletes) { files, waiting, queued ->
+            uploadsBadgeOf(files, waiting.sumOf { it.count }, queued)
+        }
             .distinctUntilChanged()
 }

@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui
 
+import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocsrestclient.dashboard.PinScope
 import de.markusressel.mkdocseditor.feature.dashboard.domain.PinOutcome
 import de.markusressel.mkdocseditor.feature.dashboard.domain.PinActions
@@ -37,7 +38,7 @@ internal class DialogSlot(
  * The dialogs for one item: rename, move, what links to it, delete. A late answer of the server only goes into the dialog
  * it belongs to. The file browser and the editor both use them.
  *
- * @param deleteItem deletes an item, `force` also while someone has it open
+ * @param deleteItem deletes an item, `force` also while someone has it open, with the references the user was shown
  * @param ownConnection the screen is connected to the item itself (the editor of a page), so the server would always
  * count it as open: the dialog then says whether others have it open, and deletes with force
  * @param onDeleted after the item is gone
@@ -53,7 +54,7 @@ internal class ItemActions(
     private val loadTree: suspend () -> WikiTree?,
     private val showMessage: suspend (BrowserMessage) -> Unit,
     private val reload: () -> Unit,
-    private val deleteItem: suspend (WikiItem, force: Boolean) -> DeleteOutcome,
+    private val deleteItem: suspend (WikiItem, force: Boolean, seen: List<BacklinkModel>?) -> DeleteOutcome,
     private val ownConnection: Boolean = false,
     private val onDeleted: suspend (WikiItem) -> Unit = {},
     private val pins: PinActions? = null,
@@ -291,7 +292,7 @@ internal class ItemActions(
         val list = getBacklinks(item).getOrNull()
         // references from inside a section are deleted with it
         val count = list?.count { !it.internal }
-        updateDeleteDialog(item) { it.copy(usedBy = count, usedByUnavailable = list == null) }
+        updateDeleteDialog(item) { it.copy(usedBy = count, usedByUnavailable = list == null, seen = list) }
     }
 
     /**
@@ -305,7 +306,7 @@ internal class ItemActions(
         if (dialog.working) return
         updateDeleteDialog(dialog.item) { it.copy(working = true) }
         val outcome = try {
-            deleteItem(dialog.item, ownConnection || dialog.openElsewhere)
+            deleteItem(dialog.item, ownConnection || dialog.openElsewhere, dialog.seen)
         } catch (e: Exception) {
             closeDeleteDialog(dialog.item)
             throw e
@@ -318,6 +319,12 @@ internal class ItemActions(
             }
 
             DeleteOutcome.InUse -> updateDeleteDialog(dialog.item) { it.copy(working = false, openElsewhere = true) }
+
+            // it stays in the tree until the server deleted it: the uploads screen shows it meanwhile
+            DeleteOutcome.Queued -> {
+                closeDeleteDialog(dialog.item)
+                showMessage(BrowserMessage.Text(R.string.delete_queued))
+            }
         }
     }
 
