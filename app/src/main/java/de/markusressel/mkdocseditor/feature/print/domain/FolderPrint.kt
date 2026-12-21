@@ -110,8 +110,10 @@ internal sealed interface FolderPrintLimit {
     /**
      * Only the pages directly in the folder print: with its subfolders it has [pages] pages, and [images] pictures if
      * they were counted (null when it was over the page limit, and the subfolders were not collected)
+     *
+     * @param large the first level alone is above a limit too
      */
-    data class FirstLevel(val pages: Int, val images: Int?) : FolderPrintLimit
+    data class FirstLevel(val pages: Int, val images: Int?, val large: Large? = null) : FolderPrintLimit
 
     /** a folder without subfolders above a limit prints with a warning */
     data class Large(val pages: Int, val images: Int) : FolderPrintLimit
@@ -140,26 +142,35 @@ internal data class FolderPrintPlan(
  */
 internal fun planFolderPrint(print: FolderPrint, images: List<Int>): FolderPrintPlan {
     fun count(pages: List<Int>) = pages.sumOf { images.getOrElse(it) { 0 } }
+    fun large(pages: Int, images: Int) =
+        if (pages > FOLDER_PRINT_MAX_PAGES || images > FOLDER_PRINT_MAX_IMAGES) FolderPrintLimit.Large(pages, images) else null
     val all = print.pages.indices.toList()
     val total = count(all)
+    val collected = print.pages.size + print.unavailable.size
     return when {
-        print.overPages && print.subfolders ->
-            FolderPrintPlan(all, total, print.unavailable, FolderPrintLimit.FirstLevel(print.allPages, null))
-        total > FOLDER_PRINT_MAX_IMAGES && print.subfolders -> {
-            val firstLevel = all.filter { print.pages[it].firstLevel }
-            FolderPrintPlan(
-                printed = firstLevel,
-                images = count(firstLevel),
-                unavailable = print.unavailable.filter { it.firstLevel },
-                limit = FolderPrintLimit.FirstLevel(print.allPages, total),
-            )
-        }
-        print.overPages || total > FOLDER_PRINT_MAX_IMAGES -> FolderPrintPlan(
+        print.overPages && print.subfolders -> FolderPrintPlan(
             printed = all,
             images = total,
             unavailable = print.unavailable,
-            limit = FolderPrintLimit.Large(print.pages.size + print.unavailable.size, total),
+            limit = FolderPrintLimit.FirstLevel(print.allPages, null, large(collected, total)),
         )
+        total > FOLDER_PRINT_MAX_IMAGES && print.subfolders -> {
+            val firstLevel = all.filter { print.pages[it].firstLevel }
+            val unavailable = print.unavailable.filter { it.firstLevel }
+            val firstLevelImages = count(firstLevel)
+            FolderPrintPlan(
+                printed = firstLevel,
+                images = firstLevelImages,
+                unavailable = unavailable,
+                limit = FolderPrintLimit.FirstLevel(
+                    pages = print.allPages,
+                    images = total,
+                    large = large(firstLevel.size + unavailable.size, firstLevelImages),
+                ),
+            )
+        }
+        print.overPages || total > FOLDER_PRINT_MAX_IMAGES ->
+            FolderPrintPlan(all, total, print.unavailable, large(collected, total))
         else -> FolderPrintPlan(all, total, print.unavailable, null)
     }
 }

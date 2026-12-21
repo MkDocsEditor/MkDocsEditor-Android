@@ -8,10 +8,10 @@ import kotlin.test.assertEquals
 
 class FolderTextsTest {
 
-    private fun doc(id: String) = DocumentData(0, id, id, 0, Date(0), "$id/", null, false)
+    private fun doc(id: String) = DocumentData(0, id, id, 0, Date(MODTIME), "$id/", null, false)
 
     private val local = mutableMapOf<String, LocalText>()
-    private val stored = mutableMapOf<String, String>()
+    private val stored = mutableMapOf<String, StoredText>()
     private val answers = mutableMapOf<String, ServerText>()
     private val asked = mutableListOf<String>()
 
@@ -37,7 +37,7 @@ class FolderTextsTest {
     @Test
     fun `once the server is out of reach the other pages come from the device alone`() = runTest {
         answers["a"] = ServerText.Unavailable(UnavailableReason.OFFLINE)
-        stored["a"] = "stored a"
+        stored["a"] = StoredText("stored a", modtime = 0)
         local["b"] = LocalText("local b", unsynced = false)
 
         val result = texts("a", "b", "c")
@@ -69,11 +69,34 @@ class FolderTextsTest {
     }
 
     @Test
+    fun `a stored text fetched at the modtime the tree has is taken without asking the server`() = runTest {
+        stored["a"] = StoredText("stored a", modtime = MODTIME)
+        stored["b"] = StoredText("old b", modtime = MODTIME - 1)
+
+        val result = texts("a", "b")
+
+        assertEquals(listOf("b"), asked)
+        assertEquals(mapOf("a" to "stored a", "b" to "server b"), result.texts)
+    }
+
+    @Test
+    fun `unsynced edits win over a current stored text`() = runTest {
+        stored["a"] = StoredText("stored a", modtime = MODTIME)
+        local["a"] = LocalText("local a", unsynced = true)
+
+        assertEquals(mapOf("a" to "local a"), texts("a").texts)
+    }
+
+    @Test
     fun `the progress counts every page`() = runTest {
         val progress = mutableListOf<Int>()
 
         texts("a", "b", "c") { progress += it }
 
         assertEquals(listOf(1, 2, 3), progress)
+    }
+
+    private companion object {
+        const val MODTIME = 1_700_000_000_000L
     }
 }

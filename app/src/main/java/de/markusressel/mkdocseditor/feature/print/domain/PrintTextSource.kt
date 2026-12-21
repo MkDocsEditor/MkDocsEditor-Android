@@ -59,6 +59,9 @@ internal suspend fun printText(
     return server() ?: stored() ?: copy?.text
 }
 
+/** the text stored on the device, with the modtime of the document when it was fetched (0 if unknown) */
+internal class StoredText(val text: String, val modtime: Long)
+
 /** the texts of the pages of a folder print, by document id, and the pages there is no text of */
 internal class FolderTexts(
     val texts: Map<String, String>,
@@ -66,8 +69,10 @@ internal class FolderTexts(
 )
 
 /**
- * The texts of a folder print (`docs/pdf.md` of the backend, section 7), each page by the rules of [printText]. Once
- * the server is out of reach or refuses, the other pages are not asked for: each would wait for it again.
+ * The texts of a folder print (`docs/pdf.md` of the backend, section 7), each page by the rules of [printText], except
+ * that a stored text fetched at the modtime the tree still has is taken without asking the server, as in the web
+ * client: a folder would otherwise ask for every page. Once the server is out of reach or refuses, the other pages are
+ * not asked for: each would wait for it again.
  *
  * @param progress how many pages are done, after each one
  */
@@ -75,7 +80,7 @@ internal suspend fun folderTexts(
     documents: List<DocumentData>,
     local: (DocumentData) -> LocalText?,
     server: suspend (DocumentData) -> ServerText,
-    stored: (DocumentData) -> String?,
+    stored: (DocumentData) -> StoredText?,
     progress: (done: Int) -> Unit = {},
 ): FolderTexts {
     val texts = LinkedHashMap<String, String>()
@@ -84,7 +89,9 @@ internal suspend fun folderTexts(
     documents.forEachIndexed { index, document ->
         val copy = local(document)
         var reason = stopped
+        val saved = stored(document)
         var text = copy?.takeIf { it.unsynced }?.text
+        if (text == null && saved != null && saved.modtime != 0L && saved.modtime == document.modtime.time) text = saved.text
         if (text == null && stopped == null) {
             when (val answer = server(document)) {
                 is ServerText.Text -> text = answer.text
@@ -96,7 +103,7 @@ internal suspend fun folderTexts(
                 }
             }
         }
-        text = text ?: stored(document) ?: copy?.text
+        text = text ?: saved?.text ?: copy?.text
         if (text != null) texts[document.id] = text else unavailable += document to (reason ?: UnavailableReason.FAILED)
         progress(index + 1)
     }
@@ -108,7 +115,7 @@ internal suspend fun folderTexts(
  */
 internal class PrintTextSource(
     private val localDocumentStore: LocalDocumentStore,
-    private val storedText: (documentId: String) -> String?,
+    private val storedText: (documentId: String) -> StoredText?,
     private val serverText: suspend (documentId: String) -> ServerText,
 ) {
     @Inject
@@ -118,7 +125,7 @@ internal class PrintTextSource(
         restClient: IMkDocsRestClient,
     ) : this(
         localDocumentStore = localDocumentStore,
-        storedText = { documentContentPersistenceManager.findByDocumentId(it)?.text },
+        storedText = { documentContentPersistenceManager.findByDocumentId(it)?.let { stored -> StoredText(stored.text, stored.modtime) } },
         serverText = { documentId ->
             // a slow server is not waited for long: the device has a stored copy
             restClient.getDocumentContent(documentId, RequestKind.Blocking).fold(
@@ -142,7 +149,7 @@ internal class PrintTextSource(
             live = liveText,
             local = { readOrNull("the local copy") { localText(documentId, origin) } },
             server = { (serverText(documentId) as? ServerText.Text)?.text },
-            stored = { readOrNull("the stored text") { storedText(documentId) } },
+            stored = { readOrNull("the stored text") { storedText(documentId)?.text } },
         )
     }
 

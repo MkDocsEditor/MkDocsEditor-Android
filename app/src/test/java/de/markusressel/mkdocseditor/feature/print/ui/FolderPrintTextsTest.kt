@@ -8,7 +8,6 @@ import de.markusressel.mkdocseditor.feature.print.domain.FolderPrintPlan
 import de.markusressel.mkdocseditor.feature.print.domain.UnavailablePage
 import de.markusressel.mkdocseditor.feature.print.domain.UnavailableReason
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
@@ -28,7 +27,7 @@ class FolderPrintTextsTest {
             "1 page with 1 image from “Kitchen”, after a contents page. Every page starts on a new sheet.",
             texts.summary,
         )
-        assertNull(texts.warning)
+        assertEquals(emptyList<String>(), texts.warnings)
     }
 
     @Test
@@ -42,7 +41,7 @@ class FolderPrintTextsTest {
         assertEquals(
             "With its subfolders it has 80 pages, more than 50: printing that much at once takes long and may fail. " +
                 "Only the pages directly in “Kitchen” are printed; print the subfolders one by one.",
-            texts.warning,
+            texts.warnings.single(),
         )
     }
 
@@ -54,7 +53,17 @@ class FolderPrintTextsTest {
             FolderPrintPlan(listOf(0, 1), 160, emptyList(), FolderPrintLimit.Large(pages = 2, images = 160)),
         )
 
-        assertEquals("2 pages with 160 images is a lot: the print may take a long while.", texts.warning)
+        assertEquals(listOf("2 pages with 160 images is a lot: the print may take a long while."), texts.warnings)
+    }
+
+    @Test
+    fun `a first level that is large itself warns about both`() {
+        val limit = FolderPrintLimit.FirstLevel(pages = 80, images = null, large = FolderPrintLimit.Large(pages = 60, images = 10))
+
+        val texts = folderPrintTexts(resources, "Kitchen", FolderPrintPlan(listOf(0), 10, emptyList(), limit))
+
+        assertEquals(2, texts.warnings.size)
+        assertEquals("60 pages with 10 images is a lot: the print may take a long while.", texts.warnings[1])
     }
 
     @Test

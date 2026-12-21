@@ -66,14 +66,17 @@ internal class OfflineSyncWorker @AssistedInject constructor(
     }
 
     private suspend fun work(): CacheOutcome {
-        val documentIds = dataRepository.getAllDocuments().map { it.id }
+        val documents = dataRepository.getAllDocuments()
+        val documentIds = documents.map { it.id }
+        // fetched after the tree was read: the text is at least as new as this
+        val modtimes = documents.associate { it.id to it.modtime.time }
         Timber.d { "Running background worker for updating offline cache of ${documentIds.size} documents..." }
         // use random order to evenly distribute probability of caching a document
         val outcome = cacheDocuments(
             documentIds = documentIds.shuffled(),
             getContent = restClient::getDocumentContent,
             store = { documentId, text ->
-                documentContentPersistenceManager.insertOrUpdate(documentId = documentId, text = text)
+                documentContentPersistenceManager.insertOrUpdate(documentId = documentId, text = text, modtime = modtimes[documentId])
             },
         )
         if (outcome == CacheOutcome.Complete) {

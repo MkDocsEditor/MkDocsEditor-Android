@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import dagger.hilt.android.EntryPointAccessors
 import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.feature.print.domain.FOLDER_PRINT_MAX_IMAGES
@@ -46,6 +47,10 @@ internal fun FolderPrintDialog(state: FolderPrintState, onConfirm: () -> Unit, o
     AlertDialog(
         modifier = Modifier.testTag("print-folder-dialog"),
         onDismissRequest = onDismiss,
+        // a tap beside the dialog while it works must not throw the work away; Back and Cancel still do
+        properties = DialogProperties(
+            dismissOnClickOutside = step !is FolderPrintStep.Collecting && step !is FolderPrintStep.Printing,
+        ),
         title = { Text(stringResource(R.string.print_folder_title, state.title)) },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
@@ -59,7 +64,7 @@ internal fun FolderPrintDialog(state: FolderPrintState, onConfirm: () -> Unit, o
                     is FolderPrintStep.Ready -> {
                         val texts = folderPrintTexts(LocalResources.current, state.title, step.plan)
                         Text(texts.summary, modifier = Modifier.testTag("print-folder-summary"))
-                        texts.warning?.let {
+                        texts.warnings.forEach {
                             Text(
                                 text = it,
                                 color = MaterialTheme.colorScheme.error,
@@ -122,10 +127,10 @@ private fun Progress(text: String, done: Int, total: Int) {
 /**
  * The texts of a folder print that is ready, as the web client words them
  *
- * @param warning that it is above a limit
+ * @param warnings that it is above a limit
  * @param unavailable the pages left out, a line per reason
  */
-internal data class FolderPrintTexts(val summary: String, val warning: String?, val unavailable: List<String>)
+internal data class FolderPrintTexts(val summary: String, val warnings: List<String>, val unavailable: List<String>)
 
 internal fun folderPrintTexts(resources: Resources, title: String, plan: FolderPrintPlan): FolderPrintTexts {
     fun pages(count: Int) = resources.getQuantityString(R.plurals.print_folder_pages, count, count)
@@ -135,14 +140,19 @@ internal fun folderPrintTexts(resources: Resources, title: String, plan: FolderP
     } else {
         resources.getString(R.string.print_folder_summary, pages(plan.printed.size), images(plan.images), title)
     }
-    val warning = when (val limit = plan.limit) {
-        null -> null
-        is FolderPrintLimit.Large -> resources.getString(R.string.print_folder_large, pages(limit.pages), images(limit.images))
-        is FolderPrintLimit.FirstLevel -> if (limit.images == null) {
-            resources.getString(R.string.print_folder_first_level_pages, limit.pages, FOLDER_PRINT_MAX_PAGES, title)
-        } else {
-            resources.getString(R.string.print_folder_first_level_images, limit.images, FOLDER_PRINT_MAX_IMAGES, title)
-        }
+    fun large(limit: FolderPrintLimit.Large) =
+        resources.getString(R.string.print_folder_large, pages(limit.pages), images(limit.images))
+    val warnings = when (val limit = plan.limit) {
+        null -> emptyList()
+        is FolderPrintLimit.Large -> listOf(large(limit))
+        is FolderPrintLimit.FirstLevel -> listOfNotNull(
+            if (limit.images == null) {
+                resources.getString(R.string.print_folder_first_level_pages, limit.pages, FOLDER_PRINT_MAX_PAGES, title)
+            } else {
+                resources.getString(R.string.print_folder_first_level_images, limit.images, FOLDER_PRINT_MAX_IMAGES, title)
+            },
+            limit.large?.let(::large),
+        )
     }
     val unavailable = UnavailableReason.entries.mapNotNull { reason ->
         val names = plan.unavailable.filter { it.reason == reason }.map { it.title }
@@ -158,5 +168,5 @@ internal fun folderPrintTexts(resources: Resources, title: String, plan: FolderP
             list,
         )
     }
-    return FolderPrintTexts(summary, warning, unavailable)
+    return FolderPrintTexts(summary, warnings, unavailable)
 }

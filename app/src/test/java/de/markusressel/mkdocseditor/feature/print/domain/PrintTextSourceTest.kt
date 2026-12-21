@@ -21,7 +21,7 @@ class PrintTextSourceTest {
 
     private val source = PrintTextSource(
         localDocumentStore = store,
-        storedText = { stored },
+        storedText = { stored?.let { StoredText(it, modtime = 0) } },
         serverText = { serverAsked++; server?.let { ServerText.Text(it) } ?: ServerText.Unavailable(UnavailableReason.OFFLINE) },
     )
 

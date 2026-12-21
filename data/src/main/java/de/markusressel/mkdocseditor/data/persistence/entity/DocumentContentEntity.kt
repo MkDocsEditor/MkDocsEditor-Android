@@ -15,6 +15,11 @@ data class DocumentContentEntity(
     var date: Long = 0,
     @Unique(onConflict = ConflictStrategy.REPLACE) val documentId: String = "",
     var text: String = "",
+    /**
+     * the modtime of the document (ms) in the tree when [text] was fetched from the server, 0 when unknown or when the
+     * text came from elsewhere: a print takes the text without asking the server while the tree's modtime is the same
+     */
+    var modtime: Long = 0,
     var selection: Int = 0,
     var zoomLevel: Float = 1F,
     var panX: Float = 0F,

@@ -105,6 +105,32 @@ class FolderPrintTest {
     }
 
     @Test
+    fun `a first level over the page limit by itself also warns that it is large`() {
+        val pages = List(52) { page("p$it") }
+
+        val plan = planFolderPrint(print(pages, allPages = 90, subfolders = true), List(52) { 0 })
+
+        assertEquals(FolderPrintLimit.FirstLevel(pages = 90, images = null, large = FolderPrintLimit.Large(52, 0)), plan.limit)
+    }
+
+    @Test
+    fun `a first level over the image limit by itself also warns that it is large`() {
+        val pages = listOf(page("a"), page("b"))
+
+        val plan = planFolderPrint(print(pages, allPages = 80, subfolders = true), listOf(160, 10))
+
+        assertEquals(FolderPrintLimit.FirstLevel(pages = 80, images = null, large = FolderPrintLimit.Large(2, 170)), plan.limit)
+    }
+
+    @Test
+    fun `a first level still over the image limit after leaving out the subfolders warns that it is large`() {
+        val plan = planFolderPrint(print(listOf(page("a"), page("b", firstLevel = false))), listOf(151, 10))
+
+        assertEquals(listOf(0), plan.printed)
+        assertEquals(FolderPrintLimit.FirstLevel(pages = 2, images = 161, large = FolderPrintLimit.Large(1, 151)), plan.limit)
+    }
+
+    @Test
     fun `a folder without subfolders above a limit prints whole, with a warning`() {
         val plan = planFolderPrint(print(listOf(page("a"), page("b"))), listOf(100, 51))
 

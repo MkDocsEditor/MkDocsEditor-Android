@@ -23,10 +23,13 @@ class DocumentContentPersistenceManager @Inject constructor(
      *
      * @param documentId the documentId for reference
      * @param text the text content of the document
+     * @param modtime the modtime of the document in the tree when [text] was fetched from the server; null for a text
+     * from elsewhere
      */
     fun insertOrUpdate(
         documentId: String,
         text: String? = null,
+        modtime: Long? = null,
         selection: Int? = null,
         zoomLevel: Float? = null,
         panX: Float? = null,
@@ -36,7 +39,10 @@ class DocumentContentPersistenceManager @Inject constructor(
             val entity = findByDocumentId(documentId) ?: DocumentContentEntity(documentId = documentId)
 
             entity.date = System.currentTimeMillis()
-            text?.let { entity.text = it }
+            text?.let {
+                entity.text = it
+                entity.modtime = modtime ?: 0
+            }
             selection?.let { entity.selection = it }
             zoomLevel?.let { entity.zoomLevel = it }
             panX?.let { entity.panX = it }
