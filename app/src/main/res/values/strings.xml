@@ -183,6 +183,7 @@
     <string name="upload_reason_too_large">It is too large for the server.</string>
     <string name="upload_reason_invalid_name">The server does not allow this name or folder.</string>
     <string name="upload_reason_page_deleted">No page uses this file any more.</string>
+    <string name="upload_reason_own_page_deleted">The page you added this file to was deleted. Another page links to the file: once that page is on the server, you can try again.</string>
     <string name="upload_reason_parent_is_file">A folder of its path is a file now.</string>
     <string name="upload_reason_forbidden">This account may not upload files.</string>
     <string name="upload_reason_hash_mismatch">It arrived damaged several times.</string>

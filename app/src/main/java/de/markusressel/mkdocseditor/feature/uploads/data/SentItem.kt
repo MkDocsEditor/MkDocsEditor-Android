@@ -32,7 +32,15 @@ internal data class SentItem(
 ) {
     val isWaiting: Boolean get() = waiting.isNotEmpty()
 
-    fun isDue(now: Long): Boolean = isWaiting && retryAt <= now
+    /**
+     * Whether it has a link to register again for. One from a page the server does not have waits for that page, or for
+     * what the user does about it.
+     *
+     * @param unregistered the ids of the pages of this device the server does not have, see [notOnServer]
+     */
+    fun hasLinksToSend(unregistered: Set<String>): Boolean = waiting.any { it.id !in unregistered }
+
+    fun isDue(now: Long): Boolean = retryAt <= now
 
     /** the server rewrites links to it no longer than this after it had it */
     fun isExpired(now: Long): Boolean = now - doneAt > LINKS_AGE_MS
@@ -61,6 +69,9 @@ internal data class SentItem(
         )
     }
 }
+
+/** the ids of those the server does not have */
+internal fun List<StagedPage>.notOnServer(): Set<String> = filter { it.state != PageState.Done }.mapTo(HashSet()) { it.id }
 
 /** The records of [SentItem] in one database, or in that of the selected scope */
 internal class SentItemStore(private val persistence: SentItemPersistenceManager, moshi: Moshi) {

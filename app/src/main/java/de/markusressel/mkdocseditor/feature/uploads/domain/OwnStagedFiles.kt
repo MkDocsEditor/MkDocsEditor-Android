@@ -50,9 +50,25 @@ internal class OwnStagedFiles(
             // a reservation of another account can't be cancelled, and is none of ours to give up
             if (current.reason == ReservationReason.CHANGED) target.api.tryCancel(reservationId)
         } else {
-            withContext(Dispatchers.IO) { store.update(reservationId) { it.retried() } } ?: return
+            withContext(Dispatchers.IO) { store.update(reservationId) { target.withPagesOnServer(it).retried() } } ?: return
         }
         onRestaged()
+    }
+
+    /**
+     * The server refuses a file for good once a page it was staged from is gone. When other pages link to it, it goes on
+     * as theirs.
+     */
+    private fun UploadTarget.withPagesOnServer(upload: StagedUpload): StagedUpload {
+        val pages = pages
+        if (upload.reason != ReservationReason.PAGE_DELETED || pages == null) return upload
+        val added = upload.addedLinks.filter { !pages.isGone(it.id) }
+        val onServer = added.filter { pages.isOnServer(it.id) }
+        if (onServer.isEmpty()) return upload.copy(addedLinks = added)
+        // of several pages the server does not say which one is gone: those that may still be there learn of the file later
+        val several = upload.documents.distinctBy { it.id }.size > 1
+        val former = upload.documents.filter { several && pages.isOnServer(it.id) }
+        return upload.copy(documents = onServer, addedLinks = (added - onServer.toSet() + former).distinct())
     }
 
     /** the user does not want to wait for the next try after an error: the file is due again right away */

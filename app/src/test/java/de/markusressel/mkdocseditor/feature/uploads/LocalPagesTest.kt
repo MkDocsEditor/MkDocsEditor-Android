@@ -27,14 +27,17 @@ import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocseditor.feature.uploads.domain.DiscardOutcome
 import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
 import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPages
+import de.markusressel.mkdocseditor.feature.uploads.domain.OwnStagedFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.PageStore
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingRegistrations
+import de.markusressel.mkdocseditor.feature.uploads.domain.SendStagedFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.UploadTarget
 import de.markusressel.mkdocseditor.feature.uploads.domain.discardLocal
 import de.markusressel.mkdocseditor.feature.uploads.domain.isMissingFolder
 import de.markusressel.mkdocseditor.feature.uploads.domain.localState
 import de.markusressel.mkdocseditor.feature.uploads.domain.needsAttention
 import de.markusressel.mkdocseditor.feature.uploads.domain.showsOnUploads
+import de.markusressel.mkdocsrestclient.reservation.ReservationItemModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import de.markusressel.mkdocsrestclient.reservation.ReservationResultModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
@@ -646,12 +649,16 @@ class LocalPagesTest {
 
     /** the files as in the app, where one that is done stays known */
     private fun registerFiles() = runBlocking {
+        val target = completingTarget()
+        PendingRegistrations({ target }, scope, device = { null }, clock = { now }).registerNow(target)
+    }
+
+    private fun completingTarget(): UploadTarget {
         val completion = CompleteStagedUpload(
             store = uploads, keepFile = { _, _, _, _ -> }, keepPreview = { _, _, _ -> }, onReplaced = { _, _ -> true },
             onSent = { sentItems.add(SentItem.of(it, now)) },
         )
-        val target = UploadTarget(anna, uploads, api, completion, pages = local)
-        PendingRegistrations({ target }, scope, device = { null }, clock = { now }).registerNow(target)
+        return UploadTarget(anna, uploads, api, completion, pages = local)
     }
 
     private fun stagePhoto(linkedFrom: String = "home", pagePath: String = "index.md", actorId: String = OLD_ACTOR) = uploads.add(
@@ -1016,6 +1023,21 @@ class LocalPagesTest {
     }
 
     @Test
+    fun `after the clock was set back, the links are left alone`() {
+        writeUnsent("home", "[mint](garten/minze.md)")
+        local.create(PageKind.Page, "minze", "s-garten")
+        now = 9_000
+        api.register = { done(it.reservationId, "garten/minze-2.md", renamed = true) }
+        register()
+
+        // typed after the page was done, but it does not look like it
+        now = 5_000
+        type("home", "[the other mint](garten/minze.md)")
+        assertFalse(rebased("home", "[the other mint](garten/minze.md)"))
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
     fun `a link added to a file that waits stays valid when the file is done, whatever is typed later`() {
         writeUnsent("beet", "![mint](minze.jpg)")
         stagePhoto()
@@ -1069,6 +1091,230 @@ class LocalPagesTest {
 
         assertEquals(listOf("home"), linksSent().map { it.first })
         assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `the links of a page that waits for the user stay until the user decides, without a try in between`() {
+        writeUnsent("home", "![mint](garten/minze.jpg)")
+        writeUnsent("beet", "![mint](minze.jpg)")
+        stagePhoto()
+        rebased("beet", "![mint](minze.jpg)")
+        now += 1_000
+        local.storeTree(tree(folder = null), requestedAt = now)
+        assertTrue(local.get("beet")!!.isDeletedOnServer)
+
+        api.register = { fileDone(it.reservationId, "garten/minze-2.jpg") }
+        registerFiles()
+        registerFiles()
+        assertEquals(1, api.registrations.size, "the server would refuse the links of a page it does not have")
+        assertTrue(local.dueSent().isEmpty())
+        assertFalse(local.hasWaiting(), "only the user can go on")
+
+        // the other page is not kept waiting, and its answer does not take the links that wait
+        rebased("home", "![mint](garten/minze.jpg)")
+        registerFiles()
+        assertEquals(listOf(Triple("home", NEW_ACTOR, "index.md")), linksSent())
+        assertEquals(listOf("beet"), sentItems.ofOwner(anna).single().waiting.map { it.id })
+
+        local.retry("beet")
+        val again = local.renew("beet")
+        val actor = copies.load(again)!!.actorId
+        api.register = { if (it.reservationId == again) done(again, it.path) else fileDone(it.reservationId, "garten/minze-2.jpg") }
+        registerFiles()
+        assertEquals(listOf(again to actor), linksSent().map { it.first to it.second })
+        assertEquals("photo", api.registrations.last().single().reservationId)
+        assertFalse(local.hasWaiting())
+    }
+
+    /** the photo is done under another name while "beet", which links to it, waits for the user */
+    private fun photoIsDoneWhileBeetWaits() {
+        writeUnsent("beet", "![mint](minze.jpg)")
+        stagePhoto()
+        rebased("beet", "![mint](minze.jpg)")
+        now += 1_000
+        local.storeTree(tree(folder = null), requestedAt = now)
+        api.register = { if (it.type == ReservationItemModel.TYPE_RESOURCE) fileDone(it.reservationId, "garten/minze-2.jpg") else done(it.reservationId, it.path) }
+        registerFiles()
+        assertEquals(listOf("beet"), sentItems.ofOwner(anna).single().waiting.map { it.id })
+        api.registrations.clear()
+        now += 1_000
+    }
+
+    private fun photoLinksSent() = api.registrations.flatten().filter { it.reservationId == "photo" }.flatMap { it.documents.orEmpty() }.map { it.id }
+
+    @Test
+    fun `a link typed after the file was done is left alone when the page gets a new id`() {
+        photoIsDoneWhileBeetWaits()
+        type("beet", "![mint](minze.jpg) ![of Ben, typed later](minze.jpg)")
+
+        local.retry("beet")
+        local.renew("beet")
+        registerFiles()
+        registerFiles()
+
+        assertEquals(emptyList(), photoLinksSent())
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `a link typed after the page got its new id is left alone too`() {
+        photoIsDoneWhileBeetWaits()
+        local.retry("beet")
+        val again = local.renew("beet")
+        type(again, "![mint](minze.jpg) ![of Ben, typed later](minze.jpg)")
+
+        registerFiles()
+        registerFiles()
+
+        assertEquals(emptyList(), photoLinksSent())
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `a link typed after the file was done is left alone when someone restores the page`() {
+        photoIsDoneWhileBeetWaits()
+        type("beet", "![mint](minze.jpg) ![of Ben, typed later](minze.jpg)")
+
+        now += 1_000
+        local.storeTree(tree(), requestedAt = now)
+        registerFiles()
+
+        assertEquals(emptyList(), photoLinksSent())
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `a page that someone restores sends its links when nothing was typed since`() {
+        photoIsDoneWhileBeetWaits()
+
+        now += 1_000
+        local.storeTree(tree(), requestedAt = now)
+        registerFiles()
+
+        assertEquals(listOf("beet"), photoLinksSent())
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `after the clock was set back, the links that waited are left alone`() {
+        photoIsDoneWhileBeetWaits()
+        local.storeTree(tree(), requestedAt = now)
+        now = 500
+        type("beet", "![mint](minze.jpg) ![of Ben, typed later](minze.jpg)")
+
+        registerFiles()
+
+        assertEquals(emptyList(), photoLinksSent())
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `when the server refuses the links of one page, those of another still wait`() {
+        photoIsDoneWhileBeetWaits()
+        writeUnsent("home", "![mint](garten/minze.jpg)")
+        sentItems.update("photo") { it.copy(doneAt = now) }
+        rebased("home", "![mint](garten/minze.jpg)")
+        api.register = { rejected(it.reservationId, ReservationReason.FORBIDDEN) }
+
+        registerFiles()
+
+        assertEquals(listOf("home"), photoLinksSent())
+        assertEquals(listOf("beet"), sentItems.ofOwner(anna).single().waiting.map { it.id })
+    }
+
+    @Test
+    fun `the links of a page the user discards are given up`() {
+        writeUnsent("home", "![mint](garten/minze.jpg)")
+        writeUnsent("beet", "![mint](minze.jpg)")
+        stagePhoto()
+        rebased("beet", "![mint](minze.jpg)")
+        now += 1_000
+        local.storeTree(tree(folder = null), requestedAt = now)
+        api.register = { fileDone(it.reservationId, "garten/minze-2.jpg") }
+        registerFiles()
+
+        local.discard("beet")
+        registerFiles()
+
+        assertEquals(1, api.registrations.size)
+        assertTrue(sentItems.ofOwner(anna).none { it.isWaiting })
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `the run that sent a file tells the server of the links of other pages too`() {
+        writeUnsent("home", "![mint](garten/minze.jpg)")
+        writeUnsent("beet", "![mint](minze.jpg)")
+        stagePhoto()
+        rebased("beet", "![mint](minze.jpg)")
+        api.register = { item ->
+            if (api.chunks.isEmpty()) ReservationResultModel(item.reservationId, ReservationState.REGISTERED, path = item.path, id = "1")
+            else fileDone(item.reservationId, item.path)
+        }
+
+        val result = runBlocking {
+            SendStagedFiles(PendingRegistrations({ target() }, scope, device = { null }, clock = { now }))(completingTarget())
+        }
+
+        assertEquals(SendStagedFiles.Result.Finished, result)
+        assertTrue(uploads.all.isEmpty())
+        assertEquals(listOf("home", "beet"), api.registrations.map { it.single().documents!!.single().id })
+        assertFalse(local.hasWaiting())
+    }
+
+    private fun retryPhoto() = runBlocking { OwnStagedFiles(uploads, { anna }, {}, { target() }).retry("photo") }
+
+    @Test
+    fun `a file whose page was deleted goes on with the page that links to it, once the user tries again`() {
+        writeUnsent("beet", "![mint](minze.jpg)")
+        stagePhoto()
+        rebased("beet", "![mint](minze.jpg)")
+        api.register = { rejected(it.reservationId, ReservationReason.PAGE_DELETED) }
+        registerFiles()
+        assertEquals(StagedState.Rejected, uploads.get("photo")!!.state)
+        api.register = null
+
+        retryPhoto()
+        registerFiles()
+
+        assertEquals(listOf(Triple("beet", NEW_ACTOR, "garten/beet.md")), linksSent())
+        assertEquals(StagedState.Registered, uploads.get("photo")!!.state)
+        assertTrue(uploads.get("photo")!!.addedLinks.isEmpty())
+    }
+
+    @Test
+    fun `a file whose page was deleted does not go on with a page the server does not have`() {
+        writeUnsent("beet", "![mint](minze.jpg)")
+        stagePhoto()
+        rebased("beet", "![mint](minze.jpg)")
+        now += 1_000
+        local.storeTree(tree(folder = null), requestedAt = now)
+        uploads.update("photo") { it.copy(state = StagedState.Rejected, reason = ReservationReason.PAGE_DELETED) }
+
+        retryPhoto()
+        assertEquals(listOf("home"), uploads.get("photo")!!.documents.map { it.id })
+        assertEquals(listOf("beet"), uploads.get("photo")!!.addedLinks.map { it.id })
+
+        local.discard("beet")
+        uploads.update("photo") { it.copy(state = StagedState.Rejected, reason = ReservationReason.PAGE_DELETED) }
+        retryPhoto()
+        assertTrue(uploads.get("photo")!!.addedLinks.isEmpty(), "no page links to it any more")
+    }
+
+    @Test
+    fun `of several pages the one that may still be there learns of the file once it is done`() {
+        writeUnsent("beet", "![mint](minze.jpg)")
+        val gone = LinkingPage("gone", OLD_ACTOR, "gone.md", "garten/minze.jpg")
+        stagePhoto()
+        uploads.update("photo") {
+            it.copy(documents = it.documents + gone, state = StagedState.Rejected, reason = ReservationReason.PAGE_DELETED)
+        }
+        rebased("beet", "![mint](minze.jpg)")
+
+        retryPhoto()
+
+        assertEquals(listOf("beet"), uploads.get("photo")!!.documents.map { it.id })
+        assertEquals(listOf("home"), uploads.get("photo")!!.addedLinks.map { it.id })
     }
 
     @Test

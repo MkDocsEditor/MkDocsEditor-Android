@@ -13,6 +13,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPageStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
+import de.markusressel.mkdocseditor.feature.uploads.data.notOnServer
 import de.markusressel.mkdocseditor.feature.uploads.data.withinLimit
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocsrestclient.reservation.ReservationDocumentModel
@@ -503,7 +504,17 @@ internal class LocalPages(
     }
 
     /** whether something still goes to the server on its own */
-    fun hasWaiting(): Boolean = all().any { it.waitsForServer } || sentItems.ofOwner(owner).any { it.isWaiting }
+    fun hasWaiting(): Boolean {
+        val local = all()
+        val unregistered = local.notOnServer()
+        return local.any { it.waitsForServer } || sentItems.ofOwner(owner).any { it.hasLinksToSend(unregistered) }
+    }
+
+    /** whether the server has the page, as far as this device knows */
+    fun isOnServer(id: String): Boolean = get(id)?.let { it.state == PageState.Done } ?: (pages.documents.findById(id) != null)
+
+    /** whether neither the server nor this device has the page any more */
+    fun isGone(id: String): Boolean = get(id) == null && pages.documents.findById(id) == null
 
     /** whether [repair] has something to do that no registration waits for */
     fun needsRepair(): Boolean = records.discarded(owner.origin).isNotEmpty() ||
@@ -640,8 +651,7 @@ internal class LocalPages(
         var changed = uploads.onLineageChanged(owner, id, lineage, links)
         sentItems.ofOwner(owner).forEach { item ->
             val waiting = item.waiting.filter { it.id == id }
-            val writtenBefore = text == null || lineage.lastEditAt.let { it != null && it <= item.doneAt }
-            val relinked = if (writtenBefore) {
+            val relinked = if (text == null || item.isDoneSince(lineage.lastEditAt)) {
                 (waiting.map { it.copy(actorId = lineage.actorId) } + links[item.path].orEmpty()).distinct()
             } else emptyList()
             if (relinked != waiting) sentItems.update(item.reservationId) { it.waitingFor(id, relinked) }
@@ -650,10 +660,29 @@ internal class LocalPages(
         changed
     }
 
+    /** A time in the future is from a clock that was set back since: then nothing is sure, as without a time */
+    private fun SentItem.isDoneSince(lastEditAt: Long?): Boolean = doneAt <= clock() && lastEditAt != null && lastEditAt <= doneAt
+
+    /**
+     * Whether the page has no link to it that was typed later, see [onLineageChanged]. For links that waited: the user can
+     * have gone on typing since they were noted.
+     */
+    private fun SentItem.isDoneSinceEditsOf(id: String): Boolean {
+        val copy = load(id) ?: return !copies.contains(id)
+        return !copy.hasUnsyncedChanges || isDoneSince(copy.lastEditAt)
+    }
+
+    /** Gives up the waiting links of a page that has later edits, as long as its copy still tells */
+    private fun dropLaterLinks(id: String) {
+        sentItems.ofOwner(owner).filter { item -> item.waiting.any { it.id == id } && !item.isDoneSinceEditsOf(id) }
+            .forEach { item -> sentItems.update(item.reservationId) { it.waitingFor(id, emptyList()) } }
+    }
+
     /** what the server has and has to know new links to, see [onLineageChanged] */
     fun dueSent(): List<SentItem> {
         val now = clock()
-        return sentItems.ofOwner(owner).filter { it.isDue(now) }
+        val unregistered = all().notOnServer()
+        return sentItems.ofOwner(owner).filter { it.isDue(now) && it.hasLinksToSend(unregistered) }
     }
 
     /**
@@ -662,12 +691,11 @@ internal class LocalPages(
      * @return the item with the links that go along, null when none is left
      */
     fun prepareSent(item: SentItem): Pair<SentItem, ReservationItemModel>? {
-        // one page the server does not have would keep the others out
-        val links = item.waiting.filter { link -> get(link.id)?.let { it.state == PageState.Done } ?: (pages.documents.findById(link.id) != null) }
-        if (links.isEmpty()) {
-            sentItems.update(item.reservationId) { it.without(item.waiting) }
-            return null
-        }
+        // one page the server does not have would keep the others out; its links wait until it has the page
+        val (links, later) = item.waiting.filter { isOnServer(it.id) }.partition { item.isDoneSinceEditsOf(it.id) }
+        val dropped = item.waiting.filter { isGone(it.id) } + later
+        if (dropped.isNotEmpty()) sentItems.update(item.reservationId) { it.without(dropped) }
+        if (links.isEmpty()) return null
         val model = ReservationItemModel(
             reservationId = item.reservationId,
             type = item.type,
@@ -677,7 +705,7 @@ internal class LocalPages(
             mimeType = item.mimeType,
             documents = links.withinLimit().map { it.toModel() },
         )
-        return item to model
+        return item.copy(waiting = links) to model
     }
 
     private fun SentItem.without(links: List<LinkingPage>) = copy(waiting = waiting - links.toSet(), failures = 0, retryAt = 0)
@@ -695,10 +723,14 @@ internal class LocalPages(
                 Timber.w { "The server could not take the links to ${item.path} now: ${result.message}" }
                 failedSent(item)
             }
-            else -> {
-                Timber.w { "The server does not have ${item.path} as this device sent it: ${result.state} ${result.reason} ${result.message}" }
+            result.state == ReservationState.REGISTERED -> {
+                Timber.w { "The server does not know ${item.path} any more" }
                 sentItems.remove(item.reservationId)
-                return result.state != ReservationState.REGISTERED
+                return false
+            }
+            else -> {
+                Timber.w { "The server refused the links to ${item.path}: ${result.state} ${result.reason} ${result.message}" }
+                dropSent(item)
             }
         }
         return true
@@ -706,8 +738,8 @@ internal class LocalPages(
 
     fun failedSent(item: SentItem) = sentItems.update(item.reservationId) { it.failed(clock()) }
 
-    /** the server never takes the links to it */
-    fun dropSent(item: SentItem) = sentItems.remove(item.reservationId)
+    /** The server never takes these links to it. Those of other pages can still wait. */
+    fun dropSent(item: SentItem) = sentItems.update(item.reservationId) { it.without(item.waiting) }
 
     /** Applies the answer to the registration of [sent]. The record first, so an answer is never lost. */
     fun apply(sent: StagedPage, result: ReservationResultModel) {
@@ -722,6 +754,8 @@ internal class LocalPages(
                     }
                     shared.saidAt[sent.id] = ticks()
                     records.inTransaction {
+                        // the server has these edits now, so later nothing tells when they were made
+                        if (sent.isPage) dropLaterLinks(sent.id)
                         records.update(sent.id) { page ->
                             page.copy(
                                 state = PageState.Done,
@@ -865,8 +899,9 @@ internal class LocalPages(
             }
             val readable = readableTextForNewId(old, mayFail = shown != null) ?: shown?.withLineFeeds()
             val text = readable ?: storedTextOf(old).withLineFeeds()
-            val copy = newStoredPage(id2, text, owner.origin)
+            val copy = newStoredPage(id2, text, owner.origin, lastEditAt = load(id)?.lastEditAt)
             records.inTransaction {
+                dropLaterLinks(id)
                 records.remove(old.id)
                 records.put(new.copy(earlierTextNotice = old.earlierTextNotice || (readable == null && copies.contains(id))))
                 pages.contents.insertOrUpdate(documentId = id2, text = text)
@@ -927,13 +962,18 @@ internal class LocalPages(
         times >= MAX_READS
     }
 
-    /** the files linked from a page follow it to its new id */
-    private fun relink(from: String, to: String, actorId: String) = uploads.allWithLinkFrom(ownerNow, from).forEach { upload ->
-        uploads.update(upload.reservationId) { current ->
-            fun List<LinkingPage>.renewed() = map { if (it.id == from) it.copy(id = to, actorId = actorId) else it }
-            val relinked = current.copy(documents = current.documents.renewed(), addedLinks = current.addedLinks.renewed())
-            // the registration does not name the added links
-            if (relinked.documents == current.documents) relinked else relinked.restaged()
+    /** what is linked from a page follows it to its new id */
+    private fun relink(from: String, to: String, actorId: String) {
+        fun List<LinkingPage>.renewed() = map { if (it.id == from) it.copy(id = to, actorId = actorId) else it }
+        uploads.allWithLinkFrom(ownerNow, from).forEach { upload ->
+            uploads.update(upload.reservationId) { current ->
+                val relinked = current.copy(documents = current.documents.renewed(), addedLinks = current.addedLinks.renewed())
+                // the registration does not name the added links
+                if (relinked.documents == current.documents) relinked else relinked.restaged()
+            }
+        }
+        sentItems.ofOwner(ownerNow).filter { item -> item.waiting.any { it.id == from } }.forEach { item ->
+            sentItems.update(item.reservationId) { it.copy(waiting = it.waiting.renewed()) }
         }
     }
 

@@ -3,6 +3,7 @@ package de.markusressel.mkdocseditor.feature.uploads
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
@@ -63,6 +64,19 @@ class PendingTextsTest {
             rejectionText(resources, upload.copy(message = null)),
         )
         assertEquals("It is too large for the server.", rejectionText(resources, upload.copy(reason = ReservationReason.TOO_LARGE)))
+    }
+
+    @Test
+    fun `an own file whose page was deleted tells when another page links to it`() {
+        val upload = StagedUpload(
+            reservationId = "a", owner = UploadOwner("host:1", "anna"), path = "a.png", sha256 = "00", size = 1,
+            mimeType = "image/png", state = StagedState.Rejected, reason = ReservationReason.PAGE_DELETED,
+        )
+        assertEquals("No page uses this file any more.", rejectionText(resources, upload))
+        assertEquals(
+            "The page you added this file to was deleted. Another page links to the file: once that page is on the server, you can try again.",
+            rejectionText(resources, upload.copy(addedLinks = listOf(LinkingPage("beet", "actor", "beet.md", "a.png")))),
+        )
     }
 
     @Test
