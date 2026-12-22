@@ -29,6 +29,11 @@ internal class WikiTreeHolder(
     private val _tree = MutableStateFlow<WikiTree?>(null)
     val tree = _tree.asStateFlow()
 
+    /** the user selected another wiki: the tree of the one before says nothing about its pages */
+    fun clear() {
+        _tree.value = null
+    }
+
     /**
      * Loads the wiki tree (from the offline cache if the server is not reachable)
      *

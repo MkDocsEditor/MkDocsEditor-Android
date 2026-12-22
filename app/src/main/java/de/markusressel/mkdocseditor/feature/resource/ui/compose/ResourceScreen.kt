@@ -23,9 +23,12 @@ import de.markusressel.mkdocseditor.feature.editor.ui.compose.CodeEditorScreen
 import de.markusressel.mkdocseditor.feature.main.data.rememberMainNavigationRequests
 import de.markusressel.mkdocseditor.feature.main.data.upToFolder
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.ItemDialogs
+import de.markusressel.mkdocseditor.feature.main.data.WikiPage
+import de.markusressel.mkdocseditor.feature.main.data.rememberWikiPages
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.ResourceEvent
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.UiEvent
+import de.markusressel.mkdocseditor.feature.uploads.domain.WikiRef
 import de.markusressel.mkdocseditor.feature.uploads.ui.compose.UploadsScreen
 import timber.log.Timber
 
@@ -33,14 +36,15 @@ import timber.log.Timber
  * The page of a file of the wiki, like the one of the web client: preview, facts, what uses it, and what can be done with
  * it
  */
-data class ResourceScreen(val resourceId: String) : Screen {
+class ResourceScreen(val resourceId: String) : Screen, WikiPage {
 
-    /** the key scopes the view model: the pages of two files, or of the same id in two wikis, are on the stack together */
+    /**
+     * the key scopes the view model: the pages of two files, or of the same id in two wikis, are on the stack together.
+     * For the same reason this is no data class.
+     */
     override val key: ScreenKey = uniqueScreenKey
 
-    /** the server the file is on, null until the page is shown; not kept across process death, it then opens anew */
-    @Transient
-    internal var backendId: Long? = null
+    override var wiki: WikiRef? = null
 
     @Composable
     override fun Content() {
@@ -50,9 +54,10 @@ data class ResourceScreen(val resourceId: String) : Screen {
         val viewModel = getViewModel<ResourceViewModel>()
         val uiState by viewModel.uiState.collectAsState()
 
+        val wikiPages = rememberWikiPages()
         LaunchedEffect(viewModel, resourceId) {
             viewModel.initialize(resourceId)
-            backendId = viewModel.backendId()
+            viewModel.wiki()?.let { wikiPages.assign(this@ResourceScreen, it) }
         }
 
         val lifecycleOwner = LocalLifecycleOwner.current
@@ -69,7 +74,7 @@ data class ResourceScreen(val resourceId: String) : Screen {
         LaunchedEffect(viewModel) {
             viewModel.events.collect { event ->
                 when (event) {
-                    is ResourceEvent.OpenDocument -> navigator.push(CodeEditorScreen(documentId = event.documentId))
+                    is ResourceEvent.OpenDocument -> navigator.push(CodeEditorScreen(documentId = event.documentId).also { it.wiki = wiki })
                     is ResourceEvent.Toast -> Toast.makeText(context, event.text, Toast.LENGTH_SHORT).show()
                     is ResourceEvent.PickReplacement -> try {
                         replacementPicker.launch(event.mimeType)

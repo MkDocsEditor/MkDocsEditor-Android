@@ -107,7 +107,7 @@ class HistoryViewModelTest {
     private fun TestScope.viewModel(canRestore: Boolean = true, canCheckRevert: Boolean = false) =
         HistoryViewModel { client }.also { viewModel ->
             backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.events.collect { events += it } }
-            viewModel.initialize(WikiRef(1, "anna"), "d1", canRestore, canRevert = true, canCheckRevert = canCheckRevert)
+            viewModel.initialize(WikiRef(1, "anna", "a", switches = 1), "d1", canRestore, canRevert = true, canCheckRevert = canCheckRevert)
         }
 
     @Test

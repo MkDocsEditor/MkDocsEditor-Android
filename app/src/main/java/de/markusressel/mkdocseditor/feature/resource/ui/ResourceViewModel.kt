@@ -66,6 +66,7 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.ReplaceResult
 import de.markusressel.mkdocseditor.feature.uploads.domain.ReplaceWiki
 import de.markusressel.mkdocseditor.feature.uploads.domain.ReplacedVersion
 import de.markusressel.mkdocseditor.feature.uploads.domain.StageFilesUseCase
+import de.markusressel.mkdocseditor.feature.uploads.domain.WikiRef
 import de.markusressel.mkdocseditor.feature.uploads.domain.toPendingFile
 import de.markusressel.mkdocsrestclient.reference.BacklinkModel
 import de.markusressel.mkdocsrestclient.reference.isUnsupportedEndpoint
@@ -94,14 +95,14 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 
 /** One wiki as the page of a file needs it, see [BoundWiki] */
-internal class FileWiki(val backendId: Long, val move: MoveItemUseCase.Wiki, val delete: DeleteItemUseCase.Wiki, val replaces: ReplaceWiki)
+internal class FileWiki(val ref: WikiRef, val move: MoveItemUseCase.Wiki, val delete: DeleteItemUseCase.Wiki, val replaces: ReplaceWiki)
 
 /** @param current the wiki selected now, null without one */
 internal class FileWikis(val current: suspend () -> FileWiki?) {
     @Inject
     constructor(wikis: BoundWikis, dataRepository: DataRepository) : this(
         current = {
-            wikis.current()?.let { FileWiki(it.backendId, MoveItemUseCase.Wiki(it), DeleteItemUseCase.Wiki(it, dataRepository), it.replaces) }
+            wikis.current()?.let { FileWiki(it.ref, MoveItemUseCase.Wiki(it), DeleteItemUseCase.Wiki(it, dataRepository), it.replaces) }
         },
     )
 }
@@ -192,7 +193,7 @@ internal class ResourceViewModel @Inject constructor(
     }
 
     /** the server of the file, null without one */
-    suspend fun backendId(): Long? = openedIn.await()?.backendId
+    suspend fun wiki(): WikiRef? = openedIn.await()?.ref
 
     /** keeps the tree up to date until cancelled, while the page is visible */
     suspend fun followTreeChanges() {

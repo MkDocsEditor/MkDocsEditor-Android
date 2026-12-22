@@ -32,8 +32,8 @@ interface SyncedDocument : EditableTextDocument {
     /** @param enabled whether presence carries the position as indexes too, see [DocumentSyncSession.sendPresenceIndexes] */
     fun onPresenceIndexesChanged(enabled: Boolean)
 
-    /** Writes the local copy to disk right away */
-    fun persistNow()
+    /** Writes the local copy to disk right away. @return false when that failed, for example without space on the device */
+    fun persistNow(): Boolean
 
     /** Ends the connection and writes the local copy. The object can not be used after this. */
     fun shutdown()

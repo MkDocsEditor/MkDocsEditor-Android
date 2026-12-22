@@ -49,6 +49,7 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.HashedFile
 import de.markusressel.mkdocseditor.feature.uploads.domain.QueuedDeleteApi
 import de.markusressel.mkdocseditor.feature.uploads.domain.ReplaceFile
 import de.markusressel.mkdocseditor.feature.uploads.domain.ReplaceWiki
+import de.markusressel.mkdocseditor.feature.uploads.domain.WikiRef
 import de.markusressel.mkdocseditor.feature.uploads.domain.sha256Of
 import de.markusressel.mkdocseditor.storage.ResourceFiles
 import de.markusressel.mkdocsrestclient.DummyMkDocsRestClient
@@ -186,7 +187,7 @@ class ResourceViewModelTest {
             loadWikiTreeUseCase = LoadWikiTreeUseCase(fresh = load, cached = load),
             wikis = FileWikis {
                 FileWiki(
-                    backendId = 1,
+                    ref = WikiRef(1, "anna", "a", switches = 1),
                     move = MoveItemUseCase.Wiki(client, ItemActionsTest.NoStore),
                     delete = DeleteItemUseCase.Wiki(client, NoFiles, storedPathOf = { null }),
                     replaces = selected,

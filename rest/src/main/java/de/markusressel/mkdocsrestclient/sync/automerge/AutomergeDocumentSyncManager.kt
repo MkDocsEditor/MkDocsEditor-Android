@@ -252,12 +252,16 @@ class AutomergeDocumentSyncManager(
     /**
      * Writes the local copy to disk now. Call when the app goes to the background.
      */
-    override fun persistNow() {
+    override fun persistNow(): Boolean {
         handler.removeCallbacks(persistRunnable)
-        try {
-            recovering({}) { session.persist() }
+        return try {
+            recovering({ false }) {
+                session.persist()
+                true
+            }
         } catch (e: Exception) {
             Timber.e(e, "Could not persist document")
+            false
         }
     }
 

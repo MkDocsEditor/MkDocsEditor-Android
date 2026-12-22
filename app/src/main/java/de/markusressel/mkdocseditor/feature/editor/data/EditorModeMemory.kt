@@ -26,21 +26,22 @@ internal class EditorModeMemory(
     )
 
     /**
+     * @param wiki where the document is, see `WikiSelection.scope`: another wiki can have a document with the same id
      * @param alwaysEdit the setting to always open the edit mode, which wins: a remembered rendered page never overrides it
      * @return whether the document opens in the edit mode
      */
     @Synchronized
-    fun opensInEditMode(documentId: String, alwaysEdit: Boolean): Boolean =
-        alwaysEdit || fresh().firstOrNull { it.documentId == documentId }?.editing == true
+    fun opensInEditMode(wiki: String, documentId: String, alwaysEdit: Boolean): Boolean =
+        alwaysEdit || fresh().firstOrNull { it.isOf(wiki, documentId) }?.editing == true
 
     /**
      * Keeps the mode of the document as of now, when the user changes it or leaves the page. Forgets the entries that
      * are too old, and the oldest beyond [MAX_ENTRIES].
      */
     @Synchronized
-    fun remember(documentId: String, editing: Boolean) {
-        val entries = listOf(Entry(documentId, editing, now())) + fresh().filter { it.documentId != documentId }
-        store.put(KEY, entries.take(MAX_ENTRIES).joinToString("\n") { "${it.leftAt}\t${if (it.editing) EDIT else VIEW}\t${it.documentId}" })
+    fun remember(wiki: String, documentId: String, editing: Boolean) {
+        val entries = listOf(Entry(wiki, documentId, editing, now())) + fresh().filterNot { it.isOf(wiki, documentId) }
+        store.put(KEY, entries.take(MAX_ENTRIES).joinToString("\n") { "${it.leftAt}\t${if (it.editing) EDIT else VIEW}\t${it.wiki}\t${it.documentId}" })
     }
 
     /** newest first */
@@ -48,16 +49,18 @@ internal class EditorModeMemory(
         val time = now()
         return store.get(KEY)?.lines().orEmpty()
             .mapNotNull { line ->
-                val parts = line.split('\t', limit = 3)
+                val parts = line.split('\t', limit = 4)
                 val leftAt = parts.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
-                val documentId = parts.getOrNull(2)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                Entry(documentId, parts[1] == EDIT, leftAt)
+                val documentId = parts.getOrNull(3)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                Entry(parts[2], documentId, parts[1] == EDIT, leftAt)
             }
             // a clock set back keeps the entry no longer than the time to live
             .filter { time - it.leftAt in 0 until TTL_MS }
     }
 
-    private data class Entry(val documentId: String, val editing: Boolean, val leftAt: Long)
+    private data class Entry(val wiki: String, val documentId: String, val editing: Boolean, val leftAt: Long) {
+        fun isOf(wiki: String, documentId: String) = this.wiki == wiki && this.documentId == documentId
+    }
 
     companion object {
         /** how long the mode of a document is remembered after the user left it */

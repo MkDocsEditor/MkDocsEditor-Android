@@ -117,6 +117,7 @@ import de.markusressel.mkdocseditor.feature.editor.ui.compose.label
 import de.markusressel.mkdocsrestclient.sync.automerge.RemoteGhost
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import android.content.Context
+import cafe.adriel.voyager.core.screen.ScreenKey
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DataRepository
 import de.markusressel.mkdocseditor.feature.preferences.data.KutePreferencesHolder
 import de.markusressel.mkdocseditor.feature.preferences.data.EDITOR_TEXT_SIZE_RANGE
@@ -144,6 +145,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import de.markusressel.mkdocseditor.feature.common.data.TransferProgress
+import de.markusressel.mkdocseditor.feature.main.data.WikiPages
 import de.markusressel.mkdocseditor.feature.qr.data.PendingQrKey
 import de.markusressel.mkdocseditor.feature.qr.data.QrCodesSupport
 import de.markusressel.mkdocseditor.feature.qr.domain.QrKey
@@ -191,7 +193,8 @@ internal class CodeEditorViewModel @Inject constructor(
     private val observeUploadsBadge: ObserveUploadsBadgeUseCase,
     private val printPage: PrintPageUseCase,
     private val pagePrinter: PagePrinter,
-) : ViewModel() {
+    private val wikiPages: WikiPages,
+) : ViewModel(), WikiPages.Unsaved {
 
     /** whether the server has settings for single pages, known after the first answer */
     private val pageAudiencesSupported = MutableStateFlow(false)
@@ -453,7 +456,7 @@ internal class CodeEditorViewModel @Inject constructor(
         launch {
             combine(pendingQrKey.request, session.documentId) { request, documentId ->
                 request?.takeIf { it.documentId == documentId }
-            }.filterNotNull().collect { if (pendingQrKey.take(it)) showQrCodes(suggested = it.key) }
+            }.filterNotNull().collect { if (!uiState.value.keptOfOtherWiki && pendingQrKey.take(it)) showQrCodes(suggested = it.key) }
         }
 
         launch {
@@ -1134,8 +1137,35 @@ internal class CodeEditorViewModel @Inject constructor(
         }
     }
 
-    /** @return the server of the document, once it is open */
-    internal suspend fun awaitBackendId(): Long = session.awaitWiki().backendId
+    /**
+     * Another wiki closes the page from now on, see [WikiPages]
+     *
+     * @param key the screen of this editor
+     * @return the wiki of the document, once it is open
+     */
+    internal suspend fun onShown(key: ScreenKey): WikiRef? {
+        val wiki = session.awaitWiki().bound?.ref ?: return null
+        wikiPages.opened(key, wiki, this)
+        // the screen comes back each time its tab is shown
+        if (keptWatch == null) keptWatch = launch { wikiPages.keptOfOther(key, wiki).collect(::onKeptOfOtherWiki) }
+        return wiki
+    }
+
+    private var keptWatch: Job? = null
+
+    /** what is open already goes too, see [UiState.keptOfOtherWiki] */
+    private fun onKeptOfOtherWiki(keptOfOther: Boolean) = _uiState.update { old ->
+        if (!keptOfOther) old.copy(keptOfOtherWiki = false)
+        else old.copy(keptOfOtherWiki = true, itemDialog = null, currentDialogState = old.currentDialogState.takeIf { it !is DialogState.QrCodes })
+    }
+
+    override val title: String get() = uiState.value.shownTitle
+
+    override fun leave(): Boolean {
+        if (!session.persist()) return false
+        session.close()
+        return true
+    }
 
     /**
      * Sets the current document id for this CodeEditor instance
@@ -1155,32 +1185,34 @@ internal class CodeEditorViewModel @Inject constructor(
         }
     }
 
-    /** the document whose mode was looked up in [editorModeMemory], once per editor; from then on its mode is kept */
-    private var modeRemembered: String? = null
+    /** the wiki and document whose mode was looked up in [editorModeMemory], once per editor; from then on its mode is kept */
+    private var modeRemembered: Pair<String, String>? = null
 
     /**
      * A page left in the edit mode a short while ago opens in it again, like one restored after Android killed the app.
      * The setting to always edit opened it already; a remembered rendered page does not override it.
      */
     private fun openInRememberedMode(documentId: String) {
-        if (modeRemembered == documentId) return
-        modeRemembered = documentId
+        if (modeRemembered?.second == documentId) return
+        // the document opens in the selected wiki
+        val wiki = wikiPages.selected.value.scope
+        modeRemembered = wiki to documentId
         val state = uiState.value
-        if (!state.editModeActive && !state.editModeOpening && editorModeMemory.opensInEditMode(documentId, alwaysEdit = false)) {
+        if (!state.editModeActive && !state.editModeOpening && editorModeMemory.opensInEditMode(wiki, documentId, alwaysEdit = false)) {
             restoringEditMode.value = true
             _uiState.update { it.copy(editModeOpening = true, isBottomAppBarVisible = true, fabConfig = FabConfig(right = listOf(DisableEditModeFabConfig))) }
         }
         launch {
             // each change of the user, after the mode the page opened in
-            uiState.map { it.editModeActive }.distinctUntilChanged().drop(1).collect { editorModeMemory.remember(documentId, it) }
+            uiState.map { it.editModeActive }.distinctUntilChanged().drop(1).collect { editorModeMemory.remember(wiki, documentId, it) }
         }
     }
 
     /** the page is left: its mode counts from now, see [EditorModeMemory] */
     private fun rememberModeOnLeave() {
-        val documentId = modeRemembered ?: return
+        val (wiki, documentId) = modeRemembered ?: return
         val state = uiState.value
-        editorModeMemory.remember(documentId, state.editModeActive || state.editModeOpening)
+        editorModeMemory.remember(wiki, documentId, state.editModeActive || state.editModeOpening)
     }
 
     /** the document whose changes since the last visit were asked for, once per editor */
@@ -1357,6 +1389,7 @@ internal class CodeEditorViewModel @Inject constructor(
         saveViewOnLeave()
         leavePage()
         session.close()
+        wikiPages.closed(this)
         super.onCleared()
     }
 
@@ -1716,6 +1749,12 @@ internal class CodeEditorViewModel @Inject constructor(
         val hasKeptText: Boolean = false,
         /** see [DocumentSession.State.notLoadable] */
         val isNotLoadable: Boolean = false,
+
+        /**
+         * The page is of a wiki the user left, and only open because its text could not be written. What acts on the
+         * selected wiki, or shows links of it, is not offered: another page there can have the same id.
+         */
+        val keptOfOtherWiki: Boolean = false,
 
         /** whether the server has QR codes, see [QrCodesSupport] */
         val qrCodesAvailable: Boolean = false,

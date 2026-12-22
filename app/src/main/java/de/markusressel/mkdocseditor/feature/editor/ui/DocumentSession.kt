@@ -689,9 +689,14 @@ internal class DocumentSession(
         syncedDocument?.onLocalColorChanged(color)
     }
 
-    /** Writes the local copy to disk, so no edit is lost if the app gets killed */
-    fun persist() {
-        syncedDocument?.persistNow()
+    /**
+     * Writes the local copy to disk, so no edit is lost if the app gets killed
+     *
+     * @return false when edits the server does not have could not be written
+     */
+    fun persist(): Boolean {
+        val document = syncedDocument ?: return true
+        return document.persistNow() || !document.hasUnsyncedChanges
     }
 
     fun close() {

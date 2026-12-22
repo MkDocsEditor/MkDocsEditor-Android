@@ -1,6 +1,7 @@
 package de.markusressel.mkdocseditor.feature.editor.ui.compose
 
 import de.markusressel.mkdocseditor.feature.common.ui.compose.topbar.TopAppBarAction
+import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudience
 import de.markusressel.mkdocseditor.feature.editor.ui.CodeEditorViewModel
 import de.markusressel.mkdocseditor.feature.editor.ui.ConnectionIndicator
 import de.markusressel.mkdocsrestclient.sync.automerge.RemotePeer
@@ -112,6 +113,29 @@ class EditorTopBarActionsTest {
 
         assertTrue(TopAppBarAction.CodeEditor.HistoryAction !in without)
         assertTrue(TopAppBarAction.CodeEditor.HistoryAction in with)
+    }
+
+    @Test
+    fun `a page that stays open after a switch has no actions of the selected wiki`() {
+        val everything = editing.copy(qrCodesAvailable = true, feedAudienceAvailable = true, pageFeedAudience = FeedAudience.Only(emptyList()))
+        val ofSelected = setOf(
+            TopAppBarAction.CodeEditor.HistoryAction,
+            TopAppBarAction.CodeEditor.ShareLinkAction,
+            TopAppBarAction.CodeEditor.QrCodesAction,
+            TopAppBarAction.CodeEditor.RenameAction,
+            TopAppBarAction.CodeEditor.MoveAction,
+            TopAppBarAction.CodeEditor.PinAction,
+            TopAppBarAction.CodeEditor.FeedAudienceAction,
+            TopAppBarAction.CodeEditor.DeleteAction,
+        )
+        val before = editorTopBarActions(everything, SplitMode.Off, widthDp = phone)
+        val kept = editorTopBarActions(everything.copy(keptOfOtherWiki = true), SplitMode.Off, widthDp = phone)
+
+        assertTrue(menuOf(before).containsAll(ofSelected))
+        assertTrue(before.any { it is TopAppBarAction.CodeEditor.FeedAudienceIndicatorAction })
+        assertEquals(emptyList(), menuOf(kept).filter { it in ofSelected })
+        assertTrue(kept.none { it is TopAppBarAction.CodeEditor.FeedAudienceIndicatorAction })
+        assertFalse(menuOf(kept).last() is TopAppBarAction.CodeEditor.MenuDivider)
     }
 
     @Test

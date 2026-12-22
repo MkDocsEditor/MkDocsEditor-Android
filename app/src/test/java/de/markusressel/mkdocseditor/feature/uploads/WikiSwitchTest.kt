@@ -27,30 +27,45 @@ import de.markusressel.mkdocseditor.data.persistence.DocumentContentPersistenceM
 import de.markusressel.mkdocseditor.data.persistence.DocumentLayoutPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.DocumentPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.QueuedDeletePersistenceManager
+import de.markusressel.mkdocseditor.data.persistence.ReplaceNoticePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.ResourcePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.SectionPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.entity.MyObjectBox
 import de.markusressel.mkdocseditor.event.EventBusManager
 import de.markusressel.mkdocseditor.feature.auth.FakeAuthBackends
+import de.markusressel.mkdocseditor.feature.auth.common.data.DefaultAuthBackends
+import de.markusressel.mkdocseditor.feature.auth.common.data.OwnAccounts
+import de.markusressel.mkdocseditor.feature.auth.common.domain.ObserveProfileBadgeUseCase
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfigRepository
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendServerConfig
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.LoginHintStore
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.SyncStatusStore
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WikiScope
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.BackendManager
+import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigFlowUseCase
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigUseCase
+import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ServerEvents
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.TestHttpServer
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.createBoundRestClient
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.createSelectedBackendRestClient
 import de.markusressel.mkdocseditor.feature.common.data.ServerFeatures
+import de.markusressel.mkdocseditor.feature.dashboard.data.DashboardStore
+import de.markusressel.mkdocseditor.feature.dashboard.data.FeedFilterStore
+import de.markusressel.mkdocseditor.feature.dashboard.domain.FamilyPinPermission
 import de.markusressel.mkdocseditor.feature.dashboard.domain.LoadDashboardUseCase
 import de.markusressel.mkdocseditor.feature.dashboard.domain.LoadFeedUseCase
 import de.markusressel.mkdocseditor.feature.dashboard.domain.LoadHomePageUseCase
+import de.markusressel.mkdocseditor.feature.dashboard.domain.SetPinUseCase
+import de.markusressel.mkdocseditor.feature.dashboard.ui.DashboardViewModel
+import de.markusressel.mkdocseditor.feature.editor.domain.EditorResources
+import de.markusressel.mkdocseditor.feature.editor.domain.ExternalLinkOpener
 import de.markusressel.mkdocseditor.feature.editor.domain.GetDocumentUseCase
 import de.markusressel.mkdocseditor.feature.editor.domain.PreviewFileCache
 import de.markusressel.mkdocseditor.feature.editor.domain.SyncedDocumentFactory
 import de.markusressel.mkdocseditor.feature.editor.domain.UploadSource
+import de.markusressel.mkdocseditor.feature.editor.domain.WikiTreeHolder
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DataFactory
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DataRepository
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DocumentData
@@ -61,9 +76,14 @@ import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.LoadWikiT
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.MoveItemUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.MoveOutcome
 import de.markusressel.mkdocseditor.feature.history.ui.HistoryViewModel
+import de.markusressel.mkdocseditor.feature.main.data.MainNavigationRequests
+import de.markusressel.mkdocseditor.feature.main.data.isLeft
 import de.markusressel.mkdocseditor.feature.model.data.ModelCache
+import de.markusressel.mkdocseditor.feature.model.domain.ModelStills
+import de.markusressel.mkdocseditor.feature.notifications.data.NotificationPermission
 import de.markusressel.mkdocseditor.feature.preferences.data.KutePreferencesHolder
 import de.markusressel.mkdocseditor.feature.print.domain.PrintPageUseCase
+import de.markusressel.mkdocseditor.feature.search.InMemoryKeyValues
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteState
 import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceTarget
@@ -73,13 +93,18 @@ import de.markusressel.mkdocseditor.feature.uploads.di.UploadsModule
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocseditor.feature.uploads.domain.LinkSource
+import de.markusressel.mkdocseditor.feature.uploads.domain.ObserveUploadsBadgeUseCase
+import de.markusressel.mkdocseditor.feature.uploads.domain.OtherAccountsFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.OwnStagedFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingRegistrations
 import de.markusressel.mkdocseditor.feature.uploads.domain.QueueDelete
+import de.markusressel.mkdocseditor.feature.uploads.domain.QueuedDeleteActions
+import de.markusressel.mkdocseditor.feature.uploads.domain.ReplaceNoticeActions
 import de.markusressel.mkdocseditor.feature.uploads.domain.StageFilesUseCase
 import de.markusressel.mkdocseditor.feature.uploads.domain.StageTarget
 import de.markusressel.mkdocseditor.feature.uploads.domain.UploadOwners
+import de.markusressel.mkdocseditor.network.ChromeCustomTabManager
 import de.markusressel.mkdocseditor.network.NetworkManager
 import de.markusressel.mkdocseditor.service.DeleteWork
 import de.markusressel.mkdocseditor.service.OfflineSyncWorker
@@ -89,7 +114,12 @@ import de.markusressel.mkdocseditor.service.UploadWork
 import de.markusressel.mkdocseditor.storage.ResourceStore
 import de.markusressel.mkdocseditor.storage.ResourceVariant
 import de.markusressel.mkdocseditor.ui.IconHandler
+import de.markusressel.mkdocseditor.ui.ThemeHelper
+import de.markusressel.mkdocsrestclient.dashboard.DashboardSnapshotModel
 import de.markusressel.mkdocsrestclient.dashboard.FeedAuthorModel
+import de.markusressel.mkdocsrestclient.dashboard.FeedEntryModel
+import de.markusressel.mkdocsrestclient.dashboard.FeedKind
+import de.markusressel.mkdocsrestclient.dashboard.FeedPageModel
 import de.markusressel.mkdocsrestclient.dashboard.PinModel
 import de.markusressel.mkdocsrestclient.dashboard.PinsModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
@@ -106,6 +136,8 @@ import java.time.Instant
 import java.util.Date
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -156,6 +188,7 @@ class WikiSwitchTest {
     private lateinit var wikis: BoundWikis
     private lateinit var wikiA: BackendConfig
     private lateinit var wikiB: BackendConfig
+    private var backgroundWork: CoroutineScope? = null
 
     @Before
     fun setUp() {
@@ -182,6 +215,7 @@ class WikiSwitchTest {
     fun tearDown() {
         serverA.stop()
         serverB.stop()
+        backgroundWork?.cancel()
         mainStore.close()
     }
 
@@ -639,6 +673,108 @@ class WikiSwitchTest {
         assertEquals("pinned in A", offlineTextIn(wikiA))
     }
 
+    private fun dashboard(): DashboardViewModel {
+        val backendManager = BackendManager(configs)
+        val currentConfig = GetCurrentBackendConfigUseCase(backendManager)
+        val currentConfigFlow = GetCurrentBackendConfigFlowUseCase(backendManager)
+        val backends = DefaultAuthBackends(configs, LoginHintStore(context))
+        val owners = UploadOwners(currentConfig, authRepository, scope)
+        val notices = UploadsModule.provideReplaceNoticeStore(ReplaceNoticePersistenceManager(scope.database))
+        val client = selectedClient()
+        val background = CoroutineScope(Dispatchers.IO + Job()).also { backgroundWork = it }
+        val requests = MainNavigationRequests()
+        return DashboardViewModel(
+            context = context,
+            getCurrentBackendConfigFlowUseCase = currentConfigFlow,
+            serverEvents = ServerEvents({ emptyFlow() }, { _, _ -> emptyFlow() }, { emptyFlow() }, { emptyFlow() }, { 0 }, background),
+            authRepository = authRepository,
+            dashboardStore = DashboardStore(context),
+            feedFilterStore = FeedFilterStore(InMemoryKeyValues()),
+            syncStatusStore = SyncStatusStore(context),
+            loadDashboardUseCase = LoadDashboardUseCase(LoadFeedUseCase(ServerFeatures(backends, authRepository))),
+            loadHomePageUseCase = LoadHomePageUseCase(scope.documents, wikis),
+            setPinUseCase = SetPinUseCase(client),
+            familyPinPermission = FamilyPinPermission(authRepository, backends),
+            wikiTreeHolder = WikiTreeHolder(repository()),
+            boundWikis = wikis,
+            wikiScope = scope,
+            externalLinkOpener = ExternalLinkOpener(ChromeCustomTabManager(context, ThemeHelper(context)), context),
+            mainNavigationRequests = requests,
+            notificationPermission = NotificationPermission(context),
+            preferencesHolder = preferences(ResourceStore(scope) { error("no settings needed") }),
+            observeProfileBadgeUseCase = ObserveProfileBadgeUseCase(currentConfigFlow, OwnAccounts(backends, authRepository), requests),
+            editorResources = EditorResources(
+                client, scope.documents, PreviewFileCache(download = { error("no download") }, currentFiles = { error("no files") }),
+                ModelStills({ null }, ModelCache(), background) { 0 },
+            ),
+            observeUploadsBadge = ObserveUploadsBadgeUseCase(
+                ownFiles("unused"), OtherAccountsFiles(currentConfig, currentConfigFlow, authRepository, owners, scope, wikis),
+                QueuedDeleteActions(UploadsModule.provideQueuedDeleteStore(QueuedDeletePersistenceManager(scope.database))) { null },
+                ReplaceNoticeActions(notices, owner = { null }, wikiOf = { null }, onStaged = {}),
+            ),
+        )
+    }
+
+    private fun pinOf(name: String) = PinModel(
+        documentId = PAGE, path = "$name.md", name = name, pinnedAt = Date(5),
+        pinnedBy = FeedAuthorModel(accountId = "a", username = "anna", displayName = "Anna", color = "#1971c2"),
+    )
+
+    /** what anna saw last on wiki A: her pin, a change and the home page */
+    private fun storeDashboardOfAnna() {
+        storeTrees()
+        runBlocking { current().pages.saveText(PAGE, "home of anna") }
+        DashboardStore(context).save(
+            wikiA.id, "anna",
+            DashboardSnapshotModel(
+                pins = PinsModel(family = listOf(pinOf("family")), personal = listOf(pinOf("private"))),
+                feed = FeedPageModel(entries = listOf(FeedEntryModel(id = "1", time = Date(5), kind = FeedKind.EDITED, itemType = "document", path = "private.md"))),
+            ),
+        )
+    }
+
+    /** Regression: ben saw the pins, the feed and the home page of anna until the server answered him */
+    @Test
+    fun `the dashboard shows nothing of the account before, also without a connection`() {
+        storeDashboardOfAnna()
+        serverA.answer = { 503 to "" }
+        val dashboard = dashboard()
+        val state = { dashboard.uiState.value }
+        awaitOnMain("the dashboard of anna") { state().personalPins.isNotEmpty() && state().homePage is DashboardViewModel.HomePageState.Shown }
+
+        signIn(wikiA, "ben")
+        scope.refresh()
+
+        awaitOnMain("the end of the refresh for ben") { state().lastSyncFailed && state().personalPins.isEmpty() }
+        assertEquals(emptyList(), state().familyPins)
+        assertEquals(emptyList(), state().feed)
+        assertNull(state().homePage)
+
+        signIn(wikiA, "anna")
+        scope.refresh()
+        awaitOnMain("the dashboard of anna again") { state().personalPins == listOf(pinOf("private")) && state().homePage is DashboardViewModel.HomePageState.Shown }
+    }
+
+    @Test
+    fun `an answer for the account before does not come into the dashboard of the new one`() {
+        storeDashboardOfAnna()
+        val answered = CountDownLatch(1)
+        serverA.answer = { request -> if (request.startsWith("GET /pins/")) answered.await(10, TimeUnit.SECONDS).let { 200 to PINS_OF_ANNA } else 503 to "" }
+        val dashboard = dashboard()
+        val state = { dashboard.uiState.value }
+        awaitOnMain("the request for anna") { serverA.received.any { "/pins/" in it.first } && state().personalPins.isNotEmpty() }
+
+        serverA.answer = { 503 to "" }
+        signIn(wikiA, "ben")
+        scope.refresh()
+        answered.countDown()
+
+        awaitOnMain("the end of the refresh for ben") { state().lastSyncFailed }
+        repeat(20) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(10) }
+        assertEquals(emptyList(), state().personalPins)
+        assertEquals(emptyList(), state().feed)
+    }
+
     @Test
     fun `an editor that is still open saves into its own wiki`() {
         storeTrees()
@@ -1018,5 +1154,32 @@ class WikiSwitchTest {
     private companion object {
         /** the id of the page both wikis have */
         const val PAGE = "page"
+
+        const val PINS_OF_ANNA = """{"family":[],"personal":[{"documentId":"page","path":"late.md","name":"late","pinnedAt":"2026-12-22T10:00:00Z",
+            "pinnedBy":{"accountId":"a","username":"anna","displayName":"Anna","color":"#1971c2"}}]}"""
+    }
+
+    @Test
+    fun `another server or account is another selection, the same one again is not`() {
+        configs.selectBackendConfig(wikiA)
+        val inA = scope.selection.value
+        configs.selectBackendConfig(wikiA)
+        scope.refresh()
+        assertEquals(inA, scope.selection.value)
+        assertFalse(current().ref.isLeft(scope.selection.value))
+        val refA = current().ref
+
+        configs.selectBackendConfig(wikiB)
+        assertTrue(refA.isLeft(scope.selection.value))
+
+        configs.selectBackendConfig(wikiA)
+        assertEquals(inA.scope, scope.selection.value.scope)
+        assertTrue(refA.isLeft(scope.selection.value), "its pages were closed meanwhile")
+
+        val ofAnna = current().ref
+        signIn(wikiA, "ben")
+        scope.refresh()
+        assertTrue(ofAnna.isLeft(scope.selection.value))
+        assertFalse(current().ref.isLeft(scope.selection.value))
     }
 }

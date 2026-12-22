@@ -17,8 +17,10 @@ import de.markusressel.mkdocseditor.feature.history.ui.HistoryViewModel
 import de.markusressel.mkdocseditor.feature.history.ui.HistoryViewModel.HistoryEvent
 import de.markusressel.mkdocseditor.feature.history.ui.HistoryViewModel.UiEvent
 import de.markusressel.mkdocseditor.feature.main.data.MainNavigationRequests
+import de.markusressel.mkdocseditor.feature.main.data.WikiPage
 import de.markusressel.mkdocseditor.feature.main.data.editorOf
 import de.markusressel.mkdocseditor.feature.main.data.rememberMainNavigationRequests
+import de.markusressel.mkdocseditor.feature.main.data.rememberWikiPages
 import de.markusressel.mkdocseditor.feature.uploads.domain.WikiRef
 
 /**
@@ -31,24 +33,25 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.WikiRef
  * @param canCheckRevert whether the server tells before an undo whether it would work (`revert-check`)
  */
 data class HistoryScreen(
-    val wiki: WikiRef,
+    override var wiki: WikiRef?,
     val documentId: String,
     val canRestore: Boolean,
     val canRevert: Boolean = false,
     val canRestoreSection: Boolean = false,
     val canCheckRevert: Boolean = false,
-) : Screen {
+) : Screen, WikiPage {
 
     @Composable
     override fun Content() {
         val navigator = LocalNavigator.currentOrThrow
         val context = LocalContext.current
         val requests = rememberMainNavigationRequests()
+        val wikiPages = rememberWikiPages()
         val viewModel = getViewModel<HistoryViewModel>()
         val uiState by viewModel.uiState.collectAsState()
 
         LaunchedEffect(viewModel, documentId) {
-            viewModel.initialize(wiki, documentId, canRestore, canRevert, canRestoreSection, canCheckRevert)
+            wiki?.let { viewModel.initialize(it, documentId, canRestore, canRevert, canRestoreSection, canCheckRevert) }
         }
 
         LaunchedEffect(viewModel) {
@@ -56,12 +59,12 @@ data class HistoryScreen(
                 when (event) {
                     is HistoryEvent.OpenInEditor -> {
                         // the history usually opens from the editor of the document, which takes the change
-                        val open = navigator.items.editorOf(documentId, wiki.backendId)
+                        val open = navigator.items.editorOf(documentId, wikiPages)
                         if (open != null) {
                             navigator.popUntil { it === open }
                             requests.handChange(MainNavigationRequests.EditorChange(open.key, event.change))
                         } else {
-                            navigator.replace(CodeEditorScreen(documentId = documentId, change = event.change))
+                            navigator.replace(CodeEditorScreen(documentId = documentId, change = event.change).also { it.wiki = wiki })
                         }
                     }
                     is HistoryEvent.Message -> Toast.makeText(context, event.text, Toast.LENGTH_LONG).show()
