@@ -31,6 +31,8 @@ private fun readAll(value: Any?, classLoader: ClassLoader) {
         }
 
         is SparseArray<*> -> (0 until value.size()).forEach { readAll(value.valueAt(it), classLoader) }
+        // Compose keeps the state of the screens in maps, with bundles in them
+        is Map<*, *> -> value.values.forEach { readAll(it, classLoader) }
         is Iterable<*> -> value.forEach { readAll(it, classLoader) }
         is Array<*> -> value.forEach { readAll(it, classLoader) }
     }

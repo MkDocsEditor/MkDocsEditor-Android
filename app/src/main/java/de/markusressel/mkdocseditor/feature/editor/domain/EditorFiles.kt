@@ -75,7 +75,7 @@ internal class EditorFiles @Inject constructor(
      *
      * @param name the file name of the page, without extension
      */
-    fun shareKeptTexts(name: String, texts: List<KeptText>) {
+    fun shareTexts(name: String, texts: List<KeptText>) {
         val directory = File(context.cacheDir, "kept").apply { mkdirs() }
         // only the newest share is needed
         directory.listFiles()?.forEach { it.delete() }

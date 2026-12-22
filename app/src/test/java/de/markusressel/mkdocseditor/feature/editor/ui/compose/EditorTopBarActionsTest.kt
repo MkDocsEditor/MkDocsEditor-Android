@@ -5,6 +5,7 @@ import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudience
 import de.markusressel.mkdocseditor.feature.editor.ui.CodeEditorViewModel
 import de.markusressel.mkdocseditor.feature.editor.ui.ConnectionIndicator
 import de.markusressel.mkdocsrestclient.sync.automerge.RemotePeer
+import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -136,6 +137,21 @@ class EditorTopBarActionsTest {
         assertEquals(emptyList(), menuOf(kept).filter { it in ofSelected })
         assertTrue(kept.none { it is TopAppBarAction.CodeEditor.FeedAudienceIndicatorAction })
         assertFalse(menuOf(kept).last() is TopAppBarAction.CodeEditor.MenuDivider)
+    }
+
+    @Test
+    fun `a page the server does not have offers only what works on the device`() {
+        val everything = editing.copy(qrCodesAvailable = true, feedAudienceAvailable = true)
+        val offDevice = setOf(
+            TopAppBarAction.CodeEditor.PageReferencesAction, TopAppBarAction.CodeEditor.HistoryAction, TopAppBarAction.CodeEditor.ShareLinkAction,
+            TopAppBarAction.CodeEditor.QrCodesAction, TopAppBarAction.CodeEditor.RenameAction, TopAppBarAction.CodeEditor.MoveAction,
+            TopAppBarAction.CodeEditor.PinAction, TopAppBarAction.CodeEditor.FeedAudienceAction, TopAppBarAction.CodeEditor.DeleteAction,
+        )
+        listOf(everything.copy(localState = LocalPageState.Waiting), everything.copy(isDocumentDeletedOnServer = true)).forEach { state ->
+            val menu = menuOf(editorTopBarActions(state, SplitMode.Off, widthDp = phone))
+            assertEquals(emptyList(), menu.filter { it in offDevice })
+            assertTrue(TopAppBarAction.CodeEditor.PrintAction in menu)
+        }
     }
 
     @Test

@@ -26,13 +26,17 @@ class UnsyncedUploadWatcherTest {
     }
 
     @Test
-    fun `a reader or a deleted page is refused`() {
+    fun `a reader is refused, and a deleted page is reported`() {
         result { onReadOnlyChanged(true) }
         assertEquals(Result.Refused, lastResult)
         result { onDocumentDeleted() }
-        assertEquals(Result.Refused, lastResult)
-        result { onConnectionStatusChanged(false, CloseCode.NOT_FOUND) }
-        assertEquals(Result.Refused, lastResult)
+        assertEquals(Result.Deleted, lastResult)
+    }
+
+    @Test
+    fun `a 404 alone leaves no result, it can be a proxy without its server`() {
+        result { onConnectionStatusChanged(false, 404) }
+        assertNull(lastResult)
     }
 
     @Test

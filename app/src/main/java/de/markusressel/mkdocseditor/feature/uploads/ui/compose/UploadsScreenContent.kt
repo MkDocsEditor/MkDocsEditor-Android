@@ -40,6 +40,7 @@ import de.markusressel.mkdocseditor.feature.common.ui.compose.topbar.MkDocsEdito
 import de.markusressel.mkdocseditor.feature.theme.MkDocsEditorTheme
 import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
@@ -76,7 +77,10 @@ internal fun UploadsScreenContent(
     onKeep: (QueuedDelete) -> Unit = {},
     notices: List<ShownNotice> = emptyList(),
     onNoticeChoice: (ShownNotice, NoticeChoice) -> Unit = { _, _ -> },
+    pages: List<StagedPage> = emptyList(),
+    onPageAction: (StagedPage, LocalPageAction) -> Unit = { _, _ -> },
 ) {
+    var confirmDiscardPage by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmDiscard by rememberSaveable { mutableStateOf<String?>(null) }
     // the files shown when the user asked: those are the ones the warning is about
     var discardingAccount by remember { mutableStateOf<OtherAccountFiles?>(null) }
@@ -90,7 +94,7 @@ internal fun UploadsScreenContent(
         ) {
             when {
                 uploads == null -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                uploads.isEmpty() && otherAccounts.isEmpty() && deletes.isEmpty() && notices.isEmpty() -> Text(
+                uploads.isEmpty() && otherAccounts.isEmpty() && deletes.isEmpty() && notices.isEmpty() && pages.isEmpty() -> Text(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .padding(24.dp),
@@ -102,6 +106,14 @@ internal fun UploadsScreenContent(
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(otherAccounts, key = { "account-${it.account}" }) { other ->
                             OtherAccountCard(other) { discardingAccount = other }
+                        }
+                        if (pages.isNotEmpty()) {
+                            item(key = "pages-headline") { Headline(R.string.uploads_pages_headline) }
+                            items(pages, key = { "page-${it.id}" }) { page ->
+                                LocalPageCard(page, now) { action ->
+                                    if (action == LocalPageAction.Discard) confirmDiscardPage = page.id else onPageAction(page, action)
+                                }
+                            }
                         }
                         if (notices.isNotEmpty()) {
                             item(key = "notices-headline") { Headline(R.string.uploads_notices_headline) }
@@ -131,6 +143,18 @@ internal fun UploadsScreenContent(
                 }
             }
         }
+    }
+    pages.firstOrNull { it.id == confirmDiscardPage }?.let { page ->
+        DiscardLocalPageDialog(
+            name = page.name,
+            isPage = page.isPage,
+            contents = pages.count { it.id != page.id && it.path.startsWith(page.path + "/") },
+            onConfirm = {
+                confirmDiscardPage = null
+                onPageAction(page, LocalPageAction.Discard)
+            },
+            onDismiss = { confirmDiscardPage = null },
+        )
     }
     discardingAccount?.let { shown ->
         AlertDialog(

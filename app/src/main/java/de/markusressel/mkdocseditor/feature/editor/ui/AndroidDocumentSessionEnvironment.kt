@@ -15,6 +15,7 @@ import de.markusressel.mkdocseditor.data.persistence.entity.DocumentEntity
 import de.markusressel.mkdocseditor.feature.editor.domain.CopyOfPage
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
+import de.markusressel.mkdocseditor.feature.uploads.domain.OwnLocalPages
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.map
 import java.util.Date
@@ -29,6 +30,7 @@ internal class AndroidDocumentSessionEnvironment @Inject constructor(
     private val openDocuments: OpenDocuments,
     private val syncStatusStore: SyncStatusStore,
     private val tooLargeCopies: TooLargeCopies,
+    private val ownLocalPages: OwnLocalPages,
 ) : DocumentSessionEnvironment {
 
     override val ioDispatcher = Dispatchers.IO
@@ -50,6 +52,8 @@ internal class AndroidDocumentSessionEnvironment @Inject constructor(
         override val isSelected get() = bound.isSelected()
 
         override val pages = bound.pages
+
+        override val localPages = ownLocalPages.of(bound)
 
         override fun isSignedIn() = authorization.isSignedIn
 

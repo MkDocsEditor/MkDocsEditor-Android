@@ -43,6 +43,7 @@ class ResourceFilesTest {
         files.write("a", Date(1), original("a.png"), byteArrayOf(1), shown = now)
 
         assertTrue(files.has("a", Date(1), original("b.png")))
+        assertTrue(File(root, "a@1/a.png").exists(), "looking does not take it away from an app that reads it")
 
         assertEquals(listOf<Byte>(1), files.file("a", Date(1), original("b.png")).readBytes().toList())
         assertFalse(File(root, "a@1/a.png").exists())

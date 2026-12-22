@@ -18,7 +18,20 @@ import de.markusressel.mkdocsrestclient.sync.text.TextSplice
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
+import de.markusressel.mkdocseditor.feature.uploads.data.PageKind
+import de.markusressel.mkdocseditor.feature.uploads.data.PageState
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
+import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.feature.uploads.domain.DiscardOutcome
+import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageRecords
+import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
+import de.markusressel.mkdocsrestclient.reservation.ReservationReason
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -44,6 +57,7 @@ class DocumentSessionTest {
         override var hasUnsyncedChanges = false
         override var readOnly = false
         override var isConnected = false
+        override var isUnregistered = false
         var connects = 0
         val disconnects = mutableListOf<String>()
         var persists = 0
@@ -114,6 +128,8 @@ class DocumentSessionTest {
         var loadCount = 0
         val cacheUpdates = mutableListOf<Pair<String, String>>()
 
+        override val localPages = FakeRecords()
+
         override fun isSignedIn() = signedIn
         override fun onUnauthenticated() {
             unauthenticated += backendId
@@ -173,6 +189,53 @@ class DocumentSessionTest {
         }
     }
 
+    /** the records of the pages the server does not have, in memory */
+    private class FakeRecords : LocalPageRecords {
+        val pages = MutableStateFlow<Map<String, StagedPage>>(emptyMap())
+        val current = mutableMapOf<String, String>()
+        val calls = mutableListOf<String>()
+        var renewalFails = false
+        var discardOutcome: DiscardOutcome = DiscardOutcome.Discarded
+
+        fun put(page: StagedPage) = pages.update { it + (page.id to page) }
+
+        override suspend fun currentIdOf(id: String) = current[id] ?: id
+
+        override fun observe(id: String) = pages.map { it[id] }.distinctUntilChanged()
+
+        override suspend fun renew(id: String): String {
+            calls += "renew $id"
+            if (renewalFails) throw java.io.IOException("disk full")
+            val old = pages.value.getValue(id)
+            current[id] = "$id-new"
+            pages.update { it - id + ("$id-new" to StagedPage("$id-new", old.owner, old.kind, old.path)) }
+            return "$id-new"
+        }
+
+        override suspend fun onDeletedOnServer(id: String) {
+            calls += "deleted $id"
+        }
+
+        override suspend fun retry(id: String) {
+            calls += "retry $id"
+        }
+
+        override suspend fun createAgain(id: String, text: String) {
+            calls += "create $id again: $text"
+            put(localPage(id, PageState.Rejected, ReservationReason.ID_EXISTS))
+        }
+
+        override suspend fun discard(id: String): DiscardOutcome {
+            calls += "discard $id"
+            if (discardOutcome == DiscardOutcome.Discarded) pages.update { it - id }
+            return discardOutcome
+        }
+
+        override suspend fun dropDiscarded(id: String) {
+            calls += "drop $id"
+        }
+    }
+
     private object NoPageMemory : PageMemory {
         override suspend fun saveText(documentId: String, text: String, modtime: Long?) = Unit
         override suspend fun saveEditorState(documentId: String, text: String, selection: Int) = Unit
@@ -207,6 +270,17 @@ class DocumentSessionTest {
 
         override fun onRemoteChange() {
             remoteChanges++
+        }
+
+        var discarded = 0
+        var renewalsFailed = 0
+
+        override fun onDiscarded() {
+            discarded++
+        }
+
+        override fun onRenewalFailed() {
+            renewalsFailed++
         }
     }
 
@@ -827,5 +901,148 @@ class DocumentSessionTest {
         assertEquals(listOf(1L), f.environment.serverAnswers)
         assertTrue(other.cacheUpdates.isEmpty())
         assertTrue(other.documents.isEmpty())
+    }
+
+    @Test
+    fun `a page that got another id opens under that one`() = test { f ->
+        f.environment.localPages.current["old"] = "new"
+
+        f.open("old")
+        advanceUntilIdle()
+
+        assertEquals(listOf("new"), f.environment.documents.map { it.documentId })
+        assertEquals("new", f.session.state.value.documentId)
+    }
+
+    @Test
+    fun `a page whose id the server refused goes on under a new one with its last edits written`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.put(localPage("page"))
+        f.open("page")
+        advanceUntilIdle()
+        val before = f.environment.documents.single()
+        assertEquals(LocalPageState.Waiting, f.session.state.value.localState)
+
+        f.environment.localPages.put(localPage("page", PageState.Rejected, ReservationReason.ID_EXISTS))
+        advanceUntilIdle()
+
+        assertTrue(before.persists > 0 && before.shutDown)
+        assertEquals(listOf("page", "page-new"), f.environment.documents.map { it.documentId })
+        assertEquals("page-new", f.session.documentId.value)
+        assertEquals(1, f.environment.localPages.calls.count { it.startsWith("renew") })
+    }
+
+    @Test
+    fun `a page that could not get its new id opens again and waits for the user`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.renewalFails = true
+        f.environment.localPages.put(localPage("page", PageState.Rejected, ReservationReason.ID_EXISTS))
+
+        f.open("page")
+        advanceUntilIdle()
+
+        assertEquals(1, f.host.renewalsFailed)
+        assertEquals(1, f.environment.localPages.calls.size, "it does not try for ever")
+        assertEquals(2, f.environment.documents.size)
+        assertTrue(f.session.editable.value)
+
+        f.environment.localPages.renewalFails = false
+        f.session.retryLocalPage()
+        assertEquals("retry page", f.environment.localPages.calls.last())
+    }
+
+    @Test
+    fun `a page that can not be written keeps its document instead of getting a new id`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.onCreated = {
+            it.hasUnsyncedChanges = true
+            it.storageFull = true
+        }
+        f.environment.localPages.put(localPage("page", PageState.Rejected, ReservationReason.ID_EXISTS))
+
+        f.open("page")
+        advanceUntilIdle()
+
+        assertEquals(1, f.host.renewalsFailed)
+        assertFalse(f.environment.documents.single().shutDown)
+        assertTrue(f.environment.localPages.calls.isEmpty())
+    }
+
+    @Test
+    fun `a page deleted on the server is noted, read only, and can be created again`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.open("page")
+        advanceUntilIdle()
+        assertTrue(f.session.editable.value)
+
+        f.environment.documents.single().listener.onDocumentDeleted()
+        advanceUntilIdle()
+
+        assertTrue(f.session.state.value.deletedOnServer)
+        assertFalse(f.session.editable.value)
+        val connects = f.environment.documents.single().connects
+        f.environment.networkChanges.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(connects, f.environment.documents.single().connects, "the server would only say the same again")
+
+        f.session.retryLocalPage()
+        advanceUntilIdle()
+        assertEquals(listOf("deleted page", "create page again: my text", "renew page"), f.environment.localPages.calls)
+        assertEquals("page-new", f.session.documentId.value)
+        assertFalse(f.session.state.value.deletedOnServer)
+        assertTrue(f.session.editable.value)
+    }
+
+    @Test
+    fun `a page given up on another screen closes without leaving its copy`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.put(localPage("page", PageState.Rejected, ReservationReason.BLOCKED))
+        f.open("page")
+        advanceUntilIdle()
+        assertEquals(ReservationReason.BLOCKED, f.session.state.value.refusal?.reason)
+
+        f.environment.localPages.discard("page")
+        advanceUntilIdle()
+
+        assertTrue(f.environment.documents.single().shutDown)
+        assertEquals(1, f.host.discarded)
+        assertEquals("drop page", f.environment.localPages.calls.last())
+    }
+
+    @Test
+    fun `a page that can not be given up yet stays open`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.put(localPage("page"))
+        f.environment.localPages.discardOutcome = DiscardOutcome.NeedsConnection
+        f.open("page")
+        advanceUntilIdle()
+
+        assertEquals(DiscardOutcome.NeedsConnection, f.session.discardLocalPage())
+        advanceUntilIdle()
+
+        assertFalse(f.environment.documents.single().shutDown)
+        assertEquals(0, f.host.discarded)
+    }
+
+    @Test
+    fun `the record of a page the server took ends without closing the page`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.put(localPage("page"))
+        f.open("page")
+        advanceUntilIdle()
+
+        f.environment.localPages.put(localPage("page", PageState.Done))
+        advanceUntilIdle()
+        f.environment.localPages.pages.value = emptyMap()
+        advanceUntilIdle()
+
+        assertNull(f.session.state.value.localState)
+        assertEquals(0, f.host.discarded)
+        assertFalse(f.environment.documents.single().shutDown)
+    }
+
+    private companion object {
+        fun localPage(id: String, state: PageState = PageState.Staged, reason: String? = null) =
+            StagedPage(id, UploadOwner("wiki:443", "anna"), PageKind.Page, "garten/$id.md", state, reason)
     }
 }

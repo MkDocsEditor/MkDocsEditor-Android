@@ -27,6 +27,7 @@ import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DocumentData
 import de.markusressel.mkdocseditor.feature.theme.MkDocsEditorTheme
 import de.markusressel.mkdocseditor.feature.theme.documentBackgroundColor
+import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
 import de.markusressel.mkdocseditor.util.compose.CombinedPreview
 import java.util.Date
 
@@ -39,6 +40,7 @@ internal fun DocumentListEntry(
     modifier: Modifier = Modifier,
     hasUnsyncedChanges: Boolean = false,
     hasKeptText: Boolean = false,
+    localState: LocalPageState? = null,
     feedAudience: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -107,6 +109,8 @@ internal fun DocumentListEntry(
                     modifier = Modifier.padding(start = 8.dp),
                     modtime = item.modtime
                 )
+
+                localState?.let { LocalItemMark(it) }
 
                 if (hasUnsyncedChanges) {
                     Row(

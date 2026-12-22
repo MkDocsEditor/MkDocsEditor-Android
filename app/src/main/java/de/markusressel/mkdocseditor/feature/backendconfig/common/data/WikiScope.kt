@@ -9,6 +9,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import de.markusressel.mkdocseditor.auth.domain.AuthRepository
 import de.markusressel.mkdocseditor.auth.token.AuthSession
 import de.markusressel.mkdocseditor.data.persistence.ReplaceNoticePersistenceManager
+import de.markusressel.mkdocseditor.data.persistence.StagedPagePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedBlobStore
@@ -202,7 +203,8 @@ class WikiScope @Inject constructor(
         val directory = directories.existingDirectoryOf(backendId, account) ?: return WaitingForSync(0, 0)
         // the existing storage can hold copies of several servers
         val pages = documentStoreOf(directory).pagesToLose(if (directory == ScopeDirectories.EXISTING) origin else null).size
-        val files = ScopeStagedFiles.waiting(storeOf(directory), origin, account)
+        val files = ScopeStagedFiles.waiting(storeOf(directory), origin, account) +
+            StagedPagePersistenceManager.countFoldersIn(storeOf(directory), origin, account)
         return WaitingForSync(pages, files)
     }
 
@@ -364,8 +366,11 @@ internal object ScopeStagedFiles {
 
     /** what removing a server loses: everything in its own scopes, and its files in the existing storage */
     fun lostOnRemoval(ownStores: List<BoxStore>, existing: BoxStore, origin: String?): Int {
-        val own = ownStores.sumOf { StagedUploadPersistenceManager.countIn(it, origin = null, account = null) }
-        val shared = origin?.let { StagedUploadPersistenceManager.countIn(existing, it, account = null) } ?: 0
+        // pages count by their text, see WikiScope.unsyncedPages
+        fun countIn(store: BoxStore, server: String?) =
+            StagedUploadPersistenceManager.countIn(store, server, account = null) + StagedPagePersistenceManager.countFoldersIn(store, server, account = null)
+        val own = ownStores.sumOf { countIn(it, server = null) }
+        val shared = origin?.let { countIn(existing, it) } ?: 0
         return (own + shared).toInt()
     }
 
@@ -377,6 +382,7 @@ internal object ScopeStagedFiles {
     fun adopt(store: BoxStore, origin: String, account: String): Int =
         StagedUploadPersistenceManager.rekeyIn(store, origin, from = "", to = account)
             .also { ReplaceNoticePersistenceManager.rekeyIn(store, origin, from = "", to = account) }
+            .plus(StagedPagePersistenceManager.rekeyIn(store, origin, from = "", to = account))
 
     /**
      * the files of one account on one server, and only bytes no other file has
@@ -400,11 +406,13 @@ internal object ScopeStagedFiles {
     fun forgetAll(store: BoxStore, stagingDirectory: File) {
         StagedUploadPersistenceManager.deleteIn(store, origin = null)
         ReplaceNoticePersistenceManager.deleteIn(store, origin = null)
+        StagedPagePersistenceManager.deleteIn(store, origin = null)
         stagingDirectory.deleteRecursively()
     }
 
     /** the existing storage: only the files of [origin], and only bytes no other server's file has */
     fun forgetServer(store: BoxStore, stagingDirectory: File, origin: String) {
+        StagedPagePersistenceManager.deleteIn(store, origin)
         (StagedUploadPersistenceManager.deleteIn(store, origin) + ReplaceNoticePersistenceManager.deleteIn(store, origin))
             .filterNot { StagedUploadPersistenceManager.referencesBlob(store, it) }
             .forEach { File(stagingDirectory, it).delete() }

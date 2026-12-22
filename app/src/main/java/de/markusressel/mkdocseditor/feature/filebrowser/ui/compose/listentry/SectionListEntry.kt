@@ -27,6 +27,7 @@ import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.FeedAudienceI
 import de.markusressel.mkdocseditor.feature.filebrowser.data.lastChange
 import de.markusressel.mkdocseditor.feature.theme.MkDocsEditorTheme
 import de.markusressel.mkdocseditor.feature.theme.sectionBackgroundColor
+import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
 import de.markusressel.mkdocseditor.util.compose.CombinedPreview
 
 
@@ -36,6 +37,7 @@ internal fun SectionListEntry(
     onClick: (SectionData) -> Unit,
     onLongClick: (SectionData) -> Unit,
     modifier: Modifier = Modifier,
+    localState: LocalPageState? = null,
     feedAudience: (@Composable () -> Unit)? = null,
 ) {
     ElevatedCard(
@@ -75,6 +77,8 @@ internal fun SectionListEntry(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                localState?.let { LocalItemMark(it) }
 
                 item.lastChange()?.let { lastChange ->
                     LastModifiedDate(

@@ -39,8 +39,11 @@ class SectionPersistenceManager @Inject constructor(
     /**
      * Replaces the whole tree with the given one. The cached content and the layout of the documents stay, unless a
      * document is not part of the new tree.
+     *
+     * @param addLocal adds the pages and folders the server does not have, see [addLocalDocument]. It returns the ids of
+     * the pages that keep their content and layout although the new tree does not have them.
      */
-    fun insertOrUpdateRoot(newData: SectionEntity) {
+    fun insertOrUpdateRoot(newData: SectionEntity, addLocal: () -> Collection<String> = { emptyList() }) {
         boxStore.runInTx {
             documentPersistenceManager.deleteAll()
             resourcePersistenceManager.deleteAll()
@@ -48,6 +51,7 @@ class SectionPersistenceManager @Inject constructor(
 
             val documentIds = mutableListOf<String>()
             insert(newData, documentIds)
+            documentIds += addLocal()
             documentContentPersistenceManager.deleteAllExcept(documentIds)
             documentLayoutPersistenceManager.deleteAllExcept(documentIds)
         }
@@ -84,11 +88,31 @@ class SectionPersistenceManager @Inject constructor(
         }
     }
 
-    /** Adds a section the server just created to its parent */
-    fun addSubsection(parentSection: SectionEntity, section: SectionEntity) {
+    /** Removes the rows of the pages and folders the server does not have. Their content and layout stay. */
+    fun removeLocal() {
+        documentPersistenceManager.standardOperation().removeByIds(documentPersistenceManager.localIds().toList())
+        standardOperation().removeByIds(findIds(SectionEntity_.local.equal(true)).toList())
+    }
+
+    /** Adds the row of a folder the server does not have. @return the row */
+    fun addLocalSection(parentSection: SectionEntity, id: String, name: String): SectionEntity {
+        val section = SectionEntity(id = id, name = name, local = true)
         section.parentSection.target = parentSection
+        standardOperation().put(section)
         parentSection.subsections.add(section)
-        standardOperation().put(parentSection)
+        parentSection.subsections.applyChangesToDb()
+        return section
+    }
+
+    /** Tells the observers of the tree about changed pages: they only watch the folders */
+    fun touchRoot(rootId: String) {
+        findById(rootId)?.let { standardOperation().put(it) }
+    }
+
+    /** Adds the row of a page the server does not have, with the content stored under its id */
+    fun addLocalDocument(parentSection: SectionEntity, document: DocumentEntity) {
+        document.parentSection.target = parentSection
+        insertWithContent(document)
     }
 
     /**

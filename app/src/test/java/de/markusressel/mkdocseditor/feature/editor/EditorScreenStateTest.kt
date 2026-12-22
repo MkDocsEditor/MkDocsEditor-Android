@@ -94,7 +94,7 @@ class EditorScreenStateTest {
     @Test
     fun `a page deleted on the server says so`() {
         show(CodeEditorViewModel.UiState(isDocumentDeletedOnServer = true))
-        composeRule.onNodeWithText("This page was deleted on the server. Your copy stays on this device.").assertIsDisplayed()
+        composeRule.onNodeWithText("This page was deleted on the server. Your copy stays on this device, but can't be edited.").assertIsDisplayed()
     }
 
     @Test

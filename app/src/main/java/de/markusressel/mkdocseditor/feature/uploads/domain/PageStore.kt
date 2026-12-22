@@ -42,6 +42,8 @@ internal class PageStore(database: BoxStore) : PageMemory {
     /** the whole tree of the wiki */
     val sections = SectionPersistenceManager(this.database, documents, contents, ResourcePersistenceManager(this.database), layouts)
 
+    fun moveLayout(documentId: String, newId: String) = layouts.move(documentId, newId)
+
     override suspend fun saveText(documentId: String, text: String, modtime: Long?) = withContext(Dispatchers.IO) {
         contents.insertOrUpdate(documentId = documentId, text = text, modtime = modtime)
     }

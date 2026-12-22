@@ -101,6 +101,10 @@ internal class StagedFilesScheduler(
     private val reservationsChanged: Flow<Unit>,
     private val listReservations: suspend () -> Result<List<ReservationModel>, FuelError>,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** pages and folders of this device changed that may wait for the server, which go with the files */
+    private val pageChanges: Flow<Unit> = emptyFlow(),
+    /** whether a page or folder of the owner waits for the server */
+    private val hasWaitingPages: suspend (UploadOwner) -> Boolean = { false },
 ) {
     @OptIn(ExperimentalCoroutinesApi::class)
     fun start(scope: CoroutineScope) {
@@ -138,6 +142,13 @@ internal class StagedFilesScheduler(
                 .collect { registered -> if (registered) work.ensure() }
         }
 
+        // pages and folders: whoever creates or changes one calls [sendNow], this is for those of the last run of the app
+        scope.launch {
+            pageChanges.map { owner()?.let { hasWaitingPages(it) } == true }
+                .distinctUntilChanged()
+                .collect { waiting -> if (waiting) work.ensure() }
+        }
+
         // the server may be reachable now (a new network, a VPN), or may accept us again: the gate waits for a
         // registration again, and the files do not sit out the waiting time of the last failed try
         scope.launch {
@@ -167,7 +178,7 @@ internal class StagedFilesScheduler(
 
     private suspend fun hasWaitingFiles(): Boolean = withContext(io) {
         val owner = owner() ?: return@withContext false
-        store.ofOwner(owner).any { it.waitsForServer }
+        hasWaitingPages(owner) || store.ofOwner(owner).any { it.waitsForServer }
     }
 
     /** reads the final paths and ids of the own files, they change when a folder of them moves */

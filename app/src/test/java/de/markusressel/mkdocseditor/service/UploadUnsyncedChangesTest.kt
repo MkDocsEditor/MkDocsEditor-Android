@@ -23,6 +23,7 @@ class UploadUnsyncedChangesTest {
     }
 
     private var selected = true
+    private val deleted = mutableListOf<String>()
 
     private val wiki = object : UploadUnsyncedChanges.Source {
         override val origin = "server"
@@ -40,6 +41,10 @@ class UploadUnsyncedChangesTest {
 
         override fun onTooLarge(documentId: String) {
             tooLarge += documentId
+        }
+
+        override suspend fun onDeleted(documentId: String) {
+            deleted += documentId
         }
     }
     private var source: UploadUnsyncedChanges.Source? = wiki
@@ -85,6 +90,15 @@ class UploadUnsyncedChangesTest {
         assertEquals(Result.Finished, upload())
         assertEquals(listOf("big", "small"), uploaded)
         assertEquals(listOf("big"), tooLarge)
+    }
+
+    @Test
+    fun `a page the server deleted is remembered, and the other documents still go`() = runTest {
+        documents("gone", "small")
+        outcome = { id -> if (id == "gone") Outcome.Deleted else Outcome.Done }
+        assertEquals(Result.Finished, upload())
+        assertEquals(listOf("gone", "small"), uploaded)
+        assertEquals(listOf("gone"), deleted)
     }
 
     @Test

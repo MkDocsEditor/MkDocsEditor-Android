@@ -79,6 +79,15 @@ class DocumentLayoutPersistenceManager @Inject constructor(
         }
     }
 
+    /** What is kept of a document goes along to its new id */
+    fun move(documentId: String, newId: String) {
+        boxStore.runInTx {
+            val entity = find(documentId) ?: return@runInTx
+            standardOperation().remove(entity)
+            standardOperation().put(entity.copy(entityId = 0, documentId = newId))
+        }
+    }
+
     /** Forgets everything about documents that are not in the wiki anymore */
     fun deleteAllExcept(documentIds: Collection<String>) {
         val kept = findIds(

@@ -13,6 +13,7 @@ import de.markusressel.mkdocseditor.feature.dashboard.domain.audienceOfItem
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DocumentData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionData
 import de.markusressel.mkdocsrestclient.dashboard.PinScope
+import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
 import java.util.Date
 import androidx.annotation.StringRes
 import com.mikepenz.iconics.typeface.library.materialdesigniconic.MaterialDesignIconic
@@ -86,6 +87,9 @@ internal sealed interface DialogState {
         /** the references shown, which a delete queued without a connection counts as confirmed */
         val seen: List<BacklinkModel>? = null,
     ) : DialogState
+
+    /** what can be done with a page or folder only this device has */
+    data class LocalItemActions(val item: WikiItem) : DialogState
 
     /**
      * Whether a page is pinned to the dashboard, for the account and for everyone
@@ -194,10 +198,15 @@ data class MovePreview(
     val result: MoveResultModel,
 )
 
+/** @param path as this device wants it on the server */
+internal data class LocalItem(val state: LocalPageState, val path: String)
+
 internal data class UiState(
     /** the own account for the profile button */
     val profileBadge: ProfileBadge? = null,
     val unsyncedDocumentIds: Set<String> = emptySet(),
+    /** the pages and folders only this device has, by id */
+    val localItems: Map<String, LocalItem> = emptyMap(),
     /** documents the device keeps an earlier version of for the user, see [de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore.keepText] */
     val keptTextDocumentIds: Set<String> = emptySet(),
     val currentDialogState: DialogState? = null,
@@ -350,7 +359,4 @@ internal sealed interface BrowserMessage {
 
     /** a message that needs nothing filled in */
     data class Text(@param:StringRes val text: Int) : BrowserMessage
-
-    /** a new page or folder can not take the name: a file on its way to the server holds [path], or needs it */
-    data class PathReserved(val path: String) : BrowserMessage
 }

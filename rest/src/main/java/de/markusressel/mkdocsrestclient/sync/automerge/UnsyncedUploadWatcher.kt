@@ -14,6 +14,9 @@ class UnsyncedUploadWatcher : AutomergeDocumentSyncManager.Listener {
         /** the server confirmed the changes */
         Uploaded,
 
+        /** the server does not have the page any more, the copy keeps the changes */
+        Deleted,
+
         /** the server will not take them: another try does not help, the copy keeps them */
         Refused,
 
@@ -41,14 +44,15 @@ class UnsyncedUploadWatcher : AutomergeDocumentSyncManager.Listener {
     }
 
     override fun onDocumentDeleted() {
-        result.complete(Result.Refused)
+        result.complete(Result.Deleted)
     }
 
     override fun onConnectionStatusChanged(connected: Boolean, closeCode: Int?, throwable: Throwable?) {
         when (closeCode) {
             HTTP_UNAUTHORIZED, CloseCode.UNAUTHORIZED -> result.complete(Result.SignedOut)
             CloseCode.TOO_LARGE -> result.complete(Result.TooLarge)
-            HTTP_FORBIDDEN, HTTP_NOT_FOUND, CloseCode.NOT_FOUND, CloseCode.PROTOCOL_ERROR -> result.complete(Result.Refused)
+            // after 4004, and after a 404 the server confirmed, onDocumentDeleted follows
+            HTTP_FORBIDDEN, CloseCode.PROTOCOL_ERROR -> result.complete(Result.Refused)
             // the first one may be a changed role, which the manager answers with one reconnect
             CloseCode.FORBIDDEN -> if (++forbidden > 1) result.complete(Result.Refused)
         }
@@ -57,6 +61,5 @@ class UnsyncedUploadWatcher : AutomergeDocumentSyncManager.Listener {
     private companion object {
         const val HTTP_UNAUTHORIZED = 401
         const val HTTP_FORBIDDEN = 403
-        const val HTTP_NOT_FOUND = 404
     }
 }

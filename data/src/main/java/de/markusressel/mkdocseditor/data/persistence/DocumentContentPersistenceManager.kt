@@ -60,6 +60,14 @@ class DocumentContentPersistenceManager @Inject constructor(
         }
     }
 
+    /** @return the content of the documents that was stored since [date] (ms since the epoch) */
+    fun storedSince(date: Long): List<DocumentContentEntity> =
+        standardOperation().query(DocumentContentEntity_.date.greaterOrEqual(date)).build().use { it.find() }
+
+    fun remove(documentId: String) {
+        findByDocumentId(documentId)?.let { standardOperation().remove(it) }
+    }
+
     /** Removes the cached content of all documents other than the given ones */
     fun deleteAllExcept(documentIds: Collection<String>) {
         val kept = findIds(

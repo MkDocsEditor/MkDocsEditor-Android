@@ -12,7 +12,7 @@ import javax.inject.Singleton
 
 /**
  * The documents the background upload is responsible for: open ones sync on their own, and the server does not take
- * the changes of [TooLargeCopies]
+ * the changes of [TooLargeCopies]. The text of a page the server does not know goes with its registration.
  */
 @Singleton
 internal class PendingUploads @Inject constructor(
@@ -25,9 +25,10 @@ internal class PendingUploads @Inject constructor(
         store.unsyncedIds,
         openDocuments.copiesFlow,
         tooLargeCopies.copies,
-    ) { unsynced, open, tooLarge ->
+        store.unregisteredIds,
+    ) { unsynced, open, tooLarge, unregistered ->
         val selected = store.pinned()
-        unsynced - open.idsIn(selected) - tooLarge.idsIn(selected)
+        unsynced - unregistered - open.idsIn(selected) - tooLarge.idsIn(selected)
     }.distinctUntilChanged()
 
     /** those of the selected server and account, as far as [LocalDocumentStore.scanUnsynced] found them */
@@ -35,5 +36,5 @@ internal class PendingUploads @Inject constructor(
 
     /** @param copies the local copies of one server and account */
     fun of(copies: LocalDocumentStore): Set<String> =
-        copies.unsyncedIds.value - openDocuments.copies.idsIn(copies) - tooLargeCopies.copies.value.idsIn(copies)
+        copies.unsyncedIds.value - copies.unregisteredIds.value - openDocuments.copies.idsIn(copies) - tooLargeCopies.copies.value.idsIn(copies)
 }

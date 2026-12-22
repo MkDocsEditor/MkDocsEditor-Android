@@ -43,6 +43,7 @@ MkDocsEditor aims to provide an easy way for you to manage your existing [MkDocs
     * [ ] automatically replace any reference to this resource in a document with a "deleted" note
 * [x] Search
 * [x] Full Offline Cache
+* [x] Create and edit pages and folders without a connection
 
 ## Realtime collaborative editing
 

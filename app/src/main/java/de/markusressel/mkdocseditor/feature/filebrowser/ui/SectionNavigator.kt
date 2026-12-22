@@ -15,12 +15,14 @@ import kotlinx.coroutines.flow.transform
  *
  * @param initialSectionId the folder to start in
  * @param pathTo the sections from the root down to the given one, empty if it does not exist
+ * @param currentIdOf the id a folder of this device has now, when the server had it already under another one
  * @param sectionChanges has a value at the start and whenever the sections in the database change
  */
 internal class SectionNavigator(
     initialSectionId: String,
     private val pathTo: suspend (String) -> List<SectionItem>,
     private val sectionChanges: (String) -> Flow<Unit>,
+    private val currentIdOf: suspend (String) -> String = { it },
 ) {
     private val _currentSectionId = MutableStateFlow(initialSectionId)
     val currentSectionId = _currentSectionId.asStateFlow()
@@ -33,7 +35,9 @@ internal class SectionNavigator(
         sectionChanges(sectionId).transform {
             val path = rootedPathTo(sectionId)
             if (path == null) {
-                _currentSectionId.value = nearestExistingSection()
+                val current = currentIdOf(sectionId)
+                val follows = current != sectionId && rootedPathTo(current) != null
+                _currentSectionId.value = if (follows) current else nearestExistingSection()
             } else {
                 lastPath = path
                 emit(path)

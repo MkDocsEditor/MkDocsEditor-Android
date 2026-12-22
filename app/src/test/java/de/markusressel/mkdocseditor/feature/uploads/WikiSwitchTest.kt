@@ -81,6 +81,8 @@ import de.markusressel.mkdocseditor.feature.notifications.data.NotificationPermi
 import de.markusressel.mkdocseditor.feature.preferences.data.KutePreferencesHolder
 import de.markusressel.mkdocseditor.feature.print.domain.PrintPageUseCase
 import de.markusressel.mkdocseditor.feature.search.InMemoryKeyValues
+import de.markusressel.mkdocseditor.feature.uploads.data.PageKind
+import de.markusressel.mkdocseditor.feature.uploads.data.PageState
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteState
 import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceTarget
@@ -146,6 +148,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -469,22 +472,27 @@ class WikiSwitchTest {
     }
 
     @Test
-    fun `a new folder and a new page land in the wiki they were created in`() {
+    fun `a page created in one wiki is stored and registered there after a switch`() {
         storeTrees()
-        during(serverA, "POST /section/", 200 to """{"id":"s-new","name":"folder of A","subsections":[],"documents":[],"resources":[]}""") {
-            configs.selectBackendConfig(wikiB)
+        val inA = current()
+        val folder = inA.localPages.create(PageKind.Folder, "folder of A", "root")
+        configs.selectBackendConfig(wikiB)
+        val page = inA.localPages.create(PageKind.Page, "page of A", folder)
+        val job = CoroutineScope(Dispatchers.IO + Job())
+        val answers = listOf(folder to "folder of A", page to "folder of A/page of A.md").joinToString(",") { (id, path) ->
+            """{"reservationId":"$id","state":"done","path":"$path","id":"$id","epoch":"e1","heads":[]}"""
         }
-        runBlocking { repository().createNewSection("folder of A", "root") }
+        serverA.answer = { 200 to """{"results":[$answers]}""" }
 
-        configs.selectBackendConfig(wikiA)
-        val page = """{"type":"document","id":"d-new","name":"page of A","filesize":1,"modtime":"2026-12-22T10:00:00Z"}"""
-        during(serverA, "POST /document/", 200 to page) { configs.selectBackendConfig(wikiB) }
-        runBlocking { repository().createNewDocument("page of A", "root") }
+        runBlocking { withTimeout(10_000) { PendingRegistrations({ inA.uploads }, job, device = { null }).registerNow(inA.uploads) } }
+        job.cancel()
 
-        assertEquals(listOf("B"), namesIn(wikiB))
-        assertNull(current().pages.documents.findById("d-new"))
-        assertEquals(listOf("A", "folder of A"), namesIn(wikiA))
-        assertNotNull(current().pages.documents.findById("d-new"))
+        assertTrue(serverB.received.isEmpty(), "B must not learn of pages of A")
+        assertTrue(current().localPages.all().isEmpty())
+        assertEquals(listOf<String?>("B"), namesIn(wikiB))
+        assertEquals(listOf<String?>("A", "folder of A"), namesIn(wikiA))
+        assertEquals(PageState.Done, current().localPages.get(page)?.state)
+        assertNotNull(current().pages.documents.findById(page))
     }
 
     /** waits for something a ViewModel does on the main thread */
@@ -677,6 +685,7 @@ class WikiSwitchTest {
                 ownFiles("unused"), OtherAccountsFiles(currentConfig, currentConfigFlow, authRepository, owners, scope, wikis),
                 QueuedDeleteActions(UploadsModule.provideQueuedDeleteStore(QueuedDeletePersistenceManager(scope.database))) { null },
                 ReplaceNoticeActions(notices, owner = { null }, wikiOf = { null }, onStaged = {}),
+                localPages = flowOf(emptyList()),
             ),
         )
     }

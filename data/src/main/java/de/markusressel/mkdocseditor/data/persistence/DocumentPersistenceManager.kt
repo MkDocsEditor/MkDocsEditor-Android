@@ -18,5 +18,8 @@ class DocumentPersistenceManager @Inject constructor(
 
     fun observeById(documentId: String): Flow<DocumentEntity?> = observeFirst(byId(documentId))
 
+    /** @return the database ids of the pages the server does not have */
+    internal fun localIds(): LongArray = findIds(DocumentEntity_.local.equal(true))
+
     private fun byId(documentId: String) = DocumentEntity_.id.equal(documentId, StringOrder.CASE_SENSITIVE)
 }

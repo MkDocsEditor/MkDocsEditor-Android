@@ -44,8 +44,12 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionItem
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
 import de.markusressel.mkdocseditor.feature.filebrowser.data.toFolderContent
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.ComputePathToSectionUseCase
-import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.CreateNewDocumentUseCase
-import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.CreateNewSectionUseCase
+import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.CreateLocalItemUseCase
+import de.markusressel.mkdocseditor.feature.uploads.data.PageKind
+import de.markusressel.mkdocseditor.feature.uploads.domain.OwnLocalPages
+import de.markusressel.mkdocseditor.feature.uploads.domain.isMissingFolder
+import de.markusressel.mkdocseditor.feature.uploads.domain.localState
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.messageRes
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteItemUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.GetBacklinksUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.GetSectionItemsUseCase
@@ -88,9 +92,9 @@ import kotlinx.coroutines.flow.drop
 internal class FileBrowserViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val getSectionItemsUseCase: GetSectionItemsUseCase,
-    private val createNewSectionUseCase: CreateNewSectionUseCase,
     computePathToSectionUseCase: ComputePathToSectionUseCase,
-    private val createNewDocumentUseCase: CreateNewDocumentUseCase,
+    private val createLocalItem: CreateLocalItemUseCase,
+    private val ownLocalPages: OwnLocalPages,
     moveItemUseCase: MoveItemUseCase,
     private val syncStatusStore: SyncStatusStore,
     private val boundWikis: BoundWikis,
@@ -130,6 +134,7 @@ internal class FileBrowserViewModel @Inject constructor(
         initialSectionId = savedSectionId,
         pathTo = { computePathToSectionUseCase(it) },
         sectionChanges = dataRepository::observeSectionChanges,
+        currentIdOf = ownLocalPages::currentIdOf,
     )
 
     private val itemActions = ItemActions(
@@ -209,6 +214,12 @@ internal class FileBrowserViewModel @Inject constructor(
         launch {
             localDocumentStore.unsyncedIds.collect { ids ->
                 _uiState.update { old -> old.copy(unsyncedDocumentIds = ids) }
+            }
+        }
+        launch {
+            ownLocalPages.pages.collect { pages ->
+                val local = pages.mapNotNull { page -> page.localState()?.let { page.id to LocalItem(it, page.path) } }.toMap()
+                _uiState.update { old -> old.copy(localItems = local) }
             }
         }
         launch {
@@ -386,6 +397,18 @@ internal class FileBrowserViewModel @Inject constructor(
 
                 is UiEvent.DismissDialog -> itemActions.dismiss()
 
+                is UiEvent.RetryLocalItemClicked -> {
+                    showDialog(null)
+                    reportingLocalErrors { ownLocalPages.retry(event.id) }
+                }
+
+                is UiEvent.DiscardLocalItemConfirmed -> {
+                    showDialog(null)
+                    reportingLocalErrors {
+                        ownLocalPages.discard(event.id).messageRes()?.let { _events.send(FileBrowserEvent.Toast(BrowserMessage.Text(it))) }
+                    }
+                }
+
                 is UiEvent.TopAppBarActionClicked -> onTopAppBarActionClicked(event.action)
             }
         }
@@ -443,7 +466,27 @@ internal class FileBrowserViewModel @Inject constructor(
         }
     }
 
+    /** what goes wrong with a page or folder only this device has is its storage */
+    private suspend fun reportingLocalErrors(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.e(e)
+            setError(R.string.local_page_not_stored)
+        }
+    }
+
     private suspend fun showItemActions(item: WikiItem) {
+        if (item is WikiItem.Section && isMissingFolder(item.id)) {
+            _events.send(FileBrowserEvent.Toast(BrowserMessage.Text(R.string.local_page_missing_folder)))
+            return
+        }
+        if (item.id in uiState.value.localItems) {
+            showDialog(DialogState.LocalItemActions(item))
+            return
+        }
         showDialog(DialogState.ItemActions(item))
         // readers can not change it; while the role is not known, the server decides
         val audienceOfItem = when (item) {
@@ -488,28 +531,13 @@ internal class FileBrowserViewModel @Inject constructor(
         _uiState.update { old -> old.copy(currentDialogState = dialogState) }
     }
 
-    private suspend fun createItem(dialog: DialogState.CreateItem, name: String) = reportingErrors {
-        try {
-            createItemOnServer(dialog, name)
-        } catch (e: FuelError) {
-            // a name that is taken, or held by a file on its way, says so; anything else is an error of the screen
-            _events.send(FileBrowserEvent.Toast(createConflictMessage(e) ?: throw e))
-        }
-    }
-
-    private suspend fun createItemOnServer(dialog: DialogState.CreateItem, name: String) {
+    /** creates it on this device, with and without a connection; the stored tree shows it at once */
+    private suspend fun createItem(dialog: DialogState.CreateItem, name: String) = reportingLocalErrors {
         when (dialog.kind) {
-            NewItemKind.Section -> {
-                createNewSectionUseCase(name, dialog.sectionId)
-                reload()
-            }
-
-            NewItemKind.Document -> {
-                val newDocumentId = createNewDocumentUseCase(dialog.sectionId, name)
-                reload()
-                // and open the editor right away
-                _events.send(FileBrowserEvent.OpenDocumentEditor(newDocumentId, created = true))
-            }
+            NewItemKind.Section -> createLocalItem(PageKind.Folder, name, dialog.sectionId)
+            // and open the editor right away
+            NewItemKind.Document ->
+                _events.send(FileBrowserEvent.OpenDocumentEditor(createLocalItem(PageKind.Page, name, dialog.sectionId), created = true))
         }
     }
 
@@ -645,6 +673,10 @@ internal sealed class UiEvent {
     data class TopAppBarActionClicked(val action: TopAppBarAction.FileBrowser) : UiEvent()
 
     data object DismissDialog : UiEvent()
+
+    /** sends a page or folder again that the server refused, or creates a page again that was deleted there */
+    data class RetryLocalItemClicked(val id: String) : UiEvent()
+    data class DiscardLocalItemConfirmed(val id: String) : UiEvent()
 
     data object SignInClicked : UiEvent()
 }

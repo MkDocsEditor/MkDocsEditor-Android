@@ -175,13 +175,37 @@ class SectionPersistenceManagerTest : PersistenceTestBase() {
     }
 
     @Test
-    fun `a new subsection knows its parent in both directions`() {
+    fun `a local folder knows its parent in both directions, and goes without its content`() {
         sections.insertOrUpdateRoot(tree())
+        contents.insertOrUpdate("new-page", text = "typed offline")
 
-        sections.addSubsection(sections.findById("s1")!!, section("new"))
+        val folder = sections.addLocalSection(sections.findById("s1")!!, "new", "new")
+        sections.addLocalDocument(folder, DocumentEntity(id = "new-page", name = "page", local = true))
 
         assertEquals("s1", sections.findById("new")!!.parentSection.target?.id)
         assertEquals(listOf("s2", "new"), sections.findById("s1")!!.subsections.map { it.id })
+        assertEquals("typed offline", document("new-page").content.target?.text)
+
+        sections.removeLocal()
+
+        assertNull(sections.findById("new"))
+        assertEquals(listOf("s2"), sections.findById("s1")!!.subsections.map { it.id })
+        assertEquals("typed offline", contents.findByDocumentId("new-page")?.text)
+    }
+
+    @Test
+    fun `a new tree keeps the content of the pages that are added to it`() {
+        sections.insertOrUpdateRoot(tree())
+        contents.insertOrUpdate("new-page", text = "typed offline")
+        contents.insertOrUpdate("gone", text = "old")
+
+        sections.insertOrUpdateRoot(tree()) {
+            sections.addLocalDocument(sections.findById("s1")!!, DocumentEntity(id = "new-page", name = "page", local = true))
+            listOf("new-page")
+        }
+
+        assertEquals("typed offline", document("new-page").content.target?.text)
+        assertNull(contents.findByDocumentId("gone"))
     }
 
     @Test

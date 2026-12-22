@@ -152,8 +152,12 @@ import de.markusressel.mkdocseditor.feature.qr.domain.QrKey
 import de.markusressel.mkdocseditor.feature.qr.domain.QrKeys
 import de.markusressel.mkdocseditor.feature.qr.domain.QrLookup
 import de.markusressel.mkdocseditor.feature.qr.domain.ResolveQrCodeUseCase
+import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
 import de.markusressel.mkdocseditor.feature.uploads.domain.PageMemory
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.messageRes
 import de.markusressel.mkdocseditor.feature.uploads.domain.WikiRef
+import androidx.annotation.StringRes
+import de.markusressel.mkdocsrestclient.sync.automerge.KeptText
 import javax.inject.Inject
 
 @HiltViewModel
@@ -389,6 +393,14 @@ internal class CodeEditorViewModel @Inject constructor(
             override fun onRemoteChange() {
                 saveEditorState()
             }
+
+            override fun onDiscarded() {
+                // it would store the text of the page once more
+                saveJob?.cancel()
+                launch { _navigationEvents.send(NavigationRequest.Close) }
+            }
+
+            override fun onRenewalFailed() = showMessage(context.getString(R.string.local_page_not_stored))
         },
         instanceId = instanceId,
     )
@@ -415,6 +427,8 @@ internal class CodeEditorViewModel @Inject constructor(
                         isTooLargeForServer = state.tooLargeForServer,
                         hasKeptText = state.hasKeptText,
                         isNotLoadable = state.notLoadable,
+                        localState = state.localState,
+                        refusal = state.refusal,
                     )
                 }
             }
@@ -804,6 +818,23 @@ internal class CodeEditorViewModel @Inject constructor(
                 is UiEvent.SnackbarActionClicked -> onSnackbarAction(event.snackbar)
                 is UiEvent.StopFollowingClicked -> stopFollowing()
                 is UiEvent.RetryOpeningClicked, is UiEvent.RetryTooLargeClicked, is UiEvent.RetryNotLoadableClicked -> session.retry()
+                is UiEvent.RetryLocalPageClicked -> try {
+                    session.retryLocalPage()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.e(e) { "Could not send the page again" }
+                    showMessage(context.getString(R.string.local_page_not_stored))
+                }
+                is UiEvent.ShareLocalPageClicked -> sharePageText()
+                is UiEvent.DiscardLocalPageConfirmed -> try {
+                    session.discardLocalPage().messageRes()?.let { showMessage(context.getString(it)) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.e(e) { "Could not discard the page" }
+                    showMessage(context.getString(R.string.local_page_not_stored))
+                }
                 is UiEvent.ShowKeptTextClicked -> showKeptTexts()
                 is UiEvent.DiscardKeptTextConfirmed -> session.discardKeptTexts()
                 // the view sheet stays open, the editor behind it shows each change
@@ -1125,12 +1156,23 @@ internal class CodeEditorViewModel @Inject constructor(
     private suspend fun showKeptTexts() {
         val texts = session.keptTexts()
         if (texts.isEmpty()) return
+        shareTexts(texts, R.string.kept_text_share_failed)
+    }
+
+    /** the text the editor shows, of a page that will not get to the server like this, and what was kept of it */
+    private suspend fun sharePageText() {
+        val documentId = session.documentId.value ?: return
+        val shown = KeptText(documentId, editorText.text, System.currentTimeMillis(), session.wiki?.bound?.owner?.origin.orEmpty())
+        shareTexts(listOf(shown) + session.keptTexts(), R.string.local_page_share_failed)
+    }
+
+    private suspend fun shareTexts(texts: List<KeptText>, @StringRes failure: Int) {
         val name = uiState.value.title.substringBeforeLast(".md")
         try {
-            withContext(Dispatchers.IO) { editorFiles.shareKeptTexts(name, texts) }
+            withContext(Dispatchers.IO) { editorFiles.shareTexts(name, texts) }
         } catch (e: Exception) {
             Timber.e(e) { "Could not share the kept texts" }
-            showMessage(context.getString(R.string.kept_text_share_failed))
+            showMessage(context.getString(failure))
         }
     }
 
@@ -1746,6 +1788,10 @@ internal class CodeEditorViewModel @Inject constructor(
         val hasKeptText: Boolean = false,
         /** see [DocumentSession.State.notLoadable] */
         val isNotLoadable: Boolean = false,
+        /** see [DocumentSession.State.localState] */
+        val localState: LocalPageState? = null,
+        /** see [DocumentSession.State.refusal] */
+        val refusal: PageRefusal? = null,
 
         /**
          * The page is of a wiki the user left, and only open because its text could not be written. What acts on the
@@ -1779,6 +1825,9 @@ internal class CodeEditorViewModel @Inject constructor(
         /** what others changed since the user last looked at the page, null if nothing; see [SeenChangesUseCase] */
         val changesSinceSeen: DocumentChangesModel? = null,
     ) {
+        /** the server has the page: only then it has a history, links to it and places to move it */
+        val isOnServer: Boolean get() = localState == null && !isDocumentDeletedOnServer
+
         val editorShown: Boolean
             get() = editModeActive || editModeOpening || readOnlyEditorShown
 
@@ -1834,6 +1883,10 @@ internal class CodeEditorViewModel @Inject constructor(
         /** the server refused the changes as too large, and the user wants it to try again */
         data object RetryTooLargeClicked : UiEvent()
         data object RetryNotLoadableClicked : UiEvent()
+        /** sends a refused page again, or creates a deleted one again */
+        data object RetryLocalPageClicked : UiEvent()
+        data object ShareLocalPageClicked : UiEvent()
+        data object DiscardLocalPageConfirmed : UiEvent()
         data object ShowKeptTextClicked : UiEvent()
         data object DiscardKeptTextConfirmed : UiEvent()
 

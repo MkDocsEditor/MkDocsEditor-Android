@@ -83,6 +83,13 @@ import de.markusressel.kodeeditor.library.compose.state.KodeEditorListener
 import de.markusressel.kodeeditor.library.compose.state.KodeEditorState
 import de.markusressel.kodeeditor.library.compose.state.TextSplice
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.graphics.Color
+import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.DiscardLocalPageDialog
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.pageRefusalRes
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.getValue
@@ -493,13 +500,14 @@ internal fun editorTopBarActions(
     widthDp: Int,
 ): List<TopAppBarAction.CodeEditor> {
     val wide = widthDp >= WIDE_TOP_BAR_DP
-    val ofSelectedWiki = !uiState.keptOfOtherWiki
-    val pageFeedAudience = uiState.pageFeedAudience.takeIf { ofSelectedWiki }
+    // nor on a page the server does not have
+    val itemActions = !uiState.keptOfOtherWiki && uiState.isOnServer
+    val pageFeedAudience = uiState.pageFeedAudience.takeIf { itemActions }
     val editorShown = uiState.editorShown
     val connection = uiState.connectionIndicator?.let { TopAppBarAction.CodeEditor.ConnectionAction(it) }
     val users = (uiState.remotePeers + uiState.ghosts.map { it.asPeer() }).takeIf { it.isNotEmpty() }
         ?.let { TopAppBarAction.CodeEditor.OnlineUsersAction(it) }
-    val references = TopAppBarAction.CodeEditor.PageReferencesAction.takeIf { wide }
+    val references = TopAppBarAction.CodeEditor.PageReferencesAction.takeIf { wide && uiState.isOnServer }
     // while reading, the edit button is at the bottom of the screen, where the thumb reaches it, see [EditFab]
     val mode = TopAppBarAction.CodeEditor.EditorModeAction(splitMode).takeIf { editorShown }
     // the settings change only the editor
@@ -511,20 +519,20 @@ internal fun editorTopBarActions(
     val menu = withoutStrayDividers(
         listOfNotNull(
             viewSettings.takeIf { !viewInBar },
-            TopAppBarAction.CodeEditor.PageReferencesAction.takeIf { !wide },
-            TopAppBarAction.CodeEditor.HistoryAction.takeIf { uiState.historyAvailable && ofSelectedWiki },
+            TopAppBarAction.CodeEditor.PageReferencesAction.takeIf { !wide && uiState.isOnServer },
+            TopAppBarAction.CodeEditor.HistoryAction.takeIf { uiState.historyAvailable && itemActions },
             TopAppBarAction.CodeEditor.UploadsAction.takeIf { uiState.uploads != null },
             TopAppBarAction.CodeEditor.MenuDivider,
-            TopAppBarAction.CodeEditor.ShareLinkAction.takeIf { ofSelectedWiki },
+            TopAppBarAction.CodeEditor.ShareLinkAction.takeIf { itemActions },
             // works offline, from the copy on the device
             TopAppBarAction.CodeEditor.PrintAction.takeIf { !uiState.isNoOfflineVersionVisible },
-            TopAppBarAction.CodeEditor.QrCodesAction.takeIf { uiState.qrCodesAvailable && ofSelectedWiki },
+            TopAppBarAction.CodeEditor.QrCodesAction.takeIf { uiState.qrCodesAvailable && itemActions },
             TopAppBarAction.CodeEditor.MenuDivider,
-            TopAppBarAction.CodeEditor.RenameAction.takeIf { ofSelectedWiki },
-            TopAppBarAction.CodeEditor.MoveAction.takeIf { ofSelectedWiki },
-            TopAppBarAction.CodeEditor.PinAction.takeIf { ofSelectedWiki },
-            TopAppBarAction.CodeEditor.FeedAudienceAction.takeIf { uiState.feedAudienceAvailable && ofSelectedWiki },
-            TopAppBarAction.CodeEditor.DeleteAction.takeIf { ofSelectedWiki },
+            TopAppBarAction.CodeEditor.RenameAction.takeIf { itemActions },
+            TopAppBarAction.CodeEditor.MoveAction.takeIf { itemActions },
+            TopAppBarAction.CodeEditor.PinAction.takeIf { itemActions },
+            TopAppBarAction.CodeEditor.FeedAudienceAction.takeIf { uiState.feedAudienceAvailable && itemActions },
+            TopAppBarAction.CodeEditor.DeleteAction.takeIf { itemActions },
         )
     )
     val audience = pageFeedAudience?.let { TopAppBarAction.CodeEditor.FeedAudienceIndicatorAction(it, uiState.feedAccounts) }
@@ -749,7 +757,7 @@ internal fun CodeEditorSackbar(
 /** what the user has to know about the open document */
 @Composable
 private fun EditorBanners(uiState: CodeEditorViewModel.UiState, onUiEvent: (CodeEditorViewModel.UiEvent) -> Unit) {
-    if (uiState.isDocumentDeletedOnServer) EditorBanner(stringResource(R.string.document_deleted_on_server))
+    LocalPageBanner(uiState, onUiEvent)
     if (uiState.isTooLargeForServer) {
         EditorBanner(
             text = stringResource(R.string.document_changes_too_large),
@@ -765,6 +773,37 @@ private fun EditorBanners(uiState: CodeEditorViewModel.UiState, onUiEvent: (Code
         )
     }
     if (uiState.hasKeptText) KeptTextBanner(onUiEvent)
+}
+
+/** the server refused the page or deleted it, so the user decides what happens to the text */
+@Composable
+private fun LocalPageBanner(uiState: CodeEditorViewModel.UiState, onUiEvent: (CodeEditorViewModel.UiEvent) -> Unit) {
+    val deleted = uiState.isDocumentDeletedOnServer
+    val refused = uiState.localState == LocalPageState.Refused
+    if (!deleted && !refused) return
+    var confirmDiscard by remember { mutableStateOf(false) }
+    EditorBanner(
+        text = if (deleted) stringResource(R.string.document_deleted_on_server)
+        else stringResource(R.string.local_page_refused_banner, stringResource(pageRefusalRes(uiState.refusal?.reason))),
+        actions = listOf(
+            stringResource(if (deleted) R.string.local_page_create_again else R.string.upload_retry) to
+                { onUiEvent(CodeEditorViewModel.UiEvent.RetryLocalPageClicked) },
+            stringResource(R.string.local_page_share) to { onUiEvent(CodeEditorViewModel.UiEvent.ShareLocalPageClicked) },
+            stringResource(R.string.upload_discard) to { confirmDiscard = true },
+        ),
+    )
+    if (confirmDiscard) {
+        DiscardLocalPageDialog(
+            name = uiState.shownTitle,
+            isPage = true,
+            contents = 0,
+            onConfirm = {
+                confirmDiscard = false
+                onUiEvent(CodeEditorViewModel.UiEvent.DiscardLocalPageConfirmed)
+            },
+            onDismiss = { confirmDiscard = false },
+        )
+    }
 }
 
 /** the device keeps the user's version of the page from before the server started it anew, see [DocumentSession.State.hasKeptText] */
@@ -816,6 +855,26 @@ private fun NotOnDeviceView(onRetry: () -> Unit) {
     }
 }
 
+/** more actions than fit next to the text go below it, each a label with what it does */
+@Composable
+private fun EditorBanner(text: String, actions: List<Pair<String, () -> Unit>>) {
+    Column(modifier = Modifier.fillMaxWidth().background(bannerColor()).padding(horizontal = 8.dp, vertical = 4.dp)) {
+        Text(text = text, modifier = Modifier.padding(top = 4.dp))
+        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            actions.forEach { (label, onClick) -> BannerButton(label, onClick) }
+        }
+    }
+}
+
+@Composable
+private fun bannerColor(): Color = colorResource(if (isSystemInDarkTheme()) R.color.md_deep_orange_800 else R.color.md_deep_orange_300)
+
+/** in the color of the text: the one of the app can hardly be read on the banner */
+@Composable
+private fun BannerButton(label: String, onClick: () -> Unit) {
+    TextButton(onClick = onClick, colors = ButtonDefaults.textButtonColors(contentColor = LocalContentColor.current)) { Text(text = label) }
+}
+
 /** @param action the label of a button at the end, with [onAction], and [secondAction] one more */
 @Composable
 private fun EditorBanner(
@@ -828,12 +887,7 @@ private fun EditorBanner(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                when (isSystemInDarkTheme()) {
-                    true -> colorResource(R.color.md_deep_orange_800)
-                    false -> colorResource(R.color.md_deep_orange_300)
-                }
-            )
+            .background(bannerColor())
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -843,14 +897,10 @@ private fun EditorBanner(
             textAlign = if (action == null) TextAlign.Center else TextAlign.Start,
         )
         if (action != null) {
-            TextButton(onClick = onAction) {
-                Text(text = action)
-            }
+            BannerButton(action, onAction)
         }
         if (secondAction != null) {
-            TextButton(onClick = onSecondAction) {
-                Text(text = secondAction)
-            }
+            BannerButton(secondAction, onSecondAction)
         }
     }
 }

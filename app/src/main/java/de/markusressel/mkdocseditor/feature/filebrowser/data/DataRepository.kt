@@ -23,11 +23,13 @@ import de.markusressel.mkdocsrestclient.resource.ResourceModel
 import de.markusressel.mkdocsrestclient.section.SectionModel
 import io.objectbox.kotlin.query
 import java.util.Date
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import org.mobilenativefoundation.store.store5.Fetcher
 import org.mobilenativefoundation.store.store5.SourceOfTruth
 import org.mobilenativefoundation.store.store5.StoreBuilder
@@ -111,8 +113,8 @@ class DataRepository @Inject internal constructor(
 
 
     /** the tree a server answered with, and the wiki it is stored in */
-    private class FetchedTree(private val wiki: BoundWiki, private val root: SectionEntity) {
-        fun store() = wiki.pages.sections.insertOrUpdateRoot(root)
+    private class FetchedTree(private val wiki: BoundWiki, private val root: SectionEntity, private val requestedAt: Long) {
+        fun store() = wiki.localPages.storeTree(root, requestedAt)
     }
 
     private val sourceOfTruth = SourceOfTruth.of<String, FetchedTree, SectionData>(
@@ -155,10 +157,11 @@ class DataRepository @Inject internal constructor(
     }
 
     private suspend fun fetchTree(wiki: BoundWiki): Result<FetchedTree, FuelError> {
+        val requestedAt = System.currentTimeMillis()
         val tree = wiki.client.getItemTree()
         // the server that answered, which may not be the selected one any more
         if (tree is Result.Success) syncStatusStore.setLastSync(wiki.backendId, Date())
-        return tree.map { FetchedTree(wiki, it.asEntity()) }
+        return tree.map { FetchedTree(wiki, it.asEntity(), requestedAt) }
     }
 
     private fun SectionModel.asEntity(parentSection: SectionEntity? = null): SectionEntity {
@@ -244,43 +247,8 @@ class DataRepository @Inject internal constructor(
         },
     )
 
-    suspend fun createNewSection(sectionName: String, parentSectionId: String) {
-        val wiki = wikis.current() ?: throw BackendNotConfiguredException()
-        val sections = wiki.pages.sections
-        val parentSection = sections.findById(parentSectionId)
-        if (parentSection == null) {
-            Timber.e { "Parent section could not be found in persistence while trying to create a new section in it" }
-            throw IllegalStateException("Parent section not found")
-        }
-
-        wiki.client.createSection(parentSectionId, sectionName).fold(success = {
-            sections.addSubsection(parentSection, it.asEntity())
-        }, failure = {
-            Timber.e(it) { "Error creating section" }
-            throw it
-        })
-    }
-
-    suspend fun createNewDocument(documentName: String, parentSectionId: String): String {
-        val wiki = wikis.current() ?: throw BackendNotConfiguredException()
-        val parentSection = wiki.pages.sections.findById(parentSectionId)
-            ?: throw IllegalStateException(
-                "Parent section could not be found in persistence" +
-                    " while trying to create a new document in it"
-            )
-
-        return wiki.client.createDocument(parentSectionId, documentName).fold<String>(
-            success = {
-                // insert it into persistence
-                wiki.pages.documents.standardOperation().put(
-                    it.asEntity(parentSection = parentSection)
-                )
-                return it.id
-            }, failure = {
-                Timber.e(it) { "Error creating document" }
-                throw it
-            })
-    }
+    /** Reads the tree of [wiki] from its server and stores it. @throws FuelError when the server did not answer */
+    internal suspend fun refreshTree(wiki: BoundWiki) = withContext(Dispatchers.IO) { fetchTree(wiki).get().store() }
 
     suspend fun getAllDocuments(): List<DocumentData> {
         return sectionStore.get(ROOT_SECTION_ID).getDocumentsRecursive()

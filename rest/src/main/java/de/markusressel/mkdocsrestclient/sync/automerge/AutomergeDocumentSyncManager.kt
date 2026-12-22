@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -45,6 +46,11 @@ class AutomergeDocumentSyncManager(
      * the page does not connect, and every edit stays in its copy
      */
     registration: suspend () -> PageAdoption = { awaitCancellation() },
+    /**
+     * asks the server whether it has no such page, after it refused the websocket with a 404. That 404 is the same for a
+     * proxy in front of a server that restarts, so it proves nothing. False when the server can't say.
+     */
+    private val isGone: suspend () -> Boolean = { false },
     /** the websocket; replaced in tests */
     private val connection: WebsocketConnectionHandler = WebsocketConnectionHandler(authorizationProvider),
     /** when the server takes the documents again after a close with [CloseCode.RATE_LIMITED], shared by all managers */
@@ -119,6 +125,8 @@ class AutomergeDocumentSyncManager(
     private var initialContentFailures = 0
     /** true after a 4003 close was answered with one reconnect (a changed role, docs/auth.md) */
     private var forbiddenRetried = false
+    /** asks [isGone] */
+    private var goneCheck: Job? = null
     private var lastSentAt = 0L
     private var lastReceivedAt = 0L
 
@@ -452,10 +460,13 @@ class AutomergeDocumentSyncManager(
             wantConnection = false
             return
         }
+        // the tries go on until the server says so
+        if (code == null && httpStatus == 404) checkGone()
         when (code) {
             // not recoverable by reconnecting
-            CloseCode.NORMAL, CloseCode.UNAUTHORIZED,
-            CloseCode.NOT_FOUND, CloseCode.PROTOCOL_ERROR -> wantConnection = false
+            CloseCode.NORMAL, CloseCode.UNAUTHORIZED, CloseCode.PROTOCOL_ERROR -> wantConnection = false
+
+            CloseCode.NOT_FOUND -> onGone()
 
             // the changes stay in the copy, and another connection would send them again: only
             // the user tries again, see [connect]
@@ -479,6 +490,29 @@ class AutomergeDocumentSyncManager(
                 handler.postDelayed(reconnectRunnable, delay)
             }
         }
+    }
+
+    private fun checkGone() {
+        if (goneCheck?.isActive == true) return
+        goneCheck = gateScope.launch {
+            val gone = try {
+                isGone()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "Could not ask whether ${session.documentId} still exists")
+                false
+            }
+            if (gone && wantConnection && !connection.isConnected) onGone()
+        }
+    }
+
+    /** the server does not have the page any more: another try would only get the same answer */
+    private fun onGone() {
+        wantConnection = false
+        handler.removeCallbacks(reconnectRunnable)
+        gatedConnector.cancel()
+        listener.onDocumentDeleted()
     }
 
     /**

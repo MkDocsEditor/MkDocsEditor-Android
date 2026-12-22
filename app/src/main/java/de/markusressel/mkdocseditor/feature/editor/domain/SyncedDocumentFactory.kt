@@ -12,6 +12,7 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.UploadOwners
 import de.markusressel.mkdocseditor.service.StagedFilesScheduler
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import de.markusressel.mkdocsrestclient.sync.automerge.SyncedDocument
+import de.markusressel.mkdocsrestclient.reference.isUnsupportedEndpoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -53,6 +54,14 @@ internal class SyncedDocumentFactory @Inject constructor(
         instanceId = instanceId,
         // the files this device staged are registered before the link text of a page reaches the server
         gate = stagingGate({ ownerNow(wiki) }, registrations),
+        registration = { wiki.localPages.awaitAdoption(documentId) },
+        isGone = {
+            wiki.client.getDocument(documentId).fold(
+                success = { false },
+                // an answer of the backend, not of a proxy in front of it
+                failure = { error -> error.response.statusCode == 404 && !error.isUnsupportedEndpoint() },
+            )
+        },
     )
 
     /** The owner of [wiki] and whether it may send now. What belonged to nobody is the first account's that signs in. */

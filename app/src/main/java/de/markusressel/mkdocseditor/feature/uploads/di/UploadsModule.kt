@@ -41,6 +41,10 @@ import de.markusressel.mkdocseditor.service.UnsyncedChangesWork
 import de.markusressel.mkdocseditor.service.UploadWork
 import de.markusressel.mkdocseditor.service.WorkManagerUnsyncedChangesWork
 import de.markusressel.mkdocseditor.service.WorkManagerUploadWork
+import de.markusressel.mkdocseditor.data.persistence.StagedPagePersistenceManager
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedPageStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -56,6 +60,10 @@ internal object UploadsModule {
     @Singleton
     fun provideStagedUploadStore(persistence: StagedUploadPersistenceManager, wikiScope: WikiScope): StagedUploadStore =
         ObjectBoxStagedUploadStore(persistence, wikiScope.stagedBlobs, Moshi.Builder().build())
+
+    @Provides
+    @Singleton
+    fun provideStagedPageStore(persistence: StagedPagePersistenceManager): StagedPageStore = StagedPageStore(persistence, Moshi.Builder().build())
 
     /** one gate for the whole app, so every document session and both uploads wait for the same registration */
     @Provides
@@ -89,6 +97,7 @@ internal object UploadsModule {
     @Singleton
     fun provideStagedFilesScheduler(
         store: StagedUploadStore,
+        pages: StagedPageStore,
         owners: UploadOwners,
         work: UploadWork,
         registrations: PendingRegistrations,
@@ -105,6 +114,8 @@ internal object UploadsModule {
         // the same list the screens show: one request for both
         reservationsChanged = reservations.changes,
         listReservations = { reservations.read().result },
+        pageChanges = pages.changes.map { },
+        hasWaitingPages = { owner -> withContext(Dispatchers.IO) { pages.ofOwner(owner) }.any { it.waitsForServer } },
     )
 
     @Provides
