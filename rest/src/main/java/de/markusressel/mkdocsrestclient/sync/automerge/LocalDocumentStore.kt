@@ -309,6 +309,17 @@ class FileDocumentStore(
         val typedAt: Long? = null,
     )
 
+    /**
+     * The backups were looked through for lost edits, see [offerLostTexts]
+     *
+     * @param pending the names of the backups that could not be looked at yet
+     * @param lines while there are such: the lost lines of each page that the user was told of
+     */
+    @JsonClass(generateAdapter = true)
+    internal data class OfferedJson(val pending: Set<String>, val lines: Map<String, Set<String>>)
+
+    private val offeredAdapter = moshi.adapter(OfferedJson::class.java)
+
     private val keptAdapter = moshi.adapter(KeptTextsJson::class.java)
 
     private val _keptTextIds = MutableStateFlow<Set<String>>(emptySet())
@@ -374,8 +385,8 @@ class FileDocumentStore(
 
     override fun scanUnsynced() {
         scanCopies()
-        offerLostTexts()
-        pruneBackups()
+        val pending = offerLostTexts() ?: return
+        pruneBackups(pending)
     }
 
     /** Tries again to write the copies that could not be written, see [save] */
@@ -408,51 +419,93 @@ class FileDocumentStore(
     /**
      * Looks once through the backups for edits that got lost without a word, see [lostText], and keeps their texts for the
      * user. The backups stay as they are. Parses copies, so no page waits for it: only [offerLock] is held.
+     *
+     * What can't be read now is looked at again the next time, and only that: the user can have dismissed the others.
+     *
+     * @return the names of the backups that still have to be looked at, null when that is not known
      */
-    private fun offerLostTexts(): Unit = synchronized(offerLock) {
-        val done = File(File(directory, KEPT_DIRECTORY), OFFERED_MARKER)
-        if (done.exists()) return
-        val offered = mutableMapOf<String, MutableSet<String>>()
-        var complete = true
+    private fun offerLostTexts(): Set<String>? = synchronized(offerLock) {
+        val stored = try {
+            readOffered()
+        } catch (e: IOException) {
+            Timber.e(e, "Could not read which backups were looked through")
+            return null
+        }
+        if (stored?.pending?.isEmpty() == true) return emptySet()
+        val lines = stored?.lines.orEmpty().mapValuesTo(mutableMapOf()) { (_, lines) -> lines.toMutableSet() }
         // each backup of a page often has the lines of the one before
-        backups().sortedByDescending { it.lastModified() }.forEach { backup ->
+        val backups = backups().filter { stored == null || it.name in stored.pending }.sortedByDescending { it.lastModified() }
+        val pending = backups.mapTo(mutableSetOf()) { it.name }
+        backups.forEach { backup ->
             try {
-                offerLostText(backup, offered)
+                val isOffered = offerLostText(backup, lines)
+                pending -= backup.name
+                // at once: the app can end before it is through
+                if (isOffered) storeOffered(pending, lines)
             } catch (e: IOException) {
                 Timber.e(e, "Could not look for lost edits in $backup, trying again later")
-                complete = false
             } catch (e: Exception) {
                 Timber.e(e, "Could not look for lost edits in $backup")
+                pending -= backup.name
             }
         }
-        if (!complete) return
-        try {
-            done.parentFile?.mkdirs()
-            done.createNewFile()
-        } catch (e: IOException) {
-            Timber.e(e, "Could not store that the backups were looked through")
+        if (stored == null || pending != stored.pending) storeOffered(pending, lines)
+        return pending
+    }
+
+    private fun offeredFile() = File(File(directory, KEPT_DIRECTORY), OFFERED_FILE)
+
+    /** @return null when the backups were never looked through */
+    private fun readOffered(): OfferedJson? {
+        val file = offeredFile()
+        if (!file.exists()) return null
+        val content = file.readText()
+        return try {
+            offeredAdapter.fromJson(content)
+        } catch (e: Exception) {
+            // an offer that comes twice is better than none
+            Timber.e(e, "Looking through all backups again, $file is damaged")
+            null
         }
     }
 
-    /** @param offered the lost lines of each page that are in a text for the user already */
-    private fun offerLostText(backup: File, offered: MutableMap<String, MutableSet<String>>) {
+    private fun storeOffered(pending: Set<String>, lines: Map<String, Set<String>>) {
+        // the lines are only needed for backups that are looked at later
+        val json = OfferedJson(pending.toSet(), if (pending.isEmpty()) emptyMap() else lines)
+        try {
+            writeAtomically(offeredFile(), offeredAdapter.toJson(json))
+        } catch (e: IOException) {
+            Timber.e(e, "Could not store which backups were looked through")
+        }
+    }
+
+    /**
+     * @param offered the lost lines of each page that are in a text for the user already
+     * @return whether the user has a text more
+     * @throws IOException when the backup or the copy of its page can't be read, or the text not be stored
+     */
+    private fun offerLostText(backup: File, offered: MutableMap<String, MutableSet<String>>): Boolean {
         val content = backup.readText()
         val json = try {
             parseJson(content)
         } catch (e: Exception) {
             // no later try can read it either
             Timber.w(e, "The backup $backup is damaged")
-            return
+            return false
         }
         val documentId = json.documentId
         val replaced = copyOf(json)
-        val lost = loadOrNull(documentId)?.let { replaced.lostText(it) } ?: return
-        if (!offered.getOrPut(documentId) { mutableSetOf() }.addAll(lost.lines)) return
+        val lost = load(documentId)?.let { replaced.lostText(it) } ?: return false
+        val earlier = offered[documentId].orEmpty()
+        if (earlier.containsAll(lost.lines)) return false
         // the app told of it when it happened, or ended before it was through with all backups
-        if (keptTexts(documentId).any { it.text == lost.text }) return
+        val isKept = keptTexts(documentId).any { it.text == lost.text }
         // older versions did not store when the edit was made, but they wrote the copy right after it
         val typedAt = replaced.lastEditAt ?: backup.lastModified()
-        keepText(KeptText(documentId, lost.text, System.currentTimeMillis(), replaced.origin, typedAt = typedAt))
+        if (!isKept) keepText(KeptText(documentId, lost.text, System.currentTimeMillis(), replaced.origin, typedAt = typedAt))
+        // not before the text is stored: that can fail
+        offered[documentId] = (earlier + lost.lines).toMutableSet()
+        return !isKept
     }
 
     @Synchronized
@@ -465,15 +518,18 @@ class FileDocumentStore(
     }
 
     private fun writeKept(json: KeptTextsJson) {
-        val file = keptFileFor(json.documentId)
+        writeAtomically(keptFileFor(json.documentId), keptAdapter.toJson(json))
+        _keptTextIds.update { it + json.documentId }
+    }
+
+    private fun writeAtomically(file: File, content: String) {
         file.parentFile?.mkdirs()
         val temp = File(file.parentFile, file.name + ".tmp")
-        temp.writeText(keptAdapter.toJson(json))
+        temp.writeText(content)
         if (!temp.renameTo(file)) {
             temp.delete()
             throw IOException("Could not write $file")
         }
-        _keptTextIds.update { it + json.documentId }
     }
 
     @Synchronized
@@ -503,10 +559,14 @@ class FileDocumentStore(
         }
     }
 
-    /** Backups of copies that another copy replaced are deleted after a while, like the server drops old epochs */
+    /**
+     * Backups of copies that another copy replaced are deleted after a while, like the server drops old epochs
+     *
+     * @param pending the names of those that stay, because nobody looked yet for lost edits in them
+     */
     @Synchronized
-    private fun pruneBackups(now: Long = System.currentTimeMillis()) {
-        backups().filter { now - it.lastModified() > BACKUP_MAX_AGE_MS }.forEach { backup ->
+    private fun pruneBackups(pending: Set<String>, now: Long = System.currentTimeMillis()) {
+        backups().filter { it.name !in pending && now - it.lastModified() > BACKUP_MAX_AGE_MS }.forEach { backup ->
             if (backup.delete()) Timber.i("Deleted the old backup $backup") else Timber.w("Could not delete $backup")
         }
     }
@@ -701,8 +761,8 @@ class FileDocumentStore(
         private const val BACKUP_DIRECTORY = "replaced"
         private const val KEPT_DIRECTORY = "kept"
 
-        /** the backups were looked through, see [offerLostTexts] */
-        private const val OFFERED_MARKER = "lost-texts-offered"
+        /** what is known about the backups, see [OfferedJson] */
+        private const val OFFERED_FILE = "lost-texts-offered"
 
         /** the 183 days the server keeps an old epoch, docs/sync-protocol.md of the backend */
         private val BACKUP_MAX_AGE_MS = TimeUnit.DAYS.toMillis(183)

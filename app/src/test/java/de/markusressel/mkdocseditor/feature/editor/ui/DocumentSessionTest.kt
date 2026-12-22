@@ -1239,11 +1239,13 @@ class DocumentSessionTest {
     @Test
     fun `a text that got lost earlier says when it was typed`() = test { f ->
         f.environment.localCopyText = "text of the server"
-        f.environment.kept["page"] = listOf(KeptText("page", "my text", keptAt = 9, typedAt = 5))
+        f.environment.kept["page"] = listOf(
+            KeptText("page", "newest text", keptAt = 9, typedAt = 5), KeptText("page", "older text", keptAt = 9, typedAt = 3),
+        )
         f.open("page")
         advanceUntilIdle()
         assertTrue(f.state.hasKeptText)
-        assertEquals(5L, f.state.keptTypedAt)
+        assertEquals(5L, f.state.keptTypedAt, "the newest of them")
     }
 
     @Test

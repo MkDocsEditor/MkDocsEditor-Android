@@ -1063,7 +1063,7 @@ internal class DocumentSession(
             old.copy(
                 hasKeptText = newest != null,
                 keptOfDamagedCopy = newest?.ofDamagedCopy == true,
-                keptTypedAt = newest?.typedAt,
+                keptTypedAt = newest?.typedAt?.let { kept.mapNotNull { text -> text.typedAt }.max() },
             )
         }
     }

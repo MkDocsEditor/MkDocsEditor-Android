@@ -145,6 +145,116 @@ class LostTextTest {
         assertNull(offered(copy("start\nother\n")).single().typedAt)
     }
 
+    /** nothing can read [file] until this ends */
+    private fun whileUnreadable(file: File, block: () -> Unit) {
+        val content = file.readText()
+        val modified = file.lastModified()
+        file.delete()
+        file.mkdirs()
+        file.setLastModified(modified)
+        block()
+        file.delete()
+        file.writeText(content)
+        file.setLastModified(modified)
+    }
+
+    @Test
+    fun `a dismissed text does not come back while another backup can't be read, which is offered later`() {
+        val old = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(200)
+        val unreadable = replace(copy("start\nsecond\n"), old)
+        replace(copy("start\nlost line\n"))
+        whileUnreadable(unreadable) {
+            assertEquals(listOf("start\nlost line\n"), offered(copy("start\nother\n")).map { it.text })
+            store().discardKeptTexts("page")
+            repeat(2) {
+                store().scanUnsynced()
+                assertEquals(emptyList(), store().keptTexts("page"))
+            }
+            assertTrue(unreadable.exists(), "nobody has looked at it")
+        }
+
+        store().scanUnsynced()
+        assertEquals("start\nsecond\n", store().keptTexts("page").single().text)
+        assertFalse(unreadable.exists())
+        store().discardKeptTexts("page")
+        store().scanUnsynced()
+        assertEquals(emptyList(), store().keptTexts("page"))
+    }
+
+    @Test
+    fun `a backup read later is not offered for lines the user was told of already`() {
+        val earlier = replace(copy("start\none\n"), System.currentTimeMillis() - 5000)
+        replace(copy("start\none\ntwo\n"))
+        whileUnreadable(earlier) {
+            assertEquals(1, offered(copy("start\nother\n")).size)
+            store().discardKeptTexts("page")
+        }
+        store().scanUnsynced()
+        assertEquals(emptyList(), store().keptTexts("page"))
+    }
+
+    @Test
+    fun `a page whose copy can't be read is looked at later, without the others`() {
+        val old = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(200)
+        val backup = replace(copy("start\nlost line\n"), old)
+        store().save("page", copy("start\nother\n"))
+        store().save("second", copy("start\nsecond line\n"))
+        store().keepAside("second")
+        store().save("second", copy("start\nother\n"))
+        whileUnreadable(File(directory, "page.json")) {
+            store().scanUnsynced()
+            assertEquals(1, store().keptTexts("second").size)
+            store().discardKeptTexts("second")
+            assertTrue(backup.exists())
+        }
+
+        store().scanUnsynced()
+        assertEquals("start\nlost line\n", store().keptTexts("page").single().text)
+        assertEquals(emptyList(), store().keptTexts("second"))
+        assertFalse(backup.exists())
+    }
+
+    @Test
+    fun `an old backup stays until its text could be stored`() {
+        val backup = replace(copy("start\nlost line\n"), System.currentTimeMillis() - TimeUnit.DAYS.toMillis(200))
+        store().save("page", copy("start\nother\n"))
+        // nothing can be written there
+        val kept = File(directory, "kept").also { it.writeText("") }
+        store().scanUnsynced()
+        assertTrue(backup.exists())
+
+        kept.delete()
+        store().scanUnsynced()
+        assertEquals(1, store().keptTexts("page").size)
+        assertFalse(backup.exists())
+    }
+
+    @Test
+    fun `an old backup stays while it is not known whether it was looked at`() {
+        val backup = replace(copy("start\nlost line\n"), System.currentTimeMillis() - TimeUnit.DAYS.toMillis(200))
+        store().save("page", copy("start\nother\n"))
+        File(directory, "kept/lost-texts-offered").mkdirs()
+        store().scanUnsynced()
+        assertTrue(backup.exists())
+    }
+
+    @Test
+    fun `a backup made after the first look is not looked at`() {
+        offered(copy("start\nother\n"))
+        replace(copy("start\nlost line\n"))
+        assertEquals(emptyList(), offered(copy("start\nother\n")), "the app tells of it by itself now")
+    }
+
+    @Test
+    fun `a backup made after the first look is not looked at either while an earlier one can't be read`() {
+        val unreadable = replace(copy("start\nsecond\n"))
+        whileUnreadable(unreadable) {
+            offered(copy("start\nother\n"))
+            replace(copy("start\nlost line\n"))
+            assertEquals(emptyList(), offered(copy("start\nother\n")))
+        }
+    }
+
     @Test
     fun `a damaged backup and one without a page don't stop the others`() {
         replace(copy("start\nmine\n"))
