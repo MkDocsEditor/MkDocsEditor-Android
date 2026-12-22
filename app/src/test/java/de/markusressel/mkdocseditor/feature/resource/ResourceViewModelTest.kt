@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.kittinunf.result.Result
@@ -56,14 +57,17 @@ import java.io.File
 import java.nio.file.Files
 import java.util.Date
 import java.util.concurrent.CountDownLatch
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -71,6 +75,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -146,12 +151,41 @@ class ResourceViewModelTest {
         onStaged = {},
     )
 
+    /**
+     * What `Dispatchers.Main` hands on to. A test changes [target], and does not set `Dispatchers.Main` again: that
+     * fails while a coroutine on another thread uses it.
+     */
+    private class MainDispatcher : CoroutineDispatcher() {
+        @Volatile
+        var target: CoroutineDispatcher = UnconfinedTestDispatcher()
+
+        override fun isDispatchNeeded(context: CoroutineContext) = target.isDispatchNeeded(context)
+        override fun dispatch(context: CoroutineContext, block: Runnable) = target.dispatch(context, block)
+    }
+
+    private val main = MainDispatcher()
+
+    /** the open pages; their coroutines end with the test */
+    private val models = ViewModelStore()
+    private val pageJobs = mutableListOf<Job>()
+
     @Before
-    fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
+    fun setUp() = Dispatchers.setMain(main)
 
     @After
     fun tearDown() {
+        copying.countDown()
+        models.clear()
         appScope.cancel()
+        // nothing may use Dispatchers.Main any more when it is reset; what waits for the thread of the app runs here
+        runBlocking {
+            withTimeout(20_000) {
+                while (!(pageJobs + appScope.coroutineContext.job).all { it.isCompleted }) {
+                    shadowOf(Looper.getMainLooper()).idle()
+                    delay(5)
+                }
+            }
+        }
         Dispatchers.resetMain()
         store.close()
         directory.deleteRecursively()
@@ -193,7 +227,10 @@ class ResourceViewModelTest {
             stagedCopies = StagedCopies(File(directory, "copies")),
             savedState = savedState,
             appScope = appScope,
-        )
+        ).also {
+            models.put("page ${pageJobs.size}", it)
+            pageJobs += it.viewModelScope.coroutineContext.job
+        }
     }
 
     private fun keep(modtime: Long, content: String) {
@@ -268,9 +305,7 @@ class ResourceViewModelTest {
 
     /** the page is left while the chosen file is copied */
     private suspend fun leaveWhileCopying() {
-        val models = ViewModelStore()
         val page = viewModel().apply { initialize("r1") }
-        models.put("page", page)
         page.showing(5)
         copying = CountDownLatch(1)
         page.onUiEvent(UiEvent.ReplaceClicked)
@@ -279,7 +314,7 @@ class ResourceViewModelTest {
         opened.await()
         models.clear()
         // a toast needs the thread of the app, not one of the tests
-        Dispatchers.setMain(Handler(Looper.getMainLooper()).asCoroutineDispatcher())
+        main.target = Handler(Looper.getMainLooper()).asCoroutineDispatcher()
         copying.countDown()
     }
 
