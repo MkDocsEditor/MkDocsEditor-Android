@@ -552,11 +552,20 @@ internal class DocumentSession(
         return document
     }
 
-    private suspend fun readDocument(documentId: String, wiki: DocumentWiki): SyncedDocument? = try {
-        withContext(environment.ioDispatcher) { wiki.createSyncedDocument(documentId, listener(documentId, wiki), instanceId) }
-    } catch (e: UnreadableCopyException) {
-        Timber.e(e) { "Could not read the copy of $documentId" }
-        null
+    private suspend fun readDocument(documentId: String, wiki: DocumentWiki): SyncedDocument? {
+        var created: SyncedDocument? = null
+        return try {
+            withContext(environment.ioDispatcher) {
+                wiki.createSyncedDocument(documentId, listener(documentId, wiki), instanceId).also { created = it }
+            }
+        } catch (e: CancellationException) {
+            // the user left before the copy was read: nobody else gets to shut it down
+            created?.shutdown()
+            throw e
+        } catch (e: UnreadableCopyException) {
+            Timber.e(e) { "Could not read the copy of $documentId" }
+            null
+        }
     }
 
     private fun reopen() = reopenings.update { it + 1 }
@@ -1024,6 +1033,7 @@ internal class DocumentSession(
         localPageJob?.cancel()
         storeTyped()
         syncedDocument?.shutdown()
+        syncedDocument = null
         environment.onDocumentOpen(null, null)
     }
 }

@@ -91,7 +91,8 @@ class AutomergeDocumentSyncManager(
         origin = origin,
         instanceId = instanceId,
         background = object : BackgroundRunner {
-            override fun <T> run(work: () -> T, done: (Result<T>) -> Unit) = runInBackground(work, done)
+            override fun <T> run(work: () -> T, done: (Result<T>) -> Unit, unused: (T) -> Unit) =
+                runInBackground(work, done, unused)
         },
     )
 
@@ -302,13 +303,19 @@ class AutomergeDocumentSyncManager(
     }
 
     /**
-     * Disconnects and persists. The manager must not be used afterwards.
+     * Disconnects, persists and frees the document. The manager must not be used afterwards.
      */
     override fun shutdown() {
         disconnect(reason = "Closed")
         handler.removeCallbacksAndMessages(null)
         gateScope.cancel()
         backgroundScope.cancel()
+        // a listener may have called this from within a call of the session, which still needs the document
+        handler.post {
+            // and may have edited it since
+            persistNow()
+            session.close()
+        }
     }
 
     private val presence = PresenceThrottle(
@@ -600,13 +607,16 @@ class AutomergeDocumentSyncManager(
      * on the main thread). The messages of the server wait meanwhile, in order: they belong to what [done] sets up. A
      * result for a connection that ended does not apply any more, the next one starts over.
      */
-    private fun <T> runInBackground(work: () -> T, done: (Result<T>) -> Unit) {
+    private fun <T> runInBackground(work: () -> T, done: (Result<T>) -> Unit, unused: (T) -> Unit) {
         val generation = connectionGeneration
         heldGeneration = generation
         backgroundScope.launch {
             val result = runCatching(work)
             handler.post {
-                if (generation != connectionGeneration) return@post
+                if (generation != connectionGeneration) {
+                    result.onSuccess(unused)
+                    return@post
+                }
                 heldGeneration = null
                 handleSessionCall { done(result) }
                 // a message may start background work again

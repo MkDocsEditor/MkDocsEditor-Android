@@ -311,11 +311,13 @@ class DocumentSyncSessionTest {
     private class DeferredRunner : BackgroundRunner {
         val works = ArrayList<() -> Any?>()
         val dones = ArrayList<(Result<Any?>) -> Unit>()
+        val unused = ArrayList<(Any?) -> Unit>()
 
         @Suppress("UNCHECKED_CAST")
-        override fun <T> run(work: () -> T, done: (Result<T>) -> Unit) {
+        override fun <T> run(work: () -> T, done: (Result<T>) -> Unit, unused: (T) -> Unit) {
             works += work
             dones += { result -> done(result as Result<T>) }
+            this.unused += { result -> unused(result as T) }
         }
     }
 
