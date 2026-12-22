@@ -116,6 +116,8 @@ unifiedpush-connector = { module = "org.unifiedpush.android:connector", version.
 aghajari-annotatedtext = { module = "io.github.aghajari:AnnotatedText", version.ref = "annotatedText" }
 automerge = { group = "org.automerge", name = "automerge", version = "0.0.9" }
 
+diff-match-patch = { group = "org.bitbucket.cowwoc", name = "diff-match-patch", version = "1.2" }
+
 commons-validator = { group = "commons-validator", name = "commons-validator", version = "1.11.0" }
 
 compose-shimmer = { module = "com.valentinilk.shimmer:compose-shimmer", version.ref = "composeShimmer" }

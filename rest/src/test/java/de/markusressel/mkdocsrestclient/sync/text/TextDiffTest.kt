@@ -172,16 +172,6 @@ class TextDiffTest {
     }
 
     @Test
-    fun `a diff for a merge gives up instead of merging splices`() {
-        val old = (0 until 3000).joinToString("") { "line $it\n" }
-        val new = old.replace("line", "LINE")
-        assertEquals(null, TextDiff.diffForMerge(old, new, deadline = System.nanoTime() - 1))
-        val splices = TextDiff.diffForMerge(old, new, deadline = System.nanoTime() + NO_TIME_LIMIT * 1_000_000)!!
-        assertEquals(new, old.applySplices(splices))
-        assertEquals(3000, splices.size)
-    }
-
-    @Test
     fun `many splices are merged where the least text is between them`() {
         val old = (0 until 3000).joinToString("") { "line $it\n" }
         // one change in each line, and a second one close to it in every tenth line

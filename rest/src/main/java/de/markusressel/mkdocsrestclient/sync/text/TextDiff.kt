@@ -80,23 +80,8 @@ object TextDiff {
     /**
      * @return the splices (UTF-16 indices, applied in order) that turn [old] into [new], at most [maxSplices]
      */
-    fun diff(old: String, new: String, budgetMs: Long = TIME_BUDGET_MS, maxSplices: Int = MAX_SPLICES): List<TextSplice> =
-        compute(old, new, System.nanoTime() + budgetMs * 1_000_000, maxSplices, exact = false)!!
-
-    /**
-     * The diff for a three-way merge, which tells the text that stayed the same from the text that changed: without a
-     * limit on the number of splices, and never one splice over everything that changed (that would replace the edits
-     * of others in between).
-     *
-     * @param deadline [System.nanoTime] by which the diff must be done
-     * @return the splices (UTF-16 indices, applied in order) that turn [old] into [new], or null when the diff was not
-     * done by [deadline]
-     */
-    fun diffForMerge(old: String, new: String, deadline: Long): List<TextSplice>? =
-        compute(old, new, deadline, Int.MAX_VALUE, exact = true)
-
-    /** @param exact null when out of time, instead of one splice over everything that changed */
-    private fun compute(old: String, new: String, deadline: Long, maxSplices: Int, exact: Boolean): List<TextSplice>? {
+    fun diff(old: String, new: String, budgetMs: Long = TIME_BUDGET_MS, maxSplices: Int = MAX_SPLICES): List<TextSplice> {
+        val deadline = System.nanoTime() + budgetMs * 1_000_000
         if (old == new) {
             return emptyList()
         }
@@ -129,7 +114,6 @@ object TextDiff {
         }
 
         val outOfTime = System.nanoTime() > deadline
-        if (outOfTime && exact) return null
         val limited = if (hunks.size > 1 && outOfTime) {
             // out of time, so the splices are a mix of fine and coarse ones: Automerge takes far longer for many coarse
             // splices than for one (minutes against seconds on a rewritten big page), so it is one, as without a budget
