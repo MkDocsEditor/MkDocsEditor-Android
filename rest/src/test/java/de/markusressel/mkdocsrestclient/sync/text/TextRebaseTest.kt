@@ -398,6 +398,8 @@ class TextRebaseTest {
             // what someone typed into a blank line that I deleted keeps its line
             listOf("Brot\n\nMilch\n", "Brot\nMilch\n", "Brot\nxyz\nMilch\n", "Brot\nxyz\nMilch\n"),
             listOf("Brot\n\nMilch\n", "Brot\nMilch\n", "Brot\nxyz uvw\nMilch\n", "Brot\nxyz uvw\nMilch\n"),
+            listOf("Milch\n11\n\n", "Milch\n", "Milch\n11\nxyz\n", "Milch\nxyz\n"),
+            listOf("Brot\n\nMilch 12\n", "Brot abc\ndef Milch 12\n", "Brot\nxyz\nMilch 12\n", "Brot abc\ndef xyz\nMilch 12\n"),
             // and what I typed into one that someone else deleted
             listOf("Brot\n\nMilch\n", "Brot\nabc\nMilch\n", "Brot\nMilch\n", "Brot\nabc\nMilch\n"),
         )
@@ -412,8 +414,21 @@ class TextRebaseTest {
             listOf("Milch", "Milchreis", "Vollmilch\nMilch", "Vollmilch\nMilchreis"),
             listOf("`my_var`\n", "`my_long_var`\n", "`my_var` neu\n", "`my_long_var` neu\n"),
             listOf("[a](foo.md) b\n", "[a](foobar.md) b\n", "[a](foo.md) c\n", "[a](foobar.md) c\n"),
+            listOf("bü\n", "ü\nü\n", "abü\n", "aü\nü\n"),
+            listOf("üb", "ü", "üb1", "ü1"),
             listOf("ab cd ef\n", "abcd ef\n", "ab cd efg\n", "abcd efg\n"),
         )
         assertEquals(cases.map { it[3] }, cases.map { (base, local, server) -> rebase(base, local, server) })
+    }
+
+    @Test
+    fun `the letters of a deleted or moved line are not taken from a word that someone typed`() {
+        val base = "start\nzwei\ndrei\n"
+        val server = "start\nzwei\ndrei zdrueiic\n"
+        // the letters of "drei" are in the typed word
+        assertEquals(server, rebase(base, "start\nzwei\n", server))
+        for (local in listOf("drei\nstart\nzwei\n", "start\ndrei\nzwei\n", "start\nzwei\nabcdefgh\n")) {
+            assertTrue("zdrueiic" in rebase(base, local, server).split(Regex("\\s")), local)
+        }
     }
 }

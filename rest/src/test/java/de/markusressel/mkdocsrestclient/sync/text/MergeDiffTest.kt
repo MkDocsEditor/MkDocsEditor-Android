@@ -32,6 +32,8 @@ class MergeDiffTest {
         assertEquals(listOf(TextSplice(0, 0, "gut und ")), diff("Brot", "gut und Brot"))
         assertNotNull(onlyInserts("a b", "a x b"))
         assertNull(onlyInserts("a b", "b a"))
+        // the space between two inserts was typed with them
+        assertEquals(listOf(TextSplice(0, 1, "x y")), onlyInserts(" ", "x y")!!.toSplices(" ", "x y"))
     }
 
     @Test

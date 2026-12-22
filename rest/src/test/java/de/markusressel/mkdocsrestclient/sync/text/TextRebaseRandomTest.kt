@@ -184,6 +184,26 @@ class TextRebaseRandomTest {
     }
 
     @Test
+    fun `a replaced word stays as it is when the server got only the paragraph deleted before`() {
+        val sentences = listOf(
+            "Wir fahren im Sommer an die See.", "Das Haus liegt direkt am Strand.", "Der Hund kommt mit.", "Anna bucht das Haus.",
+            "Wir brauchen Sonnencreme!", "Haben wir genug Handtücher?", "Am Freitag gibt es Fisch.", "Oma kommt am Sonntag.",
+        )
+        val typed = listOf("Morgen", "Brot", "vielleicht", "Winter", "Kaffee", "Opa", "noch", "Berge", "kaufen", "unser")
+        for (gap in listOf("\n", "\n\n")) repeat(10_000) { seed ->
+            val random = RandomNumbers(seed)
+            val pool = sentences.toMutableList()
+            val paragraphs = List(3 + random(2)) { List(1 + random(2)) { pool.removeAt(random(pool.size)) }.joinToString(" ") }
+            val rest = paragraphs.put(random(paragraphs.size), 1)
+            val at = random(rest.size)
+            val words = rest[at].split(" ")
+            val mine = rest.put(at, 1, words.put(random(words.size), 1, random.of(typed)).joinToString(" "))
+            fun List<String>.text() = joinToString(gap) + "\n"
+            assertEquals(mine.text(), rebase(paragraphs.text(), mine.text(), rest.text()), "seed $seed: ${paragraphs.text()}")
+        }
+    }
+
+    @Test
     fun `text that I only added takes nothing of others with it`() {
         val items = listOf("Milch", "Brot kaufen", "Haus streichen", "Regen")
         for (fill in listOf(listOf(""), listOf("x", "---", ""))) {

@@ -1,5 +1,7 @@
 package de.markusressel.mkdocsrestclient.sync.text
 
+import timber.log.Timber
+
 /**
  * Three-way merge of plain texts: moves the local edits (from [base] to [local])
  * onto [server], a text that was edited independently from the same [base].
@@ -11,7 +13,8 @@ package de.markusressel.mkdocsrestclient.sync.text
  * (`rebaseCases.json`): change both together.
  *
  * - When the local text has all of [server] in it, in order, and no word that is gone there, it is the result: the server
- *   has an earlier version of it ([onTop]).
+ *   has an earlier version of it. So it is when [server] only has fewer lines than [base], and those and their
+ *   words are gone in the local text too ([onTop]).
  * - A change that [server] has as well counts once. So does new text of which [server] has a part in the same place, or the
  *   other way round, unless the shorter one is only white space ([withoutKnown]).
  * - New text goes before what others inserted at the same place, and before what they put in the place of the text around
@@ -53,7 +56,7 @@ fun rebaseSplices(
 ): List<TextSplice>? {
     if (base == local) return emptyList()
     val mine = (diffForMerge(base, local, deadline) ?: return null).toChanges()
-    val splices = onTop(base, local, server) ?: run {
+    val splices = onTop(base, local, server, deadline) ?: run {
         val others = (serverDiff ?: diffForMerge(base, server, deadline) ?: return null).toChanges()
         rebaseChanges(base, mine, others, server)
     }
@@ -426,10 +429,11 @@ private fun List<Change>.toInserts(base: String): List<Insert?> = mapIndexed { i
 }
 
 /**
- * The splices from [server] to [local] when [local] only adds words to it and has nothing of what is gone there: the server
- * has an earlier version of the local text, and nothing can get lost. Null when that is not so.
+ * The splices from [server] to [local] when [local] has nothing of what is gone there, and only adds words to it, or the
+ * server only removed lines ([onlyLinesGone]): the server has an earlier version of the local text, and nothing can get lost. Null when that is
+ * not so.
  */
-private fun onTop(base: String, local: String, server: String): List<TextSplice>? {
+private fun onTop(base: String, local: String, server: String, deadline: Long): List<TextSplice>? {
     fun count(text: String) = text.words().map(text::substring).groupingBy { it }.eachCount()
     val there = count(server)
     val own = count(local)
@@ -443,7 +447,24 @@ private fun onTop(base: String, local: String, server: String): List<TextSplice>
     }
     // others only took marks or white space away, like the ** around a word, or an indent
     if (!isWordGone && onlyInserts(base, server) == null) return null
-    return onlyInserts(server, local)?.toSplices(server, local)
+    onlyInserts(server, local)?.let { return it.toSplices(server, local) }
+    return if (isWordGone && onlyLinesGone(base, local, server)) diffForMerge(server, local, deadline) else null
+}
+
+/**
+ * @return whether [server] is [base] without some lines, which are gone in [local] as well: the server got the deletion, but
+ * not the edits after it. A diff can cut such edits together with the deletion, in another way than the deletion alone.
+ */
+private fun onlyLinesGone(base: String, local: String, server: String): Boolean {
+    val before = base.lines()
+    val there = server.lines()
+    var found = 0
+    before.forEach { if (found < there.size && it == there[found]) found++ }
+    if (found < there.size) return false
+    fun List<String>.count() = groupingBy { it }.eachCount()
+    val left = there.count()
+    val own = local.lines().count()
+    return before.count().all { (line, count) -> line.isBlank() || (left[line] ?: 0).let { it == count || (own[line] ?: 0) <= it } }
 }
 
 /**
@@ -680,6 +701,7 @@ private class ChangeRebase(
                 continue
             }
             if (isEnclosed && other.insert.isFragment()) {
+                Timber.i("Rebase drops an insert of others of ${other.insert.length} characters inside a local deletion")
                 removed += Removed(start, other.from - position + other.insert.length, "")
             } else {
                 val between = if (hasVersions) separatorBetween(version, other.insert) else ""
