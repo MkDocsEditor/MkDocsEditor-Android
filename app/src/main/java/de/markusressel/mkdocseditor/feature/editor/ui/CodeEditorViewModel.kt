@@ -524,25 +524,7 @@ internal class CodeEditorViewModel @Inject constructor(
             }
         }
 
-        launch {
-            session.editable.collect { editable ->
-                if (editable.not()) {
-                    // automatically disable edit mode, if (for whatever reason)
-                    // editing is currently not possible
-                    if (uiState.value.editModeActive) {
-                        if (session.waitsForDocument.value) pauseEditMode() else disableEditMode()
-                    }
-                } else if (editModePaused) {
-                    enableEditMode()
-                }
-
-                _uiState.update { old ->
-                    old.copy(
-                        canEdit = editable,
-                    )
-                }
-            }
-        }
+        EditModePause(session, _uiState, ::disableEditMode).start(viewModelScope)
 
         launch {
             combine(
@@ -568,13 +550,6 @@ internal class CodeEditorViewModel @Inject constructor(
 
         launch {
             uiState.collect { savedMode.save(it) }
-        }
-
-        launch {
-            // the page only comes up when the edit mode will not open after all
-            session.openingFailures.collect {
-                if (uiState.value.editModeOpening && !session.editable.value) disableEditMode()
-            }
         }
 
         launch {
@@ -1616,22 +1591,11 @@ internal class CodeEditorViewModel @Inject constructor(
      * Called when the user activates the edit mode
      */
     private fun enableEditMode(): Boolean {
-        editModePaused = false
         _uiState.update { it.editing() }
         return true
     }
 
-    /** the edit mode is only off while another editor has the document of the page, see [DocumentSession.waitsForDocument] */
-    private var editModePaused = false
-
-    /** The editor stays as it is, but takes no input until the document is back */
-    private fun pauseEditMode() {
-        editModePaused = true
-        _uiState.update { it.copy(editModeActive = false, editModeOpening = true) }
-    }
-
     private fun disableEditMode() {
-        editModePaused = false
         if (uiState.value.editModeActive) editorText.formatTableAtCursor()
         restoringEditMode.value = false
         _uiState.update { old ->

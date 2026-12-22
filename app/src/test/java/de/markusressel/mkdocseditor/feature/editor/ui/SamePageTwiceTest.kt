@@ -19,6 +19,8 @@ import de.markusressel.mkdocsrestclient.sync.automerge.FakeSyncServer
 import de.markusressel.mkdocsrestclient.sync.automerge.FileDocumentStore
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import de.markusressel.mkdocsrestclient.sync.automerge.SyncedDocument
+import de.markusressel.mkdocsrestclient.sync.automerge.UnreadableCopyException
+import de.markusressel.mkdocseditor.feature.editor.ui.CodeEditorViewModel.Companion.editing
 import de.markusressel.mkdocsrestclient.sync.automerge.textOrNull
 import de.markusressel.mkdocsrestclient.sync.text.TextSplice
 import kotlinx.coroutines.CompletableDeferred
@@ -31,6 +33,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -156,6 +159,9 @@ class SamePageTwiceTest {
 
         /** the most documents of a page that were in memory at once */
         var mostDocuments = 0
+
+        /** the copies can't be read for now */
+        var unreadable = false
 
         /** holds back the reading of a copy */
         var reading: CompletableDeferred<Unit>? = null
@@ -292,7 +298,8 @@ class SamePageTwiceTest {
         override fun onServerAnswered() = Unit
         override fun onTooLarge(documentId: String, tooLarge: Boolean) = Unit
         override fun createSyncedDocument(documentId: String, listener: AutomergeDocumentSyncManager.Listener, instanceId: String): SyncedDocument =
-            Document(app, documentId, listener).also { document ->
+            if (app.unreadable) throw UnreadableCopyException(documentId, damaged = false, IOException("not now"))
+            else Document(app, documentId, listener).also { document ->
                 app.documents += document
                 app.mostDocuments = maxOf(app.mostDocuments, app.documents.count { it.documentId == documentId })
             }
@@ -513,6 +520,53 @@ class SamePageTwiceTest {
         app.back()
         runCurrent()
         assertEquals("start\ntyped\nmore\n", app.store.textOrNull("new"))
+    }
+
+    @Test
+    fun `the edit mode pauses while another editor has the page, and comes back with it`() = test { app ->
+        val first = app.showSynced()
+        val state = MutableStateFlow(CodeEditorViewModel.UiState())
+        var ended = 0
+        EditModePause(first.session, state) {
+            ended++
+            state.update { it.copy(editModeActive = false, editModeOpening = false, isBottomAppBarVisible = false) }
+        }.start(backgroundScope)
+        assertTrue(state.value.canEdit)
+        state.update { it.editing() }
+        app.online = false
+
+        app.show()
+        state.value.run {
+            assertFalse(editModeActive)
+            assertFalse(canEdit)
+            assertTrue(editorShown)
+            assertTrue(isBottomAppBarVisible)
+        }
+        app.back()
+        assertTrue(state.value.editModeActive)
+        assertTrue(state.value.canEdit)
+        assertEquals(0, ended)
+
+        // the user ends it while it pauses
+        app.show()
+        state.update { it.copy(editModeActive = false, editModeOpening = false) }
+        app.back()
+        assertFalse(state.value.editModeActive)
+    }
+
+    @Test
+    fun `the edit mode ends when the page comes back without its copy`() = test { app ->
+        val first = app.showSynced()
+        val state = MutableStateFlow(CodeEditorViewModel.UiState())
+        EditModePause(first.session, state) { state.update { it.copy(editModeActive = false, editModeOpening = false) } }.start(backgroundScope)
+        state.update { it.editing() }
+        app.show()
+        assertTrue(state.value.editorShown)
+
+        app.unreadable = true
+        app.back()
+        advanceTimeBy(5_000)
+        assertFalse(state.value.editorShown)
     }
 
     @Test
