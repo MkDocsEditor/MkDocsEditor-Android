@@ -950,23 +950,31 @@ internal class CodeEditorViewModel @Inject constructor(
      */
     private suspend fun insertLinks(wiki: BoundWiki, documentId: String, snippets: List<String>, before: PageInsertion.Place, append: Boolean) {
         val currentId = withContext(Dispatchers.IO) { wiki.localPages.currentIdOf(documentId) }
-        val shown = session.documentId.value.let { it == documentId || it == currentId }
+        val shown = session.wiki?.bound?.ref == wiki.ref && session.documentId.value.let { it == documentId || it == currentId }
         val open = viewModelScope.isActive && shown
         if (open && !append) dismissCurrentDialog()
         if (open && session.canInsert) {
-            when {
-                append -> editorText.appendParagraphs(snippets)
-                snippets.size == 1 -> editorText.insertAtSelection(snippets.single())
-                else -> editorText.insertSnippets(snippets)
+            val isTaken = editorText.isTaken {
+                when {
+                    append -> editorText.appendParagraphs(snippets)
+                    snippets.size == 1 -> editorText.insertAtSelection(snippets.single())
+                    else -> editorText.insertSnippets(snippets)
+                }
             }
+            // the files are on their way already, so their links don't wait for the next regular save
+            if (isTaken) session.persist() else onLinksNotAdded(documentId, snippets, tell = true)
             // the preview shows them from the staged copies, and from the server once the tree has them
             return
         }
         val place = if (append) null else if (shown) editorText.place() else before
         if (!pageInserter(wiki, documentId, PageInsertion(snippets, place))) {
-            Timber.e { "The page $documentId took no links to ${snippets.size} added files" }
-            if (open) showMessage(context.getString(R.string.upload_links_not_added))
+            onLinksNotAdded(documentId, snippets, tell = open)
         }
+    }
+
+    private fun onLinksNotAdded(documentId: String, snippets: List<String>, tell: Boolean) {
+        Timber.e { "The page $documentId took no links to ${snippets.size} added files" }
+        if (tell) showMessage(context.getString(R.string.upload_links_not_added))
     }
 
     private suspend fun onTopAppBarActionClicked(action: TopAppBarAction.CodeEditor) {

@@ -18,6 +18,7 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceKind
 import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
 import de.markusressel.mkdocseditor.feature.uploads.data.PendingBlob
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
+import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocsrestclient.reservation.ReservationApi
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
@@ -32,6 +33,7 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
+import javax.inject.Singleton
 
 private class EmptyFileException : Exception("The file is empty")
 
@@ -73,7 +75,10 @@ internal data class StageResult(
  * that are free, and creates the Markdown for them. Online and offline alike, the files go to the server in the
  * background afterwards (docs/offline-resources.md section 4 in the backend). A file stays on the device until the
  * server confirms it.
+ *
+ * One for the whole app: adds that run at the same time have to know the names of each other, see [FolderNames].
  */
+@Singleton
 internal class StageFilesUseCase(
     private val source: UploadSource,
     /** the paths others are uploading, null when the server can't be asked */
@@ -165,6 +170,38 @@ internal class StageFilesUseCase(
         maxWidth: Int? = null,
         onProgress: (TransferProgress) -> Unit = {},
     ): StageResult {
+        val folder = wiki.uploads.owner to target.folderPath
+        // before the store is read: from then on, the names other adds put there are missing in what this one read
+        val names = synchronized(running) { running.getOrPut(folder) { FolderNames() }.also { it.adds++ } }
+        try {
+            return stage(wiki, target, uris, altText, maxWidth, names.names, onProgress)
+        } finally {
+            synchronized(running) { if (--names.adds == 0) running -= folder }
+        }
+    }
+
+    /**
+     * The names files get in a folder. They are in the store only after the last file of an add is copied, so another one that
+     * runs meanwhile finds them here. They stay until none runs any more: each reads the store only once.
+     */
+    private class FolderNames {
+        var adds = 0
+        val names = mutableSetOf<String>()
+    }
+
+    /** by the wiki and the path of the folder, guarded by itself */
+    private val running = mutableMapOf<Pair<UploadOwner, String>, FolderNames>()
+
+    /** @param running the names other adds chose in this folder, guarded by itself */
+    private suspend fun stage(
+        wiki: Wiki,
+        target: StageTarget,
+        uris: List<Uri>,
+        altText: String,
+        maxWidth: Int?,
+        running: MutableSet<String>,
+        onProgress: (TransferProgress) -> Unit,
+    ): StageResult {
         val uploads = wiki.uploads
         val owner = uploads.owner
         val store = uploads.store
@@ -189,7 +226,10 @@ internal class StageFilesUseCase(
             uris.forEach { uri ->
                 val reservationId = newReservationId()
                 val displayName = withContext(Dispatchers.IO) { source.name(uri) }
-                val name = chooseName(PickerMarkdown.sanitizeFileName(displayName), reservationId, offline = reserved == null, taken)
+                val name = synchronized(running) {
+                    chooseName(PickerMarkdown.sanitizeFileName(displayName), reservationId, offline = reserved == null, taken + running)
+                        .also { running += it }
+                }
                 val progress = TransferProgress.start(name, upload = true)
                 onProgress(progress)
                 val image = ResourceKind.ofName(name) == ResourceKind.IMAGE
@@ -234,7 +274,6 @@ internal class StageFilesUseCase(
                 } finally {
                     unused?.discard()
                 }
-                taken += name
                 onProgress(progress.copy(doneBytes = bytes.blob.size, totalBytes = bytes.blob.size))
             }
         } catch (ex: CancellationException) {

@@ -493,8 +493,13 @@ internal class EditorTextController(
     /** Puts [insertion] into the text, the selection stays where it is. @return whether the document took it */
     fun insert(insertion: PageInsertion): Boolean {
         if (document.version == null) return false
+        return isTaken { changeTo(insertion.insertInto(text)) }
+    }
+
+    /** @return whether the document took what [edit] changes */
+    fun isTaken(edit: () -> Unit): Boolean {
         val before = refusedEdits
-        changeTo(insertion.insertInto(text))
+        edit()
         return refusedEdits == before
     }
 
