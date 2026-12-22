@@ -65,6 +65,7 @@ class SendBacklogTest {
 
     private val socket = FakeSocket()
     private val closeCodes = mutableListOf<Int?>()
+    private var opened = 0
     private var manager: AutomergeDocumentSyncManager? = null
 
     @After
@@ -80,7 +81,7 @@ class SendBacklogTest {
         store = InMemoryDocumentStore(),
         listener = object : AutomergeDocumentSyncManager.Listener {
             override fun onConnectionStatusChanged(connected: Boolean, closeCode: Int?, throwable: Throwable?) {
-                if (!connected) closeCodes += closeCode
+                if (connected) opened++ else closeCodes += closeCode
             }
         },
         gate = gate,
@@ -122,6 +123,34 @@ class SendBacklogTest {
         assertEquals(2, socket.connects)
         assertEquals(0, manager.backlogSize)
         assertEquals(1, hellos(), "only the hello of the new socket")
+    }
+
+    @Test
+    fun `two connects in a row send one hello on the new socket`() {
+        val manager = manager()
+        manager.connect()
+        manager.connect()
+        // now the onOpen of both sockets runs
+        idleMain()
+
+        assertEquals(2, socket.connects)
+        assertEquals(1, hellos())
+
+        // a later connection gets its own
+        manager.connect()
+        idleMain()
+        assertEquals(2, hellos())
+    }
+
+    @Test
+    fun `a socket that opened just before the disconnect does not count as connected`() {
+        val manager = manager()
+        manager.connect()
+        manager.disconnect("Closed")
+        idleMain()
+
+        assertEquals(0, hellos())
+        assertEquals(0, opened)
     }
 
     @Test

@@ -127,7 +127,14 @@ class LiveBackendSyncTest {
             run(executor) { session.onDisconnected() }
         }
 
-        fun type(newText: String) = run(executor) {
+        fun type(newText: String) = type { newText }
+
+        /**
+         * @param edit gets the current text. It runs in one step with the edit: a text that was read before could miss
+         * an edit of another user that arrived since, and typing it would delete that edit.
+         */
+        fun type(edit: (String) -> String) = run(executor) {
+            val newText = edit(session.text!!)
             assertTrue(session.onLocalTextChanged(newText))
             editorText = newText
             session.flushSync()
@@ -224,7 +231,7 @@ class LiveBackendSyncTest {
 
             // concurrent edits from both users, including non-BMP characters
             alice.type("A 😀 " + start)
-            bob.type(bob.read { text!! } + "B ä\n")
+            bob.type { it + "B ä\n" }
             val merged = "A 😀 " + start + "B ä\n"
             alice.waitFor("alice merged") { alice.session.text == merged }
             bob.waitFor("bob merged") { bob.session.text == merged }
@@ -239,12 +246,12 @@ class LiveBackendSyncTest {
 
             // alice goes offline, edits, persists, and her app process "dies"
             alice.disconnect()
-            alice.type(alice.read { text!! } + "offline by alice\n")
+            alice.type { it + "offline by alice\n" }
             alice.read { persist() }
             alice.close()
 
             // bob edits meanwhile
-            bob.type("bob was here\n" + bob.read { text!! })
+            bob.type { "bob was here\n" + it }
 
             // alice restarts with a new store instance on the same files and reconnects
             val alice2 = LiveClient(aliceAuth, documentId, FileDocumentStore(File(dir, "alice")))

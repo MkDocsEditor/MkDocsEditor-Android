@@ -141,6 +141,9 @@ class AutomergeDocumentSyncManager(
     @Volatile
     private var connectionGeneration = 0L
 
+    /** the connection that got its hello: each one gets exactly one */
+    private var openedGeneration: Long? = null
+
     /** a message and its size in UTF-8, measured once */
     private class Outgoing(val text: String, val size: Long)
 
@@ -194,6 +197,9 @@ class AutomergeDocumentSyncManager(
     init {
         connection.setListener(object : WebsocketConnectionListener {
             override fun onOpen() = post {
+                // posted for a socket that was replaced or closed since, or the hello of this connection is out already
+                if (!connection.isConnected || openedGeneration == connectionGeneration) return@post
+                openedGeneration = connectionGeneration
                 lastReceivedAt = SystemClock.elapsedRealtime()
                 session.onConnected(send = ::send)
                 listener.onConnectionStatusChanged(true)
