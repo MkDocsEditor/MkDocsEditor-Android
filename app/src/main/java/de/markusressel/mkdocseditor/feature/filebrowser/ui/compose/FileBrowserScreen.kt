@@ -128,6 +128,7 @@ object FileBrowserScreen : Screen {
                     state = local.state,
                     contents = uiState.localItems.values.count { it.path.startsWith(local.path + "/") },
                     onRetry = { viewModel.onUiEvent(UiEvent.RetryLocalItemClicked(item.id)) },
+                    onShare = { viewModel.onUiEvent(UiEvent.ShareLocalItemClicked(item)) },
                     onDiscard = { viewModel.onUiEvent(UiEvent.DiscardLocalItemConfirmed(item.id)) },
                     onDismissRequest = { viewModel.onUiEvent(UiEvent.DismissDialog) },
                 )

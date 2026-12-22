@@ -1,6 +1,8 @@
 package de.markusressel.mkdocsrestclient.sync.automerge
 
+import de.markusressel.mkdocsrestclient.sync.text.TextSplice
 import java.io.File
+import kotlin.concurrent.thread
 import kotlin.io.path.createTempDirectory
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -124,6 +126,37 @@ class NewPageTest {
     }
 
     @Test
+    fun `an answer that arrives while the session writes the copy is not lost`() {
+        store.create(PAGE, "one\n", "wiki:443")
+        val adoption = registerStored()
+        val answers = mutableListOf<Thread>()
+
+        /** at the worst moment: the stored copy was read, and the new one is not written yet */
+        fun answerNow() {
+            if (answers.isEmpty()) answers += thread { store.adopt(PAGE, adoption) }.also { it.join(200) }
+        }
+
+        var writing = false
+        val racing = object : LocalDocumentStore by store {
+            override fun load(documentId: String) = store.load(documentId).also { if (writing) answerNow() }
+
+            override fun update(documentId: String, change: (StoredDocument?) -> StoredDocument) = store.update(documentId) {
+                answerNow()
+                change(it)
+            }
+        }
+        val session = DocumentSyncSession(PAGE, racing, Listener(), origin = "wiki:443")
+        session.onLocalTextChanged("one\ntwo\n")
+
+        writing = true
+        session.persist()
+        answers.single().join()
+
+        assertFalse(store.load(PAGE)!!.isUnregistered)
+        assertEquals("one\ntwo\n", session().text)
+    }
+
+    @Test
     fun `an answer that only reached the session wins over the stored copy`() {
         store.create(PAGE, "one\n", "wiki:443")
         val session = session()
@@ -184,6 +217,20 @@ class NewPageTest {
         assertNull(store.load(PAGE))
         assertEquals(emptySet(), store.unsyncedIds.value)
         assertEquals(emptySet(), store.unregisteredIds.value)
+    }
+
+    @Test
+    fun `lines end with a line feed only, the server takes no others`() {
+        store.create(PAGE, "one\r\ntwo\rthree", "wiki:443")
+        val session = session()
+        assertEquals("one\ntwo\nthree", session.text)
+
+        val text = session.text!!
+        assertNotNull(session.applyLocalEdit(session.version!!, text, listOf(TextSplice(4, 0, "\r\nand\r"))))
+
+        assertEquals("one\n\nand\ntwo\nthree", session.text)
+        session.persist()
+        assertEquals("one\n\nand\ntwo\nthree", session().text)
     }
 
     @Test

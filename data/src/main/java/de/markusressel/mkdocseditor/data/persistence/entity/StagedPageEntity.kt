@@ -23,7 +23,7 @@ data class StagedPageEntity(
     var type: String = "",
     /** the intended path relative to the docs folder, of a page with `.md` */
     var path: String = "",
-    /** `staged`, `done` or `rejected` */
+    /** `staged`, `done`, `rejected` or `discarded` */
     @Index var state: String = "",
     /** why the server refused it, see docs/offline-resources.md section 13 */
     var reason: String? = null,
@@ -37,8 +37,6 @@ data class StagedPageEntity(
     /** the lineage the server started for the page, and the heads it adopted, as a JSON array */
     var epoch: String? = null,
     var headsJson: String? = null,
-    /** the local copy has [epoch] */
-    var adopted: Boolean = false,
     /** the server changed the name because it was taken; true until the user has seen it */
     var renamedNotice: Boolean = false,
     /** a tree that was read after [doneAt] arrived: from then on the tree decides about the page */

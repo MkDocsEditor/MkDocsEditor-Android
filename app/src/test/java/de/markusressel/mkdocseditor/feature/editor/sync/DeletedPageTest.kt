@@ -100,18 +100,36 @@ class DeletedPageTest {
         assertEquals(0, deleted)
     }
 
+    private fun closing(vararg messages: String): () -> MockResponse = {
+        MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                messages.forEach { webSocket.send(it) }
+                webSocket.close(CloseCode.NOT_FOUND, "not found")
+            }
+        }).build()
+    }
+
     @Test
-    fun `the close code for a page that is not there needs no question`() {
-        connect({
-            MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    webSocket.close(CloseCode.NOT_FOUND, "not found")
-                }
-            }).build()
-        }, isGone = { false })
+    fun `the close code of a page that is not there or is not UTF-8 needs the word of the server too`() {
+        connect(closing(), isGone = { asked > 2 })
         pass { deleted > 0 }
 
         assertEquals(1, deleted)
+        assertEquals(3, asked)
+        assertTrue(server.requestCount >= 3, "it kept trying until then")
+    }
+
+    @Test
+    fun `a page that is deleted while it is open needs no question`() {
+        connect(closing("""{"type":"document-deleted","documentId":"doc-1"}"""), isGone = { false })
+        pass { deleted > 0 }
+        repeat(3) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(31))
+            Thread.sleep(20)
+        }
+
+        assertEquals(1, deleted)
         assertEquals(0, asked)
+        assertEquals(1, server.requestCount)
     }
 }

@@ -32,6 +32,7 @@ import de.markusressel.mkdocseditor.data.persistence.ResourcePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.SectionPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.entity.MyObjectBox
+import de.markusressel.mkdocseditor.data.persistence.entity.SectionEntity
 import de.markusressel.mkdocseditor.event.EventBusManager
 import de.markusressel.mkdocseditor.feature.auth.FakeAuthBackends
 import de.markusressel.mkdocseditor.feature.auth.common.data.DefaultAuthBackends
@@ -86,6 +87,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.PageState
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteState
 import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceTarget
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.di.UploadsModule
@@ -494,6 +496,42 @@ class WikiSwitchTest {
         assertEquals(PageState.Done, current().localPages.get(page)?.state)
         assertNotNull(current().pages.documents.findById(page))
     }
+
+    @Test
+    fun `a page and folder created before the first sign-in go to the account, also for an editor that has the page open`() {
+        tokens.remove(wikiB.id)
+        val wiki = wiki("C", serverB)
+        configs.selectBackendConfig(wiki)
+        storeTree()
+        val opened = current()
+        assertTrue(opened.owner.isNobody)
+        val folder = opened.localPages.create(PageKind.Folder, "folder", "root")
+        val page = opened.localPages.create(PageKind.Page, "page", folder)
+        val seen = CopyOnWriteArrayList<StagedPage?>()
+        val job = CoroutineScope(Dispatchers.IO + Job())
+        job.launch { opened.localPages.observe(page).collect { seen += it } }
+        awaitOnMain("the page") { seen.isNotEmpty() }
+
+        signIn(wiki, "anna")
+        scope.refresh()
+        val annas = current()
+        annas.localPages.retry(page)
+        awaitOnMain("the change of the owner") { seen.any { it?.owner?.account == "anna" } }
+        job.cancel()
+
+        assertFalse(null in seen, "the editor would take the page as given up")
+        assertEquals(setOf(folder, page), annas.localPages.all().map { it.id }.toSet())
+        assertTrue(annas.localPages.all().all { it.owner == annas.owner })
+        // the editor closes after all: what it asks for concerns the page of the account
+        opened.localPages.dropDiscarded(page)
+        assertNotNull(annas.documents.load(page))
+        // folders have no copy, so they count by their records
+        val waiting = scope.waitingForSync(wiki.id, annas.owner.origin, "anna")
+        assertEquals(1 to 1, waiting.pages to waiting.files)
+    }
+
+    /** the tree of a server with nothing but its root */
+    private fun storeTree() = current().localPages.storeTree(SectionEntity(id = "root", name = "docs"), requestedAt = 0)
 
     /** waits for something a ViewModel does on the main thread */
     private fun awaitOnMain(what: String, condition: () -> Boolean) {

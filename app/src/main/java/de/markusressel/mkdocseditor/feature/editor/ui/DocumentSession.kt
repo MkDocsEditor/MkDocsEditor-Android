@@ -235,7 +235,10 @@ internal class DocumentSession(
         val localState: LocalPageState? = null,
         /** why the server refused the page, see [StagedPage.reason] */
         val refusal: PageRefusal? = null,
-    )
+    ) {
+        /** the server refused or deleted the page: no connection brings its text there */
+        val needsUserToSync: Boolean get() = deletedOnServer || localState == LocalPageState.Refused
+    }
 
     private var ghostTimers = emptyList<Job>()
 
@@ -263,9 +266,11 @@ internal class DocumentSession(
     val connectionIndicator: StateFlow<ConnectionIndicator?> = combine(
         _connectionStatus,
         unsyncedChanges,
-        _state.map { it.tooLargeForServer }.distinctUntilChanged(),
-    ) { status, unsyncedChanges, tooLarge ->
+        _state.map { it.tooLargeForServer to it.needsUserToSync }.distinctUntilChanged(),
+    ) { status, unsyncedChanges, (tooLarge, needsUser) ->
         when {
+            // nothing syncs on its own, the banner says why
+            needsUser -> ConnectionIndicator.NotConnected
             tooLarge -> ConnectionIndicator.TooLarge
             unsyncedChanges -> ConnectionIndicator.UnsyncedChanges
             status?.connected == true -> ConnectionIndicator.Connected
@@ -341,6 +346,9 @@ internal class DocumentSession(
     /** the document closed to get a new id, or because it was given up */
     private var leavingDocument = false
 
+    /** the text the document opened with */
+    private var openedText = ""
+
     /** the page that could not get its new id: only the user tries again */
     private var renewalFailedOf: String? = null
 
@@ -384,8 +392,13 @@ internal class DocumentSession(
         }
     }
 
-    /** Sets the document of this session */
+    /** the document the screen asked for last. The open one can have got another id since, see [open] and [renew]. */
+    private var requestedId: String? = null
+
+    /** Sets the document of this session. Asking for the same one again, as a screen does each time it shows, changes nothing. */
     fun setDocument(documentId: String?) {
+        if (documentId == requestedId) return
+        requestedId = documentId
         _documentId.value = documentId
     }
 
@@ -398,11 +411,13 @@ internal class DocumentSession(
             _documentId.value = currentId
             return
         }
+        // the server would only say again that it does not have the page
+        val deleted = documentId?.let { wiki?.localPages?.observe(it)?.first() }?.localState() == LocalPageState.Deleted
         _state.update { old ->
             old.copy(
                 documentId = documentId,
                 loading = documentId != null,
-                deletedOnServer = false,
+                deletedOnServer = deleted,
                 noOfflineVersion = false,
                 tooLargeForServer = false,
                 hasKeptText = false,
@@ -441,6 +456,7 @@ internal class DocumentSession(
         document.onPresenceIndexesChanged(presenceIndexes)
         // show the local copy right away, it may hold edits made offline
         text.bind(document)
+        openedText = text.text
         localCopyAvailable.value = document.hasLocalCopy
         unsyncedChanges.value = document.hasUnsyncedChanges
         readOnly.value = document.readOnly
@@ -559,6 +575,8 @@ internal class DocumentSession(
                 )
             }
             when {
+                // it got its new id while it opened, before this session followed it
+                page == null && wiki.localPages.currentIdOf(documentId) != documentId -> renew(documentId, wiki)
                 // the answer of the server ends the record later, never one that still waits for it
                 page == null -> if (last != null && last.state != PageState.Done) onDiscarded(documentId, wiki)
                 page.needsNewId -> renew(documentId, wiki)
@@ -575,11 +593,12 @@ internal class DocumentSession(
     private fun renew(documentId: String, wiki: DocumentWiki) {
         if (leavingDocument || renewalFailedOf == documentId) return
         if (!persist()) return onRenewalFailed(documentId)
+        val typed = text.text.takeIf { localCopyAvailable.value && it != openedText }
         leaveDocument()
         // not in [localPageJob]: opening the new id ends that one
         scope.launch {
             try {
-                setDocument(wiki.localPages.renew(documentId))
+                _documentId.value = wiki.localPages.renew(documentId, typed)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -606,12 +625,13 @@ internal class DocumentSession(
     }
 
     private fun onDeletedOnServer(documentId: String, wiki: DocumentWiki) {
-        // the text that never arrived there stays, as a page only this device has
+        // the page stays with its text, as one only this device has
         if (!persist()) Timber.e { "The copy of the deleted page $documentId could not be written" }
         _state.update { old -> old.copy(deletedOnServer = true, loading = false) }
+        val shown = syncedDocument?.text ?: loadedDocument?.text
         scope.launch {
             try {
-                wiki.localPages.onDeletedOnServer(documentId)
+                wiki.localPages.onDeletedOnServer(documentId, shown)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -789,9 +809,13 @@ internal class DocumentSession(
     }
 
     /**
-     * Disconnects from the server (if necessary) and tries to reestablish a connection
+     * Disconnects from the server (if necessary) and tries to reestablish a connection. Not for a page the server deleted.
      */
     fun reconnect() {
+        if (_state.value.deletedOnServer) {
+            _state.update { old -> old.copy(loading = false) }
+            return
+        }
         val document = syncedDocument
         _state.update { old -> old.copy(loading = document != null) }
         document ?: return

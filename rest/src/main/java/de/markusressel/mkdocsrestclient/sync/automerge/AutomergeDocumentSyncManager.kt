@@ -47,8 +47,9 @@ class AutomergeDocumentSyncManager(
      */
     registration: suspend () -> PageAdoption = { awaitCancellation() },
     /**
-     * asks the server whether it has no such page, after it refused the websocket with a 404. That 404 is the same for a
-     * proxy in front of a server that restarts, so it proves nothing. False when the server can't say.
+     * asks the server whether it has no such page, after it refused the websocket with a 404 or closed it with 4004. That
+     * 404 is the same for a proxy in front of a server that restarts, and 4004 is also the answer for a page that is not
+     * UTF-8, so neither proves anything. False when the server can't say.
      */
     private val isGone: suspend () -> Boolean = { false },
     /** the websocket; replaced in tests */
@@ -83,6 +84,9 @@ class AutomergeDocumentSyncManager(
                 initialContentFailures = 0
                 listener.onServerAnswered()
             }
+
+            // the only final word: the connection closes next
+            override fun onDocumentDeleted() = onGone()
         },
         origin = origin,
         instanceId = instanceId,
@@ -460,13 +464,11 @@ class AutomergeDocumentSyncManager(
             wantConnection = false
             return
         }
-        // the tries go on until the server says so
-        if (code == null && httpStatus == 404) checkGone()
+        // neither says that the page is deleted, see [isGone]: the tries go on until the server does
+        if (code == CloseCode.NOT_FOUND || (code == null && httpStatus == 404)) checkGone()
         when (code) {
             // not recoverable by reconnecting
             CloseCode.NORMAL, CloseCode.UNAUTHORIZED, CloseCode.PROTOCOL_ERROR -> wantConnection = false
-
-            CloseCode.NOT_FOUND -> onGone()
 
             // the changes stay in the copy, and another connection would send them again: only
             // the user tries again, see [connect]

@@ -113,7 +113,7 @@ internal class PendingRegistrations(
     }
 
     private suspend fun hasStaged(target: UploadTarget) =
-        withContext(io) { target.pages?.due().orEmpty().isNotEmpty() || dueOf(target).isNotEmpty() }
+        withContext(io) { target.pages?.let { it.due().isNotEmpty() || it.needsRepair() } == true || dueOf(target).isNotEmpty() }
 
     /** files waiting for a registration; those the server answered with an error wait for their time */
     private fun dueOf(target: UploadTarget): List<StagedUpload> {

@@ -31,6 +31,7 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
 import de.markusressel.mkdocseditor.util.compose.CombinedPreview
 
 
+/** @param isMissing the server does not have the folder, it only holds pages of this device */
 @Composable
 internal fun SectionListEntry(
     item: SectionData,
@@ -38,6 +39,7 @@ internal fun SectionListEntry(
     onLongClick: (SectionData) -> Unit,
     modifier: Modifier = Modifier,
     localState: LocalPageState? = null,
+    isMissing: Boolean = false,
     feedAudience: (@Composable () -> Unit)? = null,
 ) {
     ElevatedCard(
@@ -78,7 +80,7 @@ internal fun SectionListEntry(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                localState?.let { LocalItemMark(it) }
+                if (isMissing) MissingFolderMark() else localState?.let { LocalItemMark(it) }
 
                 item.lastChange()?.let { lastChange ->
                     LastModifiedDate(

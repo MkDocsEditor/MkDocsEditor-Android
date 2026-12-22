@@ -539,7 +539,8 @@ class DocumentSyncSession(
 
     /**
      * Applies an edit of the editor to the local copy. Works offline too.
-     * Call [flushSync] afterwards (throttled) to send the changes.
+     * Call [flushSync] afterwards (throttled) to send the changes. Lines end with `\n`: after an edit with a `\r` the text
+     * of the document is another one than that of the editor.
      *
      * @return see [EditableTextDocument.applyLocalEdit], null when there is no local copy or
      * the document is read-only
@@ -553,7 +554,12 @@ class DocumentSyncSession(
         if (readOnly) {
             return null
         }
-        val applied = current.document.applySplicesAt(base, baseText, splices)
+        var applied = current.document.applySplicesAt(base, baseText, splices)
+        if (splices.any { '\r' in it.insert }) {
+            // pasted text can have them, and the server refuses a new page that does
+            current.document.applyLocalText(current.document.text.withLineFeeds())
+            applied = current.document.version
+        }
         if (splices.isNotEmpty()) {
             markDirty()
             resolvePeers()
@@ -644,21 +650,27 @@ class DocumentSyncSession(
         if (!dirty) {
             return
         }
-        reconcileWithStore(current)
-        val state = current.document.save()
-        store.save(
-            documentId,
-            StoredDocument(
-                documentState = state,
-                actorId = current.actorId,
-                epoch = current.epoch,
-                serverHeads = current.serverHeads,
-                heads = current.document.headsHex,
-                origin = origin ?: storedOrigin,
-                serverHeadsUnusable = current.serverHeadsUnusable,
-            )
-        )
-        storedState = state
+        var merged = emptyList<TextSplice>()
+        var written: ByteArray? = null
+        try {
+            // in one step with the look at the stored copy: the answer of the server can be written at any moment
+            store.update(documentId) { stored ->
+                if (stored != null) merged = reconcile(current, stored)
+                StoredDocument(
+                    documentState = current.document.save().also { written = it },
+                    actorId = current.actorId,
+                    epoch = current.epoch,
+                    serverHeads = current.serverHeads,
+                    heads = current.document.headsHex,
+                    origin = origin ?: storedOrigin,
+                    serverHeadsUnusable = current.serverHeadsUnusable,
+                )
+            }
+            storedState = written
+        } finally {
+            // the document has them, also when it could not be written
+            if (merged.isNotEmpty()) listener.onRemoteChange(current.document.text, merged, author = null)
+        }
         dirty = false
         reportUnsynced()
     }
@@ -667,27 +679,27 @@ class DocumentSyncSession(
      * Never overwrites a copy that someone else wrote under this id since this session read or
      * wrote it (a background upload may have run while the page opened): a copy of
      * the same lineage is merged into this one, any other copy is kept aside as a backup.
+     *
+     * @return what the merge changed in the text
      */
-    private fun reconcileWithStore(current: LocalCopy) {
-        val stored = store.load(documentId) ?: return
+    private fun reconcile(current: LocalCopy, stored: StoredDocument): List<TextSplice> {
         if (isUnregistered && !stored.isUnregistered && stored.actorId == current.actorId) {
             // the server registered the page, and its answer is in the stored copy already
             current.takeLineage(stored.epoch, stored.serverHeads, stored.serverHeadsUnusable)
         }
         val known = storedState
-        if (known != null && stored.documentState.contentEquals(known)) return
+        if (known != null && stored.documentState.contentEquals(known)) return emptyList()
         // an unregistered copy with the same actor is an earlier state of this one
         if (stored.epoch == current.epoch || (stored.isUnregistered && stored.actorId == current.actorId)) {
             try {
-                val splices = current.document.merge(AutomergeTextDocument.load(stored.documentState))
-                if (splices.isNotEmpty()) listener.onRemoteChange(current.document.text, splices, author = null)
-                return
+                return current.document.merge(AutomergeTextDocument.load(stored.documentState))
             } catch (e: Exception) {
                 if (e.isAutomergePanic()) throw e
                 Timber.e(e, "Could not merge the stored copy of $documentId")
             }
         }
         store.keepAside(documentId)
+        return emptyList()
     }
 
     private fun onInitialContent(message: InitialContentMessage) {

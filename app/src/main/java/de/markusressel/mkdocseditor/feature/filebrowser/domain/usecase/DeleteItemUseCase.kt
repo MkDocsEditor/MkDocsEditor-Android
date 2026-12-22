@@ -7,6 +7,7 @@ import com.github.kittinunf.result.Result
 import de.markusressel.mkdocseditor.feature.common.ui.isSignedOut
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DataRepository
 import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceData
+import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
@@ -82,14 +83,24 @@ internal class DeleteItemUseCase(
      * One server, and the files of this device that go there: always together, the same id can be another file on another server
      *
      * @param storedPathOf the path of an item in the stored tree, null when it is not there
+     * @param onDeleting gets the ids of the pages before the server deletes them: it tells an open editor before it answers
+     * @param onNotDeleted gets them when it did not
      */
-    class Wiki(val client: IMkDocsRestClient, val ownFiles: OwnFiles, val storedPathOf: suspend (WikiItem) -> String?) {
+    class Wiki(
+        val client: IMkDocsRestClient,
+        val ownFiles: OwnFiles,
+        val storedPathOf: suspend (WikiItem) -> String?,
+        val onDeleting: (Set<String>) -> Unit = {},
+        val onNotDeleted: (Set<String>) -> Unit = {},
+    ) {
         constructor(wiki: BoundWiki, dataRepository: DataRepository) : this(
             client = wiki.client,
             ownFiles = BoundOwnFiles(wiki),
             storedPathOf = { item ->
                 withContext(Dispatchers.IO) { dataRepository.storedTree(wiki) }?.let { WikiTree(it).pathOf(item) }
             },
+            onDeleting = wiki.localPages::onDeletingHere,
+            onNotDeleted = wiki.localPages::onNotDeletedHere,
         )
     }
 
@@ -117,11 +128,14 @@ internal class DeleteItemUseCase(
                 return outcome
             }
         }
+        val pages = item.pageIds()
+        withContext(Dispatchers.IO) { wiki.onDeleting(pages) }
         val result = when (item) {
             is WikiItem.Document -> wiki.client.deleteDocument(item.id, force)
             is WikiItem.Section -> wiki.client.deleteSection(item.id, force)
             is WikiItem.Resource -> wiki.client.deleteResource(item.id)
         }
+        if (result is Result.Failure) withContext(Dispatchers.IO) { wiki.onNotDeleted(pages) }
         return when (result) {
             is Result.Success -> DeleteOutcome.Deleted
             is Result.Failure -> when {
@@ -132,6 +146,14 @@ internal class DeleteItemUseCase(
             }
         }
     }
+
+    private fun WikiItem.pageIds(): Set<String> = when (this) {
+        is WikiItem.Document -> setOf(id)
+        is WikiItem.Section -> section.pageIds()
+        is WikiItem.Resource -> emptySet()
+    }
+
+    private fun SectionData.pageIds(): Set<String> = documents.map { it.id }.toSet() + subsections.flatMap { it.pageIds() }
 
     /** @throws FuelError when the file is neither deleted nor queued */
     private suspend fun Wiki.deleteReplaced(item: WikiItem.Resource, base: String, seen: List<BacklinkModel>?): DeleteOutcome {

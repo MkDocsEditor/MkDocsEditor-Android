@@ -28,7 +28,10 @@ internal enum class PageState(val value: String) {
     Done("done"),
 
     /** the server refused it, or no longer has it, see [StagedPage.reason]. It stays until the user acts. */
-    Rejected("rejected");
+    Rejected("rejected"),
+
+    /** The user gave it up. The record only stays until its copy is gone, and nobody but [StagedPageStore.discarded] sees it. */
+    Discarded("discarded");
 
     companion object {
         fun of(value: String): PageState = entries.firstOrNull { it.value == value } ?: Staged
@@ -44,7 +47,6 @@ internal enum class PageState(val value: String) {
  * @param sent a registration may have reached the server although no answer said so
  * @param finalId another id than [id] only for a folder the server had already
  * @param adoption what the server answered about the text of a page
- * @param adopted the local copy has the lineage of [adoption]
  * @param renamedNotice the server gave it another name, and the user has not seen that yet
  * @param settled the tree of the server decides about it from now on
  * @param formerIds earlier ids of the page: the server refused them for good, so it got a new one
@@ -61,7 +63,6 @@ internal data class StagedPage(
     val finalPath: String? = null,
     val finalId: String? = null,
     val adoption: PageAdoption? = null,
-    val adopted: Boolean = false,
     val renamedNotice: Boolean = false,
     val settled: Boolean = false,
     val formerIds: List<String> = emptyList(),
@@ -90,6 +91,9 @@ internal data class StagedPage(
     /** the user has to act: try again, or give it up */
     val needsUser: Boolean get() = state == PageState.Rejected && !needsNewId
 
+    /** false for one that the user gave up */
+    val isKnown: Boolean get() = state != PageState.Discarded
+
     /** goes to the server on its own */
     val waitsForServer: Boolean get() = state == PageState.Staged || needsNewId
 
@@ -113,8 +117,11 @@ internal data class StagedPage(
     /** registers again under the same id */
     fun retried(): StagedPage = copy(state = PageState.Staged, reason = null, message = null, failures = 0, retryAt = 0)
 
-    /** nothing needs the record any more: the tree has the page, and nothing names it by an earlier id */
-    fun isObsolete(now: Long): Boolean = state == PageState.Done && settled && !renamedNotice && (!isPage || adopted) &&
+    /**
+     * Nothing needs the record any more: the tree has the page, and nothing names it by an earlier id. The copy of a page
+     * needs it until it has the lineage of [adoption].
+     */
+    fun isObsolete(now: Long): Boolean = state == PageState.Done && settled && !renamedNotice &&
         ((formerIds.isEmpty() && currentId == id) || now - doneAt > FORMER_ID_AGE_MS)
 
     companion object {
@@ -134,17 +141,23 @@ internal class StagedPageStore(private val persistence: StagedPagePersistenceMan
     private val stringsAdapter = moshi.adapter<List<String>>(Types.newParameterizedType(List::class.java, String::class.java))
 
     /** all of the scope, oldest first */
-    val changes: Flow<List<StagedPage>> = persistence.observeAll().map { list -> list.map { it.toModel() } }
+    val changes: Flow<List<StagedPage>> = persistence.observeAll().map { list -> list.map { it.toModel() }.filter { it.isKnown } }
 
-    fun ofOwner(owner: UploadOwner): List<StagedPage> = persistence.ofOwner(owner.origin, owner.account).map { it.toModel() }
+    fun ofOwner(owner: UploadOwner): List<StagedPage> = persistence.ofOwner(owner.origin, owner.account).map { it.toModel() }.filter { it.isKnown }
 
-    fun get(id: String): StagedPage? = persistence.byPageId(id)?.toModel()
+    /** those of all accounts on a server */
+    fun ofOrigin(origin: String): List<StagedPage> = persistence.ofOrigin(origin).map { it.toModel() }.filter { it.isKnown }
+
+    /** what the user gave up while its copies are still there, see [PageState.Discarded] */
+    fun discarded(origin: String): List<StagedPage> = persistence.ofOrigin(origin).map { it.toModel() }.filter { !it.isKnown }
+
+    fun get(id: String): StagedPage? = persistence.byPageId(id)?.toModel()?.takeIf { it.isKnown }
 
     fun put(page: StagedPage) = persistence.standardOperation().put(page.toEntity(persistence.byPageId(page.id) ?: StagedPageEntity())).let { }
 
     /** @return the changed record, null if there is none with this id */
     fun update(id: String, change: (StagedPage) -> StagedPage): StagedPage? = persistence.inTransaction {
-        val entity = persistence.byPageId(id) ?: return@inTransaction null
+        val entity = persistence.byPageId(id)?.takeIf { it.toModel().isKnown } ?: return@inTransaction null
         change(entity.toModel()).also { persistence.standardOperation().put(it.toEntity(entity)) }
     }
 
@@ -166,7 +179,6 @@ internal class StagedPageStore(private val persistence: StagedPagePersistenceMan
         finalPath = finalPath,
         finalId = finalId,
         adoption = epoch?.let { PageAdoption(it, readStrings(headsJson)) },
-        adopted = adopted,
         renamedNotice = renamedNotice,
         settled = settled,
         formerIds = readStrings(formerIdsJson),
@@ -197,7 +209,6 @@ internal class StagedPageStore(private val persistence: StagedPagePersistenceMan
         it.finalId = finalId
         it.epoch = adoption?.epoch
         it.headsJson = adoption?.let { answer -> stringsAdapter.toJson(answer.heads) }
-        it.adopted = adopted
         it.renamedNotice = renamedNotice
         it.settled = settled
         it.formerIdsJson = stringsAdapter.toJson(formerIds)

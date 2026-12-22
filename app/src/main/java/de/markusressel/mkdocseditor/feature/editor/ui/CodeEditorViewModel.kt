@@ -155,6 +155,7 @@ import de.markusressel.mkdocseditor.feature.qr.domain.ResolveQrCodeUseCase
 import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
 import de.markusressel.mkdocseditor.feature.uploads.domain.PageMemory
 import de.markusressel.mkdocseditor.feature.uploads.ui.compose.messageRes
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.pageRefusalRes
 import de.markusressel.mkdocseditor.feature.uploads.domain.WikiRef
 import androidx.annotation.StringRes
 import de.markusressel.mkdocsrestclient.sync.automerge.KeptText
@@ -1000,6 +1001,15 @@ internal class CodeEditorViewModel @Inject constructor(
 
     /** says what the state means, and does not wait for the next try to connect */
     private fun onConnectionIconClicked(indicator: ConnectionIndicator) {
+        val state = uiState.value
+        if (state.isDocumentDeletedOnServer) {
+            showMessage(context.getString(R.string.document_deleted_on_server))
+            return
+        }
+        if (state.localState == LocalPageState.Refused) {
+            showMessage(context.getString(R.string.local_page_refused_banner, context.getString(pageRefusalRes(state.refusal?.reason))))
+            return
+        }
         if (indicator == ConnectionIndicator.TooLarge) {
             // only the user tries again: another connection sends the same changes
             showMessage(context.getString(R.string.document_changes_too_large_retrying))

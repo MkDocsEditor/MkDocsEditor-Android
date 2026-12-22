@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.listentry
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
@@ -19,8 +20,23 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
 
 /** the line of an entry for a page or folder only this device has */
 @Composable
-internal fun LocalItemMark(state: LocalPageState) {
-    val color = if (state == LocalPageState.Waiting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+internal fun LocalItemMark(state: LocalPageState) = Mark(
+    text = when (state) {
+        LocalPageState.Waiting -> R.string.local_page_not_on_server
+        LocalPageState.Refused -> R.string.local_page_refused_in_list
+        LocalPageState.Deleted -> R.string.local_page_deleted_in_list
+    },
+    waits = state == LocalPageState.Waiting,
+)
+
+/** the line of a folder the server does not have, see [de.markusressel.mkdocseditor.feature.uploads.domain.isMissingFolder] */
+@Composable
+internal fun MissingFolderMark() = Mark(R.string.local_page_missing_folder_in_list, waits = false)
+
+/** @param waits it goes to the server on its own */
+@Composable
+private fun Mark(@StringRes text: Int, waits: Boolean) {
+    val color = if (waits) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
     Row(
         modifier = Modifier.padding(start = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -28,17 +44,11 @@ internal fun LocalItemMark(state: LocalPageState) {
     ) {
         Image(
             modifier = Modifier.size(12.dp),
-            asset = if (state == LocalPageState.Waiting) MaterialDesignIconic.Icon.gmi_cloud_off else MaterialDesignIconic.Icon.gmi_alert_circle,
+            asset = if (waits) MaterialDesignIconic.Icon.gmi_cloud_off else MaterialDesignIconic.Icon.gmi_alert_circle,
             colorFilter = ColorFilter.tint(color),
         )
         Text(
-            text = stringResource(
-                when (state) {
-                    LocalPageState.Waiting -> R.string.local_page_not_on_server
-                    LocalPageState.Refused -> R.string.local_page_refused_in_list
-                    LocalPageState.Deleted -> R.string.local_page_deleted_in_list
-                }
-            ),
+            text = stringResource(text),
             style = MaterialTheme.typography.bodySmall,
             color = color,
         )

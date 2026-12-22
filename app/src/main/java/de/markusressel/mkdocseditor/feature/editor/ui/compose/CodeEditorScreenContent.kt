@@ -867,7 +867,10 @@ private fun EditorBanner(text: String, actions: List<Pair<String, () -> Unit>>) 
 }
 
 @Composable
-private fun bannerColor(): Color = colorResource(if (isSystemInDarkTheme()) R.color.md_deep_orange_800 else R.color.md_deep_orange_300)
+private fun bannerColor(): Color = if (isSystemInDarkTheme()) DARK_BANNER_COLOR else colorResource(R.color.md_deep_orange_300)
+
+/** the deep oranges of the palette are too light for the text of the dark theme, which has a contrast of 5.7:1 on this one */
+private val DARK_BANNER_COLOR = Color(0xFFA02D0A)
 
 /** in the color of the text: the one of the app can hardly be read on the banner */
 @Composable

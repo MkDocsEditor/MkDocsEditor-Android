@@ -199,12 +199,23 @@ class DocumentSessionTest {
 
         fun put(page: StagedPage) = pages.update { it + (page.id to page) }
 
-        override suspend fun currentIdOf(id: String) = current[id] ?: id
+        /** holds back the lookups after the first one, while a document opens */
+        var lookup: CompletableDeferred<Unit>? = null
+        private var lookups = 0
+
+        override suspend fun currentIdOf(id: String): String {
+            if (++lookups > 1) lookup?.await()
+            return current[id] ?: id
+        }
 
         override fun observe(id: String) = pages.map { it[id] }.distinctUntilChanged()
 
-        override suspend fun renew(id: String): String {
+        val typed = mutableListOf<String?>()
+
+        override suspend fun renew(id: String, typed: String?): String {
             calls += "renew $id"
+            this.typed += typed
+            current[id]?.let { return it }
             if (renewalFails) throw java.io.IOException("disk full")
             val old = pages.value.getValue(id)
             current[id] = "$id-new"
@@ -212,8 +223,8 @@ class DocumentSessionTest {
             return "$id-new"
         }
 
-        override suspend fun onDeletedOnServer(id: String) {
-            calls += "deleted $id"
+        override suspend fun onDeletedOnServer(id: String, text: String?) {
+            calls += "deleted $id: $text"
         }
 
         override suspend fun retry(id: String) {
@@ -933,6 +944,27 @@ class DocumentSessionTest {
     }
 
     @Test
+    fun `a page that got its new id while it opened goes on there, with what was typed`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.lookup = CompletableDeferred()
+        f.open("page")
+        advanceUntilIdle()
+        val before = f.environment.documents.single()
+        before.text = "my text, typed"
+        before.listener.onTextReplaced("my text, typed")
+
+        f.environment.localPages.current["page"] = "page-new"
+        f.environment.localPages.put(localPage("page-new"))
+        f.environment.localPages.lookup!!.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(before.shutDown)
+        assertEquals("page-new", f.session.documentId.value)
+        assertEquals(listOf<String?>("my text, typed"), f.environment.localPages.typed)
+        assertEquals(0, f.host.discarded)
+    }
+
+    @Test
     fun `a page that could not get its new id opens again and waits for the user`() = test { f ->
         f.environment.localCopyText = "my text"
         f.environment.localPages.renewalFails = true
@@ -987,10 +1019,56 @@ class DocumentSessionTest {
 
         f.session.retryLocalPage()
         advanceUntilIdle()
-        assertEquals(listOf("deleted page", "create page again: my text", "renew page"), f.environment.localPages.calls)
+        assertEquals(listOf("deleted page: my text", "create page again: my text", "renew page"), f.environment.localPages.calls)
         assertEquals("page-new", f.session.documentId.value)
         assertFalse(f.session.state.value.deletedOnServer)
         assertTrue(f.session.editable.value)
+    }
+
+    @Test
+    fun `the screen asking for the id from before again keeps the open document`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.open("page")
+        f.environment.documents.single().listener.onDocumentDeleted()
+        f.session.retryLocalPage()
+        advanceUntilIdle()
+        assertEquals("page-new", f.session.documentId.value)
+
+        // after a rotation, or back from a screen on top
+        f.session.setDocument("page")
+        advanceUntilIdle()
+
+        assertEquals("page-new", f.session.documentId.value)
+        assertEquals(listOf("page", "page-new"), f.environment.documents.map { it.documentId })
+        assertFalse(f.environment.documents.last().shutDown)
+        assertTrue(f.session.editable.value)
+    }
+
+    @Test
+    fun `a page known as deleted does not connect, and does not promise to sync`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.onCreated = { it.hasUnsyncedChanges = true }
+        f.environment.localPages.put(localPage("page", PageState.Rejected, ReservationReason.PAGE_DELETED))
+
+        f.open("page")
+        advanceTimeBy(3_000)
+        f.session.reconnect()
+
+        assertEquals(0, f.environment.documents.single().connects)
+        assertEquals(ConnectionIndicator.NotConnected, f.session.connectionIndicator.value)
+        assertFalse(f.session.state.value.loading)
+    }
+
+    @Test
+    fun `a refused page does not promise to sync`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.onCreated = { it.hasUnsyncedChanges = true }
+        f.environment.localPages.put(localPage("page", PageState.Rejected, ReservationReason.BLOCKED))
+
+        f.open("page")
+        advanceTimeBy(3_000)
+
+        assertEquals(ConnectionIndicator.NotConnected, f.session.connectionIndicator.value)
     }
 
     @Test

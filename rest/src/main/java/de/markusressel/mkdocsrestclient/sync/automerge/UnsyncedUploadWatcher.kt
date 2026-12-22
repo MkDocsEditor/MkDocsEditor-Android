@@ -51,7 +51,7 @@ class UnsyncedUploadWatcher : AutomergeDocumentSyncManager.Listener {
         when (closeCode) {
             HTTP_UNAUTHORIZED, CloseCode.UNAUTHORIZED -> result.complete(Result.SignedOut)
             CloseCode.TOO_LARGE -> result.complete(Result.TooLarge)
-            // after 4004, and after a 404 the server confirmed, onDocumentDeleted follows
+            // 4004 and 404 prove nothing: onDocumentDeleted follows when the server confirms them
             HTTP_FORBIDDEN, CloseCode.PROTOCOL_ERROR -> result.complete(Result.Refused)
             // the first one may be a changed role, which the manager answers with one reconnect
             CloseCode.FORBIDDEN -> if (++forbidden > 1) result.complete(Result.Refused)

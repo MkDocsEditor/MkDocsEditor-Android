@@ -1,7 +1,6 @@
 package de.markusressel.mkdocseditor.feature.uploads.domain
 
 import com.github.ajalt.timberkt.Timber
-import de.markusressel.mkdocseditor.feature.editor.domain.CopyOfPage
 import de.markusressel.mkdocseditor.feature.editor.domain.OpenDocuments
 import de.markusressel.mkdocseditor.feature.editor.domain.idsIn
 import de.markusressel.mkdocseditor.feature.uploads.data.PageState
@@ -10,21 +9,26 @@ import de.markusressel.mkdocseditor.feature.uploads.data.StagedPageStore
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocseditor.service.StagedFilesScheduler
 import de.markusressel.mkdocsrestclient.sync.automerge.KeptText
+import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
+import javax.inject.Inject
+import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /** How a page or folder that only this device has stands */
 enum class LocalPageState {
@@ -60,11 +64,18 @@ internal interface LocalPageRecords {
     /** null for a page the server has, which is the normal case */
     fun observe(id: String): Flow<StagedPage?>
 
-    /** @return the new id; the editor closed the copy before, see [LocalPages.renew] */
-    suspend fun renew(id: String): String
+    /**
+     * @param typed what the editor showed when it closed the copy, see [LocalPages.renew]
+     * @return the new id
+     */
+    suspend fun renew(id: String, typed: String?): String
 
-    /** the server said that it does not have the page any more; the editor wrote its copy before */
-    suspend fun onDeletedOnServer(id: String)
+    /**
+     * The server said that it does not have the page any more; the editor wrote its copy before
+     *
+     * @param text what the editor shows, null when it has nothing of the page
+     */
+    suspend fun onDeletedOnServer(id: String, text: String?)
 
     suspend fun retry(id: String)
 
@@ -101,7 +112,11 @@ internal class OwnLocalPages @Inject constructor(
     private val registrations: PendingRegistrations,
     private val scheduler: StagedFilesScheduler,
     private val openDocuments: OpenDocuments,
+    private val copies: LocalDocumentStore,
 ) {
+    /** grows when a page that could not get its new id is to be tried again */
+    private val retries = MutableStateFlow(0)
+
     /** oldest first, also those the server has already, see [StagedPage.state] */
     @OptIn(ExperimentalCoroutinesApi::class)
     val pages: Flow<List<StagedPage>> = records.changes.mapLatest { list ->
@@ -117,13 +132,13 @@ internal class OwnLocalPages @Inject constructor(
 
         override fun observe(id: String) = local.observe(id).flowOn(Dispatchers.IO)
 
-        override suspend fun renew(id: String): String {
-            val newId = withContext(NonCancellable + Dispatchers.IO) { local.renew(id) }
+        override suspend fun renew(id: String, typed: String?): String {
+            val newId = withContext(NonCancellable + Dispatchers.IO) { local.renew(id, typed) }
             scheduler.sendNow()
             return newId
         }
 
-        override suspend fun onDeletedOnServer(id: String) = withContext(Dispatchers.IO) { local.onDeletedOnServer(id) }
+        override suspend fun onDeletedOnServer(id: String, text: String?) = withContext(Dispatchers.IO) { local.onDeletedOnServer(id, text) }
 
         override suspend fun retry(id: String) {
             withContext(Dispatchers.IO) { local.retry(id) }
@@ -131,7 +146,7 @@ internal class OwnLocalPages @Inject constructor(
         }
 
         override suspend fun createAgain(id: String, text: String) = withContext(NonCancellable + Dispatchers.IO) {
-            local.onDeletedOnServer(id, text)
+            local.onDeletedOnServer(id, text, always = true)
             local.retry(id)
         }
 
@@ -140,29 +155,53 @@ internal class OwnLocalPages @Inject constructor(
         override suspend fun dropDiscarded(id: String) = withContext(NonCancellable + Dispatchers.IO) { local.dropDiscarded(id) }
     }
 
-    /** Gives refused pages their new ids while the app runs, see [LocalPages.renew] */
+    /**
+     * While the app runs: gives refused pages their new ids ([LocalPages.renew]), and finishes what was interrupted
+     * ([LocalPages.repair]), at the start, after another wiki was selected and whenever something is left
+     */
     fun start(scope: CoroutineScope) {
         scope.launch(Dispatchers.IO) {
-            combine(pages, openDocuments.copiesFlow) { _, open -> open }.conflate().collect { open ->
+            var repaired: WikiRef? = null
+            var retry: Job? = null
+            combine(pages, openDocuments.copiesFlow, copies.unregisteredIds, wikis.selection, retries) { _, _, _, _, _ -> }.conflate().collect {
                 try {
-                    renewRefused(open)
+                    val wiki = wikis.current() ?: return@collect
+                    if (repaired != wiki.ref || wiki.localPages.needsRepair()) wiki.localPages.repair()
+                    repaired = wiki.ref
+                    if (!renewRefused(wiki) && retry?.isActive != true) retry = scope.launch {
+                        delay(RENEWAL_RETRY_MS)
+                        retries.update { it + 1 }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Timber.e(e) { "Could not give a refused page a new id" }
+                    Timber.e(e) { "Could not look after the pages only this device has" }
                 }
             }
         }
     }
 
-    /** an open page belongs to its editor, which does this itself, see `DocumentSession` */
-    private suspend fun renewRefused(open: Set<CopyOfPage>) {
-        val wiki = wikis.current() ?: return
-        val opened = open.idsIn(wiki.documents)
-        val refused = wiki.localPages.all().filter { it.needsNewId && it.id !in opened }
-        if (refused.isEmpty()) return
-        withContext(NonCancellable) { refused.forEach { wiki.localPages.renew(it.id) } }
-        scheduler.sendNow()
+    /**
+     * An open page belongs to its editor, which does this itself, see `DocumentSession`
+     *
+     * @return false when one is still to be done
+     */
+    private suspend fun renewRefused(wiki: BoundWiki): Boolean {
+        val refused = wiki.localPages.all().filter { it.needsNewId }
+        val renewed = withContext(NonCancellable) {
+            // looked up for each: it can have been opened meanwhile
+            refused.filter { it.id !in openDocuments.copies.idsIn(wiki.documents) }.map { page ->
+                try {
+                    wiki.localPages.renew(page.id)
+                    true
+                } catch (e: Exception) {
+                    Timber.e(e) { "Could not give ${page.path} a new id" }
+                    false
+                }
+            }
+        }
+        if (true in renewed) scheduler.sendNow()
+        return false !in renewed
     }
 
     /** the user tries a refused page or folder again, or creates a page again that the server deleted */
@@ -203,9 +242,20 @@ internal class OwnLocalPages @Inject constructor(
     }
 }
 
+/** a copy that could not be read, or storage that was full, can work again by then */
+private const val RENEWAL_RETRY_MS = 30_000L
+
 /** @param register sends the registrations that are due and waits for the answer */
 internal suspend fun discardLocal(local: LocalPages, id: String, register: suspend () -> Unit): DiscardOutcome = withContext(Dispatchers.IO) {
-    val page = local.get(id) ?: return@withContext DiscardOutcome.Discarded
+    var outcome: DiscardOutcome? = null
+    // a registration that starts in between makes it uncertain again
+    while (outcome == null) outcome = tryDiscard(local, id, register)
+    outcome
+}
+
+/** @return null when a registration started meanwhile, so the server has to be asked again */
+private suspend fun tryDiscard(local: LocalPages, id: String, register: suspend () -> Unit): DiscardOutcome? {
+    val page = local.get(id) ?: return DiscardOutcome.Discarded
     val given = if (page.isPage) listOf(page) else listOf(page) + local.contentsOf(page)
     val uncertain = given.filter { it.state == PageState.Staged && it.sent }
     if (uncertain.isNotEmpty()) {
@@ -215,13 +265,10 @@ internal suspend fun discardLocal(local: LocalPages, id: String, register: suspe
     }
     val now = given.mapNotNull { local.get(it.id) }
     val onServer = now.firstOrNull { it.state == PageState.Done }
-    when {
+    return when {
         now.any { it.state == PageState.Staged && it.sent } -> DiscardOutcome.NeedsConnection
         // of a folder that is there, or a page in it that is: nothing is discarded, the user sees what is where
         onServer != null -> DiscardOutcome.OnServer(onServer.currentPath)
-        else -> {
-            local.discard(id)
-            DiscardOutcome.Discarded
-        }
+        else -> DiscardOutcome.Discarded.takeIf { local.discard(id) }
     }
 }

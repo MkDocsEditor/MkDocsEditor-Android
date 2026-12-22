@@ -94,6 +94,12 @@ interface LocalDocumentStore {
 
     fun save(documentId: String, document: StoredDocument)
 
+    /**
+     * Replaces a copy with what [change] makes of the stored one, null when there is none. Nobody else writes the copy in
+     * between, so [change] sees everything that was written before it, like the answer of the server in [adopt].
+     */
+    fun update(documentId: String, change: (StoredDocument?) -> StoredDocument) = save(documentId, change(load(documentId)))
+
     /** the ids of the copies with changes the server is not known to have, see [scanUnsynced] */
     val unsyncedIds: StateFlow<Set<String>>
         get() = NO_UNSYNCED_IDS
@@ -159,10 +165,13 @@ interface LocalDocumentStore {
         get() = NO_UNSYNCED_IDS
 }
 
+/** @return this text with lines that end with `\n` only: the server takes no page with a `\r` */
+fun String.withLineFeeds(): String = if ('\r' in this) replace("\r\n", "\n").replace('\r', '\n') else this
+
 /** @return the copy of a page created on this device, see [LocalDocumentStore.create] */
 fun newStoredPage(documentId: String, text: String, origin: String?): StoredDocument {
     val actorId = randomActorId(SecureRandom())
-    val document = AutomergeTextDocument.create(text, actorId.hexToBytes())
+    val document = AutomergeTextDocument.create(text.withLineFeeds(), actorId.hexToBytes())
     return StoredDocument(
         documentState = document.save(),
         actorId = actorId,
@@ -369,6 +378,9 @@ class FileDocumentStore(
         }
         trackUnsynced(documentId, isUnsynced(documentId, document), document.isUnregistered)
     }
+
+    @Synchronized
+    override fun update(documentId: String, change: (StoredDocument?) -> StoredDocument) = super.update(documentId, change)
 
     /** under the lock, so no save comes between reading and writing the copy */
     @Synchronized

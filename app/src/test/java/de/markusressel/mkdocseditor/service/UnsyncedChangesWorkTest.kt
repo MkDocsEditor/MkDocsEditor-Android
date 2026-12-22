@@ -115,6 +115,7 @@ class UnsyncedChangesWorkTest {
     /** the copies of the selected wiki, only [unsyncedIds] matters */
     private class Copies : LocalDocumentStore {
         override val unsyncedIds = MutableStateFlow(emptySet<String>())
+        override val unregisteredIds = MutableStateFlow(emptySet<String>())
         override fun load(documentId: String): StoredDocument? = null
         override fun save(documentId: String, document: StoredDocument) = Unit
         override fun ids() = emptyList<String>()
@@ -169,5 +170,15 @@ class UnsyncedChangesWorkTest {
 
         assertEquals(setOf("index"), pending.current())
         assertEquals(emptySet<String>(), pending.of(before))
+    }
+
+    @Test
+    fun `the text of a page the server does not know goes with its registration, not through a connection`() {
+        val copies = Copies().also {
+            it.unsyncedIds.value = setOf("index", "new")
+            it.unregisteredIds.value = setOf("new")
+        }
+
+        assertEquals(setOf("index"), PendingUploads(copies, OpenDocuments(), TooLargeCopies()).of(copies))
     }
 }

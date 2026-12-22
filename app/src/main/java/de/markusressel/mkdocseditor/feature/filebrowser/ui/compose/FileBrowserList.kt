@@ -27,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.LocalItem
+import de.markusressel.mkdocseditor.feature.uploads.domain.isMissingFolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
@@ -123,6 +124,7 @@ internal fun FileBrowserList(
                         onClick = onSectionClicked,
                         onLongClick = onSectionLongClicked,
                         localState = localItems[section.id]?.state,
+                        isMissing = isMissingFolder(section.id),
                         feedAudience = ownFeedAudience(section)?.let { audience ->
                             { FeedAudienceIndicator(audience, feedAccounts, size = 20.dp) }
                         },

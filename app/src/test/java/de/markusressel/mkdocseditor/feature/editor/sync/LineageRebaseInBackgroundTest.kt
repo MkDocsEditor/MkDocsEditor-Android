@@ -54,6 +54,8 @@ class LineageRebaseInBackgroundTest {
             if (storageFull) throw IOException("No space left on device")
             copies.save(documentId, document)
         }
+
+        override fun update(documentId: String, change: (StoredDocument?) -> StoredDocument) = save(documentId, change(load(documentId)))
     }
 
     /** the work of the manager in the background, run by the test when it wants */

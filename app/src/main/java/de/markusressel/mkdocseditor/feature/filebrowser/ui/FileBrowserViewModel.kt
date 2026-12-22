@@ -46,6 +46,7 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.toFolderContent
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.ComputePathToSectionUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.CreateLocalItemUseCase
 import de.markusressel.mkdocseditor.feature.uploads.data.PageKind
+import de.markusressel.mkdocseditor.feature.editor.domain.EditorFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.OwnLocalPages
 import de.markusressel.mkdocseditor.feature.uploads.domain.isMissingFolder
 import de.markusressel.mkdocseditor.feature.uploads.domain.localState
@@ -95,6 +96,7 @@ internal class FileBrowserViewModel @Inject constructor(
     computePathToSectionUseCase: ComputePathToSectionUseCase,
     private val createLocalItem: CreateLocalItemUseCase,
     private val ownLocalPages: OwnLocalPages,
+    private val editorFiles: EditorFiles,
     moveItemUseCase: MoveItemUseCase,
     private val syncStatusStore: SyncStatusStore,
     private val boundWikis: BoundWikis,
@@ -402,6 +404,11 @@ internal class FileBrowserViewModel @Inject constructor(
                     reportingLocalErrors { ownLocalPages.retry(event.id) }
                 }
 
+                is UiEvent.ShareLocalItemClicked -> {
+                    showDialog(null)
+                    shareText(event.item)
+                }
+
                 is UiEvent.DiscardLocalItemConfirmed -> {
                     showDialog(null)
                     reportingLocalErrors {
@@ -476,6 +483,16 @@ internal class FileBrowserViewModel @Inject constructor(
             Timber.e(e)
             setError(R.string.local_page_not_stored)
         }
+    }
+
+    private suspend fun shareText(item: WikiItem) = try {
+        val texts = ownLocalPages.textsOf(item.id)
+        withContext(Dispatchers.IO) { editorFiles.shareTexts(item.name, texts) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Timber.e(e) { "Could not share the text of ${item.name}" }
+        setError(R.string.local_page_share_failed)
     }
 
     private suspend fun showItemActions(item: WikiItem) {
@@ -676,6 +693,7 @@ internal sealed class UiEvent {
 
     /** sends a page or folder again that the server refused, or creates a page again that was deleted there */
     data class RetryLocalItemClicked(val id: String) : UiEvent()
+    data class ShareLocalItemClicked(val item: WikiItem) : UiEvent()
     data class DiscardLocalItemConfirmed(val id: String) : UiEvent()
 
     data object SignInClicked : UiEvent()

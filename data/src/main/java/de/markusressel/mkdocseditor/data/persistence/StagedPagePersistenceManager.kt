@@ -32,14 +32,18 @@ class StagedPagePersistenceManager @Inject constructor(
             .and(StagedPageEntity_.account.equal(account, StringOrder.CASE_SENSITIVE))
     ).order(StagedPageEntity_.createdAt).build().use { it.find() }
 
+    /** those of all accounts on one server, oldest first */
+    fun ofOrigin(origin: String): List<StagedPageEntity> = standardOperation()
+        .query(StagedPageEntity_.origin.equal(origin, StringOrder.CASE_SENSITIVE)).order(StagedPageEntity_.createdAt).build().use { it.find() }
+
     fun byPageId(pageId: String): StagedPageEntity? =
         findUnique(StagedPageEntity_.pageId.equal(pageId, StringOrder.CASE_SENSITIVE))
 
     fun <T> inTransaction(block: () -> T): T = boxStore.callInTx(block)
 
     companion object {
-        /** the values of `state` of what the server does not have */
-        private const val STATE_DONE = "done"
+        /** the values of `state` of what the server has, and of what the user gave up */
+        private val SETTLED_STATES = setOf("done", "discarded")
 
         /**
          * The folders the server does not have, in a scope that may not be the selected one. Pages are counted by their
@@ -49,7 +53,7 @@ class StagedPagePersistenceManager @Inject constructor(
          * @param account only those of this account, null for all
          */
         fun countFoldersIn(store: BoxStore, origin: String?, account: String?): Int = store.boxFor<StagedPageEntity>().all.count {
-            it.type == "section" && it.state != STATE_DONE &&
+            it.type == "section" && it.state !in SETTLED_STATES &&
                 (origin == null || it.origin == origin) && (account == null || it.account == account)
         }
 

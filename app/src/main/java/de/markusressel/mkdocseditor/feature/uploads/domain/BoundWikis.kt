@@ -7,6 +7,7 @@ import com.github.kittinunf.result.map
 import com.squareup.moshi.Moshi
 import de.markusressel.mkdocseditor.data.persistence.QueuedDeletePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.ReplaceNoticePersistenceManager
+import de.markusressel.mkdocseditor.data.persistence.StagedPagePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
@@ -20,7 +21,6 @@ import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxReplaceNoticeS
 import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxStagedUploadStore
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteStore
-import de.markusressel.mkdocseditor.data.persistence.StagedPagePersistenceManager
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPageStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
@@ -35,12 +35,13 @@ import de.markusressel.mkdocsrestclient.reservation.ReservationApi
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import io.objectbox.BoxStore
 import java.io.File
-import java.util.Date
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.Serializable
+import java.util.Date
 import javax.inject.Inject
 import javax.inject.Provider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 
 /**
  * The staged files of one server and account, with the client that talks to that server as that account
@@ -153,6 +154,9 @@ internal class BoundWikis @Inject constructor(
     /** later: it downloads files itself, with a wiki from here */
     private val previewFileCache: Provider<PreviewFileCache>,
 ) {
+    /** changes when another server or account is selected */
+    val selection: StateFlow<WikiSelection> get() = wikiScope.selection
+
     /** @return the selected server and account, null without one */
     suspend fun current(): BoundWiki? = withContext(Dispatchers.IO) { read() }
 

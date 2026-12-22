@@ -23,6 +23,7 @@ import de.markusressel.mkdocsrestclient.sync.automerge.EditableTextDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.RemotePeer
 import de.markusressel.mkdocsrestclient.sync.automerge.RemoteGhost
 import de.markusressel.mkdocsrestclient.sync.automerge.RemotePosition
+import de.markusressel.mkdocsrestclient.sync.automerge.withLineFeeds
 import de.markusressel.mkdocsrestclient.sync.text.TextSplice
 import timber.log.Timber
 import de.markusressel.kodeeditor.library.compose.state.TextSplice as EditorSplice
@@ -478,7 +479,13 @@ internal class EditorTextController(
     private fun applyToDocument(splice: EditorSplice) {
         val version = document.version.takeIf { applyingAction || editModeActive() }
         val applied = version != null && applyToDocument(version, splice)
-        if (applied) {
+        if (applied && '\r' in splice.inserted) {
+            // the document has none, see DocumentSyncSession.applyLocalEdit
+            val cursor = splice.start + splice.inserted.withLineFeeds().length
+            showInEditor { editorState.setText(document.text.orEmpty(), TextRange(cursor)) }
+            forgetAuthors()
+            onLocalEdit()
+        } else if (applied) {
             val before = documentText
             documentText = editorState.text
             moveAuthors(splice.start, splice.removedLength, splice.inserted.length, document.localAuthor)

@@ -10,6 +10,7 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.StagingListener
 import de.markusressel.mkdocseditor.feature.uploads.domain.stagingGate
 import de.markusressel.mkdocseditor.feature.uploads.domain.UploadOwners
 import de.markusressel.mkdocseditor.service.StagedFilesScheduler
+import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import de.markusressel.mkdocsrestclient.sync.automerge.SyncedDocument
 import de.markusressel.mkdocsrestclient.reference.isUnsupportedEndpoint
@@ -55,13 +56,7 @@ internal class SyncedDocumentFactory @Inject constructor(
         // the files this device staged are registered before the link text of a page reaches the server
         gate = stagingGate({ ownerNow(wiki) }, registrations),
         registration = { wiki.localPages.awaitAdoption(documentId) },
-        isGone = {
-            wiki.client.getDocument(documentId).fold(
-                success = { false },
-                // an answer of the backend, not of a proxy in front of it
-                failure = { error -> error.response.statusCode == 404 && !error.isUnsupportedEndpoint() },
-            )
-        },
+        isGone = { wiki.client.lacksPage(documentId) },
     )
 
     /** The owner of [wiki] and whether it may send now. What belonged to nobody is the first account's that signs in. */
@@ -74,3 +69,9 @@ internal class SyncedDocumentFactory @Inject constructor(
         val stagingScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     }
 }
+
+/** @return whether the backend says that it has no such page. A 404 of a proxy in front of it says nothing. */
+internal suspend fun IMkDocsRestClient.lacksPage(documentId: String): Boolean = getDocument(documentId).fold(
+    success = { false },
+    failure = { error -> error.response.statusCode == 404 && !error.isUnsupportedEndpoint() },
+)

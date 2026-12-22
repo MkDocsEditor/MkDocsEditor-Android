@@ -21,12 +21,14 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.PageStore
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingRegistrations
 import de.markusressel.mkdocseditor.feature.uploads.domain.UploadTarget
 import de.markusressel.mkdocseditor.feature.uploads.domain.discardLocal
+import de.markusressel.mkdocseditor.feature.uploads.domain.isMissingFolder
 import de.markusressel.mkdocseditor.feature.uploads.domain.localState
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import de.markusressel.mkdocsrestclient.reservation.ReservationResultModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeTextDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.FileDocumentStore
+import de.markusressel.mkdocsrestclient.sync.automerge.KeptText
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import de.markusressel.mkdocsrestclient.sync.automerge.PageAdoption
 import de.markusressel.mkdocsrestclient.sync.automerge.StoredDocument
@@ -36,11 +38,13 @@ import io.objectbox.BoxStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -58,6 +62,7 @@ class LocalPagesTest {
     private lateinit var boxStore: BoxStore
     private lateinit var pages: PageStore
     private lateinit var records: StagedPageStore
+    private lateinit var files: FileDocumentStore
     private lateinit var copies: FailingStore
     private lateinit var local: LocalPages
     private val uploads = FakeStagedUploadStore()
@@ -69,6 +74,33 @@ class LocalPagesTest {
     /** the copies on disk; the disk can be full */
     private class FailingStore(private val files: FileDocumentStore) : LocalDocumentStore by files {
         var full = false
+
+        /** how often reading a copy still fails */
+        var unreadable = 0
+
+        /** runs once, right before a copy is removed */
+        var onDiscard: (() -> Unit)? = null
+
+        /** the app ends at the kept text with this number */
+        var endsAtKeptText = 0
+
+        override fun load(documentId: String): StoredDocument? {
+            if (unreadable > 0) {
+                unreadable--
+                throw IOException("Too many open files")
+            }
+            return files.load(documentId)
+        }
+
+        override fun discard(documentId: String) {
+            onDiscard?.invoke()
+            files.discard(documentId)
+        }
+
+        override fun keepText(text: KeptText) {
+            if (endsAtKeptText > 0 && --endsAtKeptText == 0) throw IOException("killed")
+            files.keepText(text)
+        }
 
         override fun save(documentId: String, document: StoredDocument) {
             if (full) throw IOException("No space left on device")
@@ -102,7 +134,8 @@ class LocalPagesTest {
     private fun restart() {
         pages = PageStore(boxStore)
         records = StagedPageStore(StagedPagePersistenceManager(WikiDatabase(boxStore)), Moshi.Builder().build())
-        copies = FailingStore(FileDocumentStore(File(directory, "copies")).also { it.scanUnsynced() })
+        files = FileDocumentStore(File(directory, "copies")).also { it.scanUnsynced() }
+        copies = FailingStore(files)
         local = LocalPages(anna, records, pages, copies, uploads, newId = { "new-${++ids}" }, clock = { now })
     }
 
@@ -134,11 +167,13 @@ class LocalPagesTest {
     private fun textOf(id: String): String? = copies.load(id)?.let { AutomergeTextDocument.load(it.documentState).text }
 
     /** the user types: the copy has one more change */
-    private fun type(id: String, text: String) {
+    private fun type(id: String, text: String) = copies.save(id, typed(id, text))
+
+    private fun typed(id: String, text: String): StoredDocument {
         val copy = assertNotNull(copies.load(id))
         val document = AutomergeTextDocument.load(copy.documentState, copy.actorId.hexToBytes())
         document.applyLocalText(text)
-        copies.save(id, StoredDocument(document.save(), copy.actorId, copy.epoch, copy.serverHeads, document.headsHex, copy.origin))
+        return StoredDocument(document.save(), copy.actorId, copy.epoch, copy.serverHeads, document.headsHex, copy.origin)
     }
 
     private fun register() = runBlocking {
@@ -348,6 +383,94 @@ class LocalPagesTest {
     }
 
     @Test
+    fun `a page deleted while an editor has it open stays, and comes back where it was`() {
+        storeSynced("beet", "---\ntitle: Beet im Garten\n---\n")
+        val text = textOf("beet")!!
+
+        local.onDeletedOnServer("beet", text)
+        local.storeTree(tree(folder = null), requestedAt = now)
+
+        assertEquals(LocalPageState.Deleted, local.get("beet")!!.localState())
+        assertEquals(setOf("index", "garten/", "garten/beet"), storedTree())
+        local.retry("beet")
+        val again = local.renew("beet")
+        assertEquals("garten/beet.md", local.due().single().path)
+        assertEquals(text, textOf(again))
+    }
+
+    @Test
+    fun `an open page the tree lost before the editor heard of it keeps its path too`() {
+        storeSynced("beet", "---\ntitle: Beet im Garten\n---\n")
+        local.storeTree(tree(folder = null), requestedAt = now)
+        assertTrue(local.all().isEmpty(), "nobody has it open as far as the tree knows")
+
+        local.onDeletedOnServer("beet", textOf("beet"))
+
+        assertEquals("garten/beet.md", local.get("beet")!!.path)
+        assertTrue("garten/beet" in storedTree())
+    }
+
+    @Test
+    fun `a page deleted on the server that nobody has open disappears`() {
+        storeSynced("beet", "text")
+        local.onDeletedOnServer("beet")
+        local.storeTree(tree(folder = null), requestedAt = now)
+
+        assertTrue(local.all().isEmpty())
+        assertEquals(setOf("index"), storedTree())
+    }
+
+    @Test
+    fun `an open page the user deletes on this device does not stay, unless they create it again`() {
+        storeSynced("beet", "text")
+        local.onDeletingHere(setOf("beet"))
+        local.onDeletedOnServer("beet", "text")
+        local.storeTree(tree(folder = null), requestedAt = now)
+        assertTrue(local.all().isEmpty())
+
+        local.onDeletedOnServer("beet", "text", always = true)
+        assertEquals("garten/beet.md", local.get("beet")!!.path)
+    }
+
+    @Test
+    fun `an open page is kept when the delete on this device failed`() {
+        storeSynced("beet", "text")
+        local.onDeletingHere(setOf("beet"))
+        local.onNotDeletedHere(setOf("beet"))
+
+        local.onDeletedOnServer("beet", "text")
+
+        assertEquals(LocalPageState.Deleted, local.get("beet")!!.localState())
+    }
+
+    @Test
+    fun `a folder that merged while the name was typed takes the new page`() {
+        val folder = local.create(PageKind.Folder, "kräuter", "s-garten")
+        val tree = tree()
+        tree.subsections.single().subsections.add(SectionEntity(id = "theirs", name = "kräuter"))
+        local.storeTree(tree, requestedAt = now)
+
+        val page = local.create(PageKind.Page, "minze", folder)
+
+        assertEquals("garten/kräuter/minze.md", local.get(page)!!.path)
+        assertTrue("garten/kräuter/minze" in storedTree())
+    }
+
+    @Test
+    fun `a deleted folder with a page of this device is followed to its placeholder, and to a new folder there`() {
+        local.create(PageKind.Page, "minze", "s-garten")
+
+        local.storeTree(tree(folder = null), requestedAt = now)
+        val placeholder = local.currentIdOf("s-garten")
+        assertTrue(isMissingFolder(placeholder))
+        assertEquals("garten", pages.sections.findById(placeholder)!!.name)
+
+        local.storeTree(tree(), requestedAt = now)
+        assertEquals("s-garten", local.currentIdOf(placeholder))
+        assertEquals("s-garten", local.currentIdOf("s-garten"))
+    }
+
+    @Test
     fun `a deleted page that comes back is a normal page again`() {
         storeSynced("beet", "text")
         type("beet", "text and mine")
@@ -496,6 +619,240 @@ class LocalPagesTest {
 
         assertFalse("ben" in storedTree())
         assertNull(local.get("bens"))
+    }
+
+    @Test
+    fun `the next registration writes an answer into the copy that did not get there, also with nothing to register`() {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        copies.full = true
+        api.register = { item -> done(item.reservationId, item.path).also { files.save(page, typed(page, "typed later")) } }
+        register()
+        restart()
+        now = 9_000_000
+        local.storeTree(tree(more = arrayOf(page)), requestedAt = now)
+        assertTrue(local.due().isEmpty())
+        assertTrue(local.needsRepair())
+
+        register()
+
+        assertFalse(copies.load(page)!!.isUnregistered)
+        assertEquals("typed later", textOf(page))
+        assertTrue(page in copies.unsyncedIds.value, "the background upload takes it from here")
+        assertFalse(local.needsRepair())
+    }
+
+    @Test
+    fun `the record of a page stays until its copy has the answer`() {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        api.register = { done(it.reservationId, it.path) }
+        copies.full = true
+        register()
+        now = 9_000_000
+        local.storeTree(tree(more = arrayOf(page)), requestedAt = now)
+
+        local.repair()
+        assertNotNull(local.get(page))
+
+        copies.full = false
+        local.repair()
+        assertNull(local.get(page))
+        assertFalse(copies.load(page)!!.isUnregistered)
+    }
+
+    @Test
+    fun `a page whose answer got lost, and that was deleted and restored on the server, still syncs`() = runBlocking {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        type(page, "my text")
+        api.registrationFailure = { 0 }
+        register()
+        api.registrationFailure = null
+        api.register = { rejected(it.reservationId, ReservationReason.PAGE_DELETED) }
+        now += 9_000_000
+        register()
+        assertEquals(LocalPageState.Deleted, local.get(page)!!.localState())
+
+        now += 1_000
+        local.storeTree(tree(more = arrayOf(page)), requestedAt = now)
+        assertEquals(DiscardOutcome.NeedsConnection, discardLocal(local, page) { }, "the server has it")
+        api.register = { done(it.reservationId, it.path) }
+        register()
+
+        assertEquals("epoch-of-server", withTimeout(1_000) { local.awaitAdoption(page) }.epoch)
+        assertFalse(copies.load(page)!!.isUnregistered)
+        assertEquals("my text", textOf(page))
+    }
+
+    @Test
+    fun `a copy that can't be read for a moment is not replaced with the older stored text`() {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        type(page, "my text")
+        api.register = { done(it.reservationId, it.path) }
+        copies.unreadable = 1
+        register()
+        assertTrue(api.registrations.isEmpty())
+        assertEquals(LocalPageState.Waiting, local.get(page)!!.localState())
+
+        now += 9_000_000
+        register()
+
+        assertEquals("my text", textOf(page))
+        assertEquals(PageState.Done, local.get(page)!!.state)
+    }
+
+    @Test
+    fun `a broken copy keeps no other page waiting, and is kept when its page goes on with the stored text`() {
+        val broken = local.create(PageKind.Page, "minze", "s-garten")
+        val copy = copies.load(broken)!!
+        copies.save(broken, StoredDocument(ByteArray(20) { 1 }, copy.actorId, copy.epoch, copy.serverHeads, copy.heads, copy.origin))
+        val other = local.create(PageKind.Page, "salbei", "s-garten")
+        api.register = { done(it.reservationId, it.path) }
+
+        register()
+        assertEquals(PageState.Done, local.get(other)!!.state)
+        assertEquals(LocalPageState.Waiting, local.get(broken)!!.localState())
+
+        repeat(2) {
+            now += 9_000_000
+            register()
+        }
+        assertTrue(local.get(broken)!!.needsNewId)
+        val renewed = local.renew(broken)
+        assertEquals("---\ntitle: minze\n---\n\n", textOf(renewed))
+        assertEquals(1, files.backups().size, "nothing is deleted that could not be read")
+    }
+
+    @Test
+    fun `an unreadable copy is kept aside, not deleted`() {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        local.reject(page, ReservationReason.BLOCKED, null)
+        File(directory, "copies/$page.json").writeText("no json")
+
+        assertTrue(local.discard(page))
+
+        assertNull(local.get(page))
+        assertFalse(copies.contains(page))
+        assertEquals(1, files.backups().size)
+    }
+
+    @Test
+    fun `text pasted with carriage returns reaches the server, also from a copy that has them`() {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        type(page, "one\r\ntwo\rthree")
+        api.register = { done(it.reservationId, it.path) }
+
+        register()
+
+        val sent = AutomergeTextDocument.load(Base64.getDecoder().decode(api.registrations.single().single().documentState))
+        assertEquals("one\ntwo\nthree", sent.text)
+        assertFalse(copies.load(page)!!.hasUnsyncedChanges)
+    }
+
+    @Test
+    fun `all kept texts follow to the new id, also when the app ends in between`() {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        copies.keepText(KeptText(page, "one", 1, anna.origin))
+        copies.keepText(KeptText(page, "two", 2, anna.origin))
+        local.reject(page, ReservationReason.ID_EXISTS, null)
+        copies.endsAtKeptText = 2
+        assertFailsWith<IOException> { local.renew(page) }
+
+        restart()
+        local.repair()
+
+        val renewed = local.currentIdOf(page)
+        assertNotEquals(page, renewed)
+        assertEquals(listOf("one", "two"), copies.keptTexts(renewed).map { it.text })
+        assertTrue(copies.keptTexts(page).isEmpty())
+    }
+
+    @Test
+    fun `a page discarded while the app ends stays discarded`() {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        copies.onDiscard = { throw IOException("killed") }
+        assertTrue(local.discard(page))
+        assertNull(local.get(page))
+        assertFalse("garten/minze" in storedTree())
+
+        restart()
+        api.register = { done(it.reservationId, it.path) }
+        local.storeTree(tree(), requestedAt = now)
+        assertFalse("garten/minze" in storedTree())
+        register()
+
+        assertTrue(api.registrations.isEmpty())
+        assertFalse(copies.contains(page))
+        assertTrue(records.discarded(anna.origin).isEmpty())
+    }
+
+    @Test
+    fun `a page whose registration starts while the user discards it is asked for`() = runBlocking {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        assertNotNull(local.prepare(local.get(page)!!))
+        assertFalse(local.discard(page), "it may have reached the server")
+        assertNotNull(local.get(page))
+
+        // the other way round: nothing of a page that is given up goes out
+        val other = local.create(PageKind.Page, "salbei", "s-garten")
+        val due = local.get(other)!!
+        assertTrue(local.discard(other))
+        assertNull(local.prepare(due))
+        assertFalse(copies.contains(other))
+    }
+
+    @Test
+    fun `the copy of a discarded page that was on the server is kept aside`() {
+        storeSynced("beet", "text")
+        type("beet", "text and mine")
+        local.storeTree(tree(folder = null), requestedAt = now)
+        assertEquals(LocalPageState.Deleted, local.get("beet")!!.localState())
+
+        assertTrue(local.discard("beet"))
+
+        assertFalse(copies.contains("beet"))
+        assertEquals(1, files.backups().size, "the server can restore the page")
+    }
+
+    @Test
+    fun `what was typed while the page got its new id goes there`() {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        type(page, "my text")
+        local.reject(page, ReservationReason.ID_EXISTS, null)
+        val renewed = local.renew(page)
+
+        assertEquals(renewed, local.renew(page, typed = "my text, and more"))
+
+        assertEquals("my text, and more", textOf(renewed))
+        assertTrue(copies.load(renewed)!!.isUnregistered)
+    }
+
+    @Test
+    fun `a server without space, or with an error, gets the page again later`() {
+        listOf(ReservationReason.QUOTA, ReservationReason.INTERNAL).forEach { reason ->
+            val page = local.create(PageKind.Page, "minze $reason", "s-garten")
+            api.register = { rejected(it.reservationId, reason) }
+            register()
+            assertEquals(LocalPageState.Waiting, local.get(page)!!.localState())
+            assertTrue(local.due().isEmpty(), "not at once")
+
+            now += 9_000_000
+            api.register = { done(it.reservationId, it.path) }
+            register()
+            assertEquals(PageState.Done, local.get(page)!!.state)
+        }
+    }
+
+    @Test
+    fun `an answer that lacks the epoch is none`() {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        api.register = { done(it.reservationId, it.path).copy(epoch = null) }
+
+        register()
+
+        assertEquals(PageState.Staged, local.get(page)!!.state)
+        assertTrue(copies.load(page)!!.isUnregistered)
+        assertTrue(local.due().isEmpty(), "it waits, the next answer can be the same")
+        now += 9_000_000
+        assertEquals(listOf(page), local.due().map { it.id })
     }
 
     /** a page the server has, with its copy in sync */

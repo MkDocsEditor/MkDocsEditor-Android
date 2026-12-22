@@ -40,6 +40,7 @@ import de.markusressel.mkdocseditor.feature.uploads.ui.compose.DiscardLocalPageD
 import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
 import androidx.compose.runtime.remember
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -111,6 +112,7 @@ internal fun LocalItemActionsDialog(
     state: LocalPageState,
     contents: Int,
     onRetry: () -> Unit,
+    onShare: () -> Unit,
     onDiscard: () -> Unit,
     onDismissRequest: () -> Unit,
 ) {
@@ -123,6 +125,7 @@ internal fun LocalItemActionsDialog(
         if (state != LocalPageState.Waiting) {
             val label = if (state == LocalPageState.Deleted) R.string.local_page_create_again else R.string.upload_retry
             ActionEntry(Icons.Outlined.Refresh, label, "action-retry", onRetry)
+            if (item is WikiItem.Document) ActionEntry(Icons.Outlined.Share, R.string.local_page_share, "action-share", onShare)
         }
         ActionEntry(Icons.Outlined.Delete, R.string.upload_discard, "action-discard") { confirmDiscard = true }
     }
