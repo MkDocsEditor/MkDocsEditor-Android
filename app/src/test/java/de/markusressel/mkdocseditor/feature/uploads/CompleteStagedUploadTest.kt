@@ -22,6 +22,10 @@ class CompleteStagedUploadTest {
     private var failKeeping = false
     private val replaced = mutableListOf<Pair<String, String?>>()
     private var outcomeKnown = true
+    private val sent = mutableListOf<Pair<String, Long>>()
+
+    /** what happens to the files right after one was noted as sent */
+    private var onSent: () -> Unit = {}
 
     private val completion = CompleteStagedUpload(
         store = store,
@@ -32,6 +36,10 @@ class CompleteStagedUploadTest {
         },
         keepPreview = { id, _, bytes -> keptPreviews += id to bytes.size },
         onReplaced = { upload, resource -> replaced += upload.reservationId to resource?.id; outcomeKnown },
+        onSent = {
+            sent += it.reservationId to it.revision
+            onSent()
+        },
     )
 
     @AfterEach
@@ -102,5 +110,22 @@ class CompleteStagedUploadTest {
         assertTrue(completion.complete(upload, resource("id-a"), justCreated = true))
         assertNull(store.get("a"))
         assertEquals(listOf<Pair<String, String?>>("a" to "id-a", "a" to "id-a"), replaced)
+    }
+
+    @Test
+    fun `a file staged again right before it goes is noted once more, a replace never`() = runTest {
+        val photo = stage("photo", "image/jpeg")
+        onSent = { store.update("photo") { it.restaged() } }
+
+        completion.complete(photo, resource = null, justCreated = false)
+
+        assertEquals(listOf("photo" to 0L, "photo" to 1L), sent)
+        assertNull(store.get("photo"))
+
+        sent.clear()
+        val replace = stage("new", "image/jpeg").copy(replace = ReplaceTarget("r1", "b"))
+        store.update("new") { replace.restaged() }
+        completion.complete(replace, resource = null, justCreated = false)
+        assertTrue(sent.isEmpty())
     }
 }

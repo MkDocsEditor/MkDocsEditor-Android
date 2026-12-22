@@ -64,6 +64,25 @@ class DocumentContentPersistenceManager @Inject constructor(
     fun storedSince(date: Long): List<DocumentContentEntity> =
         standardOperation().query(DocumentContentEntity_.date.greaterOrEqual(date)).build().use { it.find() }
 
+    /** the paths the page had while something could still need its links from there, see [rememberPath] */
+    fun formerPathsOf(documentId: String): List<String> =
+        findByDocumentId(documentId)?.formerPaths?.lines().orEmpty()
+
+    /** Notes that the page was at [path] before, if there is a text of it */
+    fun rememberPath(documentId: String, path: String) = boxStore.runInTx {
+        val entity = findByDocumentId(documentId) ?: return@runInTx
+        val paths = entity.formerPaths?.lines().orEmpty()
+        if (path in paths) return@runInTx
+        entity.formerPaths = (paths + path).joinToString("\n")
+        standardOperation().put(entity)
+    }
+
+    /** Nothing needs the former paths of the pages any more */
+    fun forgetPaths() = boxStore.runInTx {
+        val moved = standardOperation().query(DocumentContentEntity_.formerPaths.notNull()).build().use { it.find() }
+        standardOperation().put(moved.onEach { it.formerPaths = null })
+    }
+
     fun remove(documentId: String) {
         findByDocumentId(documentId)?.let { standardOperation().remove(it) }
     }

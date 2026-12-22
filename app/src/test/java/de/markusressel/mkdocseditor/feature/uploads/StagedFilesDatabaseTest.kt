@@ -2,6 +2,7 @@ package de.markusressel.mkdocseditor.feature.uploads
 
 import com.squareup.moshi.Moshi
 import de.markusressel.mkdocseditor.data.persistence.ReplaceNoticePersistenceManager
+import de.markusressel.mkdocseditor.data.persistence.SentItemPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
 import de.markusressel.mkdocseditor.data.persistence.entity.MyObjectBox
@@ -17,6 +18,8 @@ import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceNotice
 import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceNoticeKind
 import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceTarget
 import de.markusressel.mkdocseditor.feature.uploads.data.ServerVersion
+import de.markusressel.mkdocseditor.feature.uploads.data.SentItem
+import de.markusressel.mkdocseditor.feature.uploads.data.SentItemStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedBlobStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
@@ -363,6 +366,30 @@ class StagedFilesDatabaseTest {
         assertEquals(listOf("c"), boxStore.boxFor<StagedUploadEntity>().all.map { it.reservationId })
         assertTrue(store.bytesOf(other).isFile, "the other server's file has the same bytes")
         assertEquals(1, staging.listFiles().orEmpty().size)
+    }
+
+    @Test
+    fun `what a server has already is forgotten with the server, the account, and at the first sign-in`() {
+        val sent = SentItemStore(SentItemPersistenceManager(WikiDatabase(boxStore)), Moshi.Builder().build())
+        fun sentTo(origin: String, account: String) = UploadOwner(origin, account).also {
+            sent.put(SentItem(reservationId = "$origin/$account", owner = it, type = "resource", path = "a.png", doneAt = 1))
+        }
+        val nobody = sentTo("wiki:443", "")
+        val bob = sentTo("wiki:443", "bob")
+        val other = sentTo("other:443", "bob")
+        sentTo("wiki:443", "anna")
+
+        // the server refuses it as another account's from now on
+        ScopeStagedFiles.adopt(boxStore, "wiki:443", "anna")
+        assertEquals(setOf("bob", "anna"), sent.ofOwner(nobody).mapTo(HashSet()) { it.owner.account })
+        ScopeStagedFiles.forgetAccount(boxStore, staging, "wiki:443", "bob")
+        assertTrue(sent.ofOwner(bob).isEmpty())
+        assertEquals(1, sent.ofOwner(anna).size)
+        ScopeStagedFiles.forgetServer(boxStore, staging, "wiki:443")
+        assertTrue(sent.ofOwner(anna).isEmpty())
+        assertEquals(1, sent.ofOwner(other).size)
+        ScopeStagedFiles.forgetAll(boxStore, staging)
+        assertTrue(sent.ofOwner(other).isEmpty())
     }
 
     @Test

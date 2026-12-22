@@ -419,4 +419,47 @@ class LiveBackendSyncTest {
             dir.deleteRecursively()
         }
     }
+
+    /**
+     * Alice created a page whose name was taken, and links to it from another page by the name she asked for. After a
+     * rebase the link is of an actor the server does not know, until she registers the page again, without its text.
+     */
+    @Test
+    fun `a page registered again without its text gets the links of a new actor rewritten`() {
+        if (baseUrl == null || users == null) return
+        val aliceAuth = users.first()
+        val dir: File = createTempDirectory("live-rename").toFile()
+        val suffix = System.currentTimeMillis().toString(36)
+
+        fun create(path: String): Pair<String, ReservationResultModel> {
+            val id = UUID.randomUUID().toString()
+            return id to registerPage(id, path, newStoredPage(id, "text\n", null), aliceAuth)
+        }
+
+        try {
+            create("taken-$suffix.md")
+            val (id, result) = create("taken-$suffix.md")
+            assertTrue(result.renamed)
+            val (linking, _) = create("linking-$suffix.md")
+
+            val store = FileDocumentStore(File(dir, "alice"))
+            val alice = LiveClient(aliceAuth, linking, store)
+            alice.connect()
+            alice.waitFor("the page") { alice.session.text == "text\n" }
+            // after the text: a character of the page that the diff keeps in the link is not hers
+            alice.type("text\n[mint](taken-$suffix.md)\n")
+            alice.waitFor("the server confirmed it") { !alice.session.hasUnsyncedChanges }
+            alice.read { persist() }
+            val link = """{"id":"$linking","actorId":"${store.load(linking)!!.actorId}","path":"linking-$suffix.md","destination":"taken-$suffix.md"}"""
+            val item = """{"reservationId":"$id","type":"document","path":"taken-$suffix.md","documents":[$link]}"""
+            val again = send("POST", "/reservations/", aliceAuth, """{"device":"test","items":[$item]}""").toEntity<ReservationResponseModel>().results.single()
+
+            assertEquals(ReservationState.DONE, again.state)
+            assertEquals(result.path, again.path)
+            alice.waitFor("the link leads to the page") { alice.editorText == "text\n[mint](${result.path})\n" }
+            alice.close()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

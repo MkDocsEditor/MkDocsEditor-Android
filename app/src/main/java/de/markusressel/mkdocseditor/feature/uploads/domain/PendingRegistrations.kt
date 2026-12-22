@@ -4,6 +4,7 @@ import com.github.ajalt.timberkt.Timber
 import com.github.kittinunf.fuel.core.FuelError
 import com.github.kittinunf.result.Result
 import de.markusressel.mkdocseditor.feature.uploads.data.KeptVersion
+import de.markusressel.mkdocseditor.feature.uploads.data.SentItem
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
@@ -115,7 +116,7 @@ internal class PendingRegistrations(
     }
 
     private suspend fun hasStaged(target: UploadTarget) =
-        withContext(io) { target.pages?.let { it.due().isNotEmpty() || it.needsRepair() } == true || dueOf(target).isNotEmpty() }
+        withContext(io) { target.pages?.let { it.due().isNotEmpty() || it.dueSent().isNotEmpty() || it.needsRepair() } == true || dueOf(target).isNotEmpty() }
 
     /** files waiting for a registration; those the server answered with an error wait for their time */
     private fun dueOf(target: UploadTarget): List<StagedUpload> {
@@ -146,7 +147,7 @@ internal class PendingRegistrations(
         if (pages !is RegistrationOutcome.Registered) return pages
         // files that are staged while this runs wait for the next registration
         val staged = withContext(io) { dueOf(target) }.map { RegistrationEntry(it, it.toItem()) }
-        return RegistrationBatches<StagedUpload>(
+        val files = RegistrationBatches<StagedUpload>(
             send = target.api::registerReservations,
             device = device,
             apply = { upload, result -> target.applyResult(upload, result) },
@@ -154,6 +155,25 @@ internal class PendingRegistrations(
             refuse = { upload, error -> target.refuse(upload, error) },
             refusedCall = REFUSED_CALL,
         ).registerAll(staged.chunked(ReservationApi.MAX_ITEMS_PER_REGISTRATION))
+        if (files !is RegistrationOutcome.Registered) return files
+        return target.pages?.let { registerSent(it, target.api) } ?: RegistrationOutcome.Registered
+    }
+
+    /** what the server has, for links to it that belong to another actor now, see [LocalPages.onLineageChanged] */
+    private suspend fun registerSent(pages: LocalPages, api: ReservationApi): RegistrationOutcome = withContext(io) {
+        val due = pages.dueSent().mapNotNull(pages::prepareSent).map { (item, model) -> RegistrationEntry(item, model) }
+        RegistrationBatches<SentItem>(
+            send = api::registerReservations,
+            device = device,
+            // taken for a new one, the server would wait for its bytes and keep its name
+            apply = { item, result -> if (!pages.applySent(item, result)) api.tryCancel(item.reservationId) },
+            failed = pages::failedSent,
+            refuse = { item, error ->
+                Timber.e(error) { "The server refused the links to ${item.path}" }
+                pages.dropSent(item)
+            },
+            refusedCall = REFUSED_CALL,
+        ).registerAll(due.chunked(ReservationApi.MAX_ITEMS_PER_REGISTRATION))
     }
 
     /** the pages and folders created on this device, folders first; their text goes with the registration */
@@ -210,7 +230,9 @@ internal class PendingRegistrations(
                     Timber.w { "${sent.reservationId} is done with bytes it no longer has" }
                     return
                 }
-                if (!completion.complete(current.withReplaceOutcome(result), result.resource, justCreated = false)) {
+                // staged says that something changed since the server was asked
+                val known = if (current.revision == sent.revision) current.copy(state = StagedState.Registered) else current
+                if (!completion.complete(known.withReplaceOutcome(result), result.resource, justCreated = false)) {
                     store.update(sent.reservationId) { it.failed(clock()) }
                 }
             }

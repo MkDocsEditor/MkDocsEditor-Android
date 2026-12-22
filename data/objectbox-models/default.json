@@ -86,7 +86,7 @@
     },
     {
       "id": "3:7376697307276643142",
-      "lastPropertyId": "10:7285693591228934219",
+      "lastPropertyId": "11:8762844704412816466",
       "name": "DocumentContentEntity",
       "properties": [
         {
@@ -144,6 +144,11 @@
           "id": "10:7285693591228934219",
           "name": "modtime",
           "type": 6
+        },
+        {
+          "id": "11:8762844704412816466",
+          "name": "formerPaths",
+          "type": 9
         }
       ],
       "relations": []
@@ -968,10 +973,90 @@
         }
       ],
       "relations": []
+    },
+    {
+      "id": "14:2709092741257997313",
+      "lastPropertyId": "13:1763399375374295442",
+      "name": "SentItemEntity",
+      "properties": [
+        {
+          "id": "1:9133656124285071923",
+          "name": "entityId",
+          "type": 6,
+          "flags": 1
+        },
+        {
+          "id": "2:9203125507293700268",
+          "name": "reservationId",
+          "indexId": "33:1051758152841535919",
+          "type": 9,
+          "flags": 34848
+        },
+        {
+          "id": "3:7051356752980805400",
+          "name": "origin",
+          "indexId": "34:7911473376768721065",
+          "type": 9,
+          "flags": 2048
+        },
+        {
+          "id": "4:6807041802263500758",
+          "name": "account",
+          "indexId": "35:4427979789366329519",
+          "type": 9,
+          "flags": 2048
+        },
+        {
+          "id": "5:2675590397070147754",
+          "name": "type",
+          "type": 9
+        },
+        {
+          "id": "6:8578469246817082896",
+          "name": "path",
+          "type": 9
+        },
+        {
+          "id": "7:3563043641709867019",
+          "name": "sha256",
+          "type": 9
+        },
+        {
+          "id": "8:6926666372052390956",
+          "name": "size",
+          "type": 6
+        },
+        {
+          "id": "9:2170774679419984248",
+          "name": "mimeType",
+          "type": 9
+        },
+        {
+          "id": "10:7959971559854595037",
+          "name": "waitingJson",
+          "type": 9
+        },
+        {
+          "id": "11:7645495229737482757",
+          "name": "failures",
+          "type": 5
+        },
+        {
+          "id": "12:8518129833157998008",
+          "name": "retryAt",
+          "type": 6
+        },
+        {
+          "id": "13:1763399375374295442",
+          "name": "doneAt",
+          "type": 6
+        }
+      ],
+      "relations": []
     }
   ],
-  "lastEntityId": "13:406527057450195827",
-  "lastIndexId": "32:2441197514360830475",
+  "lastEntityId": "14:2709092741257997313",
+  "lastIndexId": "35:4427979789366329519",
   "lastRelationId": "1:4945763545727530783",
   "lastSequenceId": "0:0",
   "modelVersion": 5,

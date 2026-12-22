@@ -2,6 +2,8 @@ package de.markusressel.mkdocseditor.feature.uploads.domain
 
 import com.github.ajalt.timberkt.Timber
 import de.markusressel.mkdocseditor.feature.editor.domain.PreviewFileCache
+import de.markusressel.mkdocseditor.feature.uploads.data.SentItem
+import de.markusressel.mkdocseditor.feature.uploads.data.SentItemStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
 import de.markusressel.mkdocseditor.storage.ResourceFiles
@@ -25,10 +27,14 @@ internal class CompleteStagedUpload(
     private val keepPreview: (id: String, modtime: Date, bytes: ByteArray) -> Unit,
     /** what a replace did, see [ReplaceOutcomes]; false when that can not be told yet */
     private val onReplaced: suspend (StagedUpload, ResourceModel?) -> Boolean,
+    /** a new file is on the server: the links to it can still need it, see [SentItem] */
+    private val onSent: (StagedUpload) -> Unit,
 ) : UploadCompletion {
 
     /** @param files where [store]'s server and account keep their files */
-    constructor(store: StagedUploadStore, files: ResourceFiles, previewFileCache: PreviewFileCache, replaceOutcomes: ReplaceOutcomes) : this(
+    constructor(
+        store: StagedUploadStore, files: ResourceFiles, previewFileCache: PreviewFileCache, replaceOutcomes: ReplaceOutcomes, sent: SentItemStore,
+    ) : this(
         store = store,
         keepFile = { id, modtime, name, file ->
             // the page shows it right away
@@ -36,6 +42,7 @@ internal class CompleteStagedUpload(
         },
         keepPreview = { id, modtime, bytes -> previewFileCache.put(files, id, modtime, bytes) },
         onReplaced = replaceOutcomes::onDone,
+        onSent = { sent.put(SentItem.of(it, System.currentTimeMillis())) },
     )
 
     override suspend fun complete(upload: StagedUpload, resource: ResourceModel?, justCreated: Boolean): Boolean {
@@ -44,7 +51,11 @@ internal class CompleteStagedUpload(
         withContext(Dispatchers.IO) {
             // a repeated answer names the file as it is now, which can be a newer version of someone else
             if (resource != null && justCreated) seedCaches(upload, resource)
-            store.remove(upload.reservationId)
+            // first: a page that gets a new actor meanwhile finds the file in one of the two
+            if (upload.replace == null) onSent(upload)
+            val removed = store.remove(upload.reservationId)
+            // staged again right before: the new actor is only in this one
+            if (removed != null && removed.replace == null && removed.revision != upload.revision) onSent(removed)
         }
         return true
     }

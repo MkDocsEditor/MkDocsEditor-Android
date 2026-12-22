@@ -5,8 +5,10 @@ import java.net.NoRouteToHostException
 import java.net.UnknownHostException
 import java.net.ConnectException
 import com.github.kittinunf.fuel.core.FuelError
+import de.markusressel.mkdocseditor.feature.uploads.domain.CompleteStagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.domain.UnreadableCopy
 import com.squareup.moshi.Moshi
+import de.markusressel.mkdocseditor.data.persistence.SentItemPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedPagePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
 import de.markusressel.mkdocseditor.data.persistence.entity.DocumentEntity
@@ -15,6 +17,8 @@ import de.markusressel.mkdocseditor.data.persistence.entity.SectionEntity
 import de.markusressel.mkdocseditor.feature.uploads.data.PageKind
 import de.markusressel.mkdocseditor.feature.uploads.data.PageState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
+import de.markusressel.mkdocseditor.feature.uploads.data.SentItem
+import de.markusressel.mkdocseditor.feature.uploads.data.SentItemStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPageStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
@@ -35,6 +39,7 @@ import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import de.markusressel.mkdocsrestclient.reservation.ReservationResultModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeTextDocument
+import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
 import de.markusressel.mkdocsrestclient.sync.automerge.FileDocumentStore
 import de.markusressel.mkdocsrestclient.sync.automerge.KeptText
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
@@ -76,6 +81,7 @@ class LocalPagesTest {
     private lateinit var boxStore: BoxStore
     private lateinit var pages: PageStore
     private lateinit var records: StagedPageStore
+    private lateinit var sentItems: SentItemStore
     private lateinit var files: FileDocumentStore
     private lateinit var copies: FailingStore
     private lateinit var local: LocalPages
@@ -156,9 +162,10 @@ class LocalPagesTest {
     private fun restart() {
         pages = PageStore(boxStore)
         records = StagedPageStore(StagedPagePersistenceManager(WikiDatabase(boxStore)), Moshi.Builder().build())
+        sentItems = SentItemStore(SentItemPersistenceManager(WikiDatabase(boxStore)), Moshi.Builder().build())
         files = FileDocumentStore(File(directory, "copies")).also { it.scanUnsynced() }
         copies = FailingStore(files)
-        local = LocalPages(anna, records, pages, copies, uploads, newId = { "new-${++ids}" }, clock = { now }, ticks = { ticks })
+        local = LocalPages(anna, records, pages, copies, uploads, sentItems, newId = { "new-${++ids}" }, clock = { now }, ticks = { ticks })
     }
 
     /** the tree of the server: a page and the folder "garten" with a page, and what [more] adds to the folder */
@@ -631,6 +638,263 @@ class LocalPagesTest {
 
         assertFalse(local.get(page)!!.renamedNotice)
         assertTrue("garten/box-2/minze" in storedTree())
+    }
+
+    // --- links to what the server has already, after a new lineage of the page with the link
+
+    /** the files as in the app, where one that is done stays known */
+    private fun registerFiles() = runBlocking {
+        val completion = CompleteStagedUpload(
+            store = uploads, keepFile = { _, _, _, _ -> }, keepPreview = { _, _, _ -> }, onReplaced = { _, _ -> true },
+            onSent = { sentItems.put(SentItem.of(it, now)) },
+        )
+        val target = UploadTarget(anna, uploads, api, completion, pages = local)
+        PendingRegistrations({ target }, scope, device = { null }, clock = { now }).registerNow(target)
+    }
+
+    private fun stagePhoto(linkedFrom: String = "home", pagePath: String = "index.md", actorId: String = OLD_ACTOR) = uploads.add(
+        StagedUpload(
+            reservationId = "photo", owner = anna, path = "garten/minze.jpg", sha256 = "", size = 0, mimeType = "image/jpeg",
+            documents = listOf(LinkingPage(linkedFrom, actorId, pagePath, "garten/minze.jpg")),
+        ),
+        content = ByteArray(1),
+    )
+
+    private fun fileDone(id: String, path: String) = ReservationResultModel(id, ReservationState.DONE, path = path, id = "1", renamed = true)
+
+    /** the page is unsent, as [text] */
+    private fun writeUnsent(id: String, text: String) {
+        storeSynced(id, "old")
+        type(id, text)
+        pages.contents.insertOrUpdate(documentId = id, text = text)
+    }
+
+    private fun rebased(id: String, text: String, actorId: String = NEW_ACTOR) =
+        local.onLineageChanged(anna, id, CopyLineage(actorId, "e2"), text)
+
+    private fun linksSent() = api.registrations.last().single().documents!!.map { Triple(it.id, it.actorId, it.path) }
+
+    @Test
+    fun `a file that is done registers again for a page with a new actor, and nobody sees it`() {
+        writeUnsent("home", "![mint](garten/minze.jpg)")
+        val photo = stagePhoto()
+        api.register = { fileDone(it.reservationId, "garten/minze-2.jpg") }
+        registerFiles()
+        assertTrue(uploads.all.isEmpty())
+        assertFalse(uploads.bytesOf(photo).exists())
+        assertFalse(local.hasWaiting())
+
+        assertTrue(rebased("home", "server\n![mint](garten/minze.jpg)"))
+        assertTrue(local.hasWaiting())
+        assertTrue(uploads.all.isEmpty())
+        restart()
+        registerFiles()
+
+        val again = api.registrations.last().single()
+        assertEquals(listOf("photo", "resource", "garten/minze.jpg", photo.sha256), listOf(again.reservationId, again.type, again.path, again.sha256))
+        assertEquals(1, again.size)
+        assertEquals(listOf(Triple("home", NEW_ACTOR, "index.md")), linksSent())
+        assertTrue(api.chunks.isEmpty())
+        assertFalse(local.hasWaiting())
+
+        registerFiles()
+        assertEquals(2, api.registrations.size, "once is enough")
+    }
+
+    @Test
+    fun `a new page that is done registers again for a page with a new actor, without its text`() {
+        writeUnsent("home", "[mint](garten/minze.md)")
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        pages.contents.insertOrUpdate(documentId = "home", text = "[mint](garten/minze.md)")
+        api.register = { done(it.reservationId, "garten/minze-2.md", renamed = true) }
+        register()
+        now += 1_000
+        local.storeTree(tree(more = arrayOf(page)), requestedAt = now)
+        local.onNoticeSeen(page)
+        local.repair()
+        assertNull(local.get(page), "the tree has it, and its record ended")
+
+        assertTrue(rebased("home", "[mint](garten/minze.md)"))
+        register()
+
+        val again = api.registrations.last().single()
+        assertEquals(listOf(page, "document", "garten/minze.md", null), listOf(again.reservationId, again.type, again.path, again.documentState))
+        assertEquals(listOf(Triple("home", NEW_ACTOR, "index.md")), linksSent())
+        assertFalse(local.hasWaiting())
+        assertNull(local.get(page))
+    }
+
+    @Test
+    fun `a page that got a new actor while the page it links to registers makes that one register again`() {
+        writeUnsent("home", "[mint](garten/minze.md)")
+        val old = copies.load("home")!!.actorId
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        pages.contents.insertOrUpdate(documentId = "home", text = "[mint](garten/minze.md)")
+        api.register = { item ->
+            if (api.registrations.size == 1) rebased("home", "[mint](garten/minze.md)")
+            done(item.reservationId, "garten/minze-2.md", renamed = true)
+        }
+
+        register()
+
+        assertEquals(listOf(page, page), api.registrations.map { it.single().reservationId })
+        assertEquals(old, api.registrations.first().single().documents!!.single().actorId)
+        assertTrue(Triple("home", NEW_ACTOR, "index.md") in linksSent())
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `a page registers with the new actor of a page whose copy is not stored yet`() {
+        writeUnsent("home", "[mint](garten/minze.md)")
+        local.create(PageKind.Page, "minze", "s-garten")
+        pages.contents.insertOrUpdate(documentId = "home", text = "[mint](garten/minze.md)")
+        rebased("home", "[mint](garten/minze.md)")
+        api.register = { done(it.reservationId, it.path) }
+
+        register()
+
+        assertEquals(listOf(NEW_ACTOR, copies.load("home")!!.actorId), api.registrations.first().single().documents!!.map { it.actorId })
+    }
+
+    @Test
+    fun `a file staged from one page also registers for another page that links to it`() {
+        writeUnsent("home", "![mint](garten/minze.jpg)")
+        writeUnsent("beet", "![mint](minze.jpg)")
+        stagePhoto()
+        registerFiles()
+        assertEquals(StagedState.Registered, uploads.get("photo")!!.state)
+
+        assertTrue(rebased("beet", "![mint](minze.jpg)"))
+        registerFiles()
+
+        assertEquals(listOf(Triple("home", OLD_ACTOR, "index.md"), Triple("beet", NEW_ACTOR, "garten/beet.md")), linksSent())
+    }
+
+    @Test
+    fun `a file staged again for a new actor while the server says that it is done registers once more`() {
+        writeUnsent("home", "![mint](garten/minze.jpg)")
+        stagePhoto()
+        api.register = { item ->
+            if (api.registrations.size == 1) rebased("home", "![mint](garten/minze.jpg)")
+            fileDone(item.reservationId, "garten/minze-2.jpg")
+        }
+
+        registerFiles()
+
+        assertTrue(uploads.all.isEmpty())
+        assertEquals(listOf(OLD_ACTOR, NEW_ACTOR), api.registrations.map { it.single().documents!!.single().actorId })
+    }
+
+    @Test
+    fun `a link written before the server moved its page is found, for a new page and after a new lineage`() {
+        // relative to "garten", where the page was
+        writeUnsent("beet", "[mint](minze.md)")
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        pages.contents.insertOrUpdate(documentId = "beet", text = "[mint](minze.md)")
+        val moved = tree(folder = null).apply {
+            subsections.add(SectionEntity(id = "s-garten", name = "garten"))
+            subsections.add(SectionEntity(id = "s-haus", name = "haus").apply { documents.add(DocumentEntity(id = "beet", name = "beet")) })
+        }
+        now += 1_000
+        local.storeTree(moved, requestedAt = now)
+        restart()
+        api.register = { done(it.reservationId, "garten/minze-2.md", renamed = true) }
+
+        register()
+        assertEquals(listOf(Triple("beet", copies.load("beet")!!.actorId, "garten/beet.md")), linksSent())
+
+        rebased("beet", "[mint](minze.md)")
+        register()
+        assertEquals(page, api.registrations.last().single().reservationId)
+        assertEquals(listOf(Triple("beet", NEW_ACTOR, "garten/beet.md")), linksSent())
+    }
+
+    @Test
+    fun `former places are forgotten once nothing can need them`() {
+        writeUnsent("beet", "text")
+        val moved = { tree(folder = null).apply { documents.add(DocumentEntity(id = "beet", name = "beet")) } }
+        local.storeTree(moved(), requestedAt = now)
+        assertEquals(listOf("garten/beet.md"), pages.contents.formerPathsOf("beet"))
+        local.storeTree(moved(), requestedAt = now)
+        assertEquals(listOf("garten/beet.md"), pages.contents.formerPathsOf("beet"))
+
+        storeSynced("beet", "text")
+        local.storeTree(moved(), requestedAt = now)
+
+        assertTrue(pages.contents.formerPathsOf("beet").isEmpty())
+    }
+
+    @Test
+    fun `what the server has is forgotten after 30 days, or once no page has unsent text`() {
+        fun photoDone() {
+            writeUnsent("home", "![mint](garten/minze.jpg)")
+            stagePhoto()
+            api.register = { fileDone(it.reservationId, it.path) }
+            registerFiles()
+            local.repair()
+            assertEquals(listOf("photo"), sentItems.ofOwner(anna).map { it.reservationId })
+        }
+        photoDone()
+        now += 31 * 24 * 60 * 60_000L
+        local.repair()
+        assertTrue(sentItems.ofOwner(anna).isEmpty())
+        assertFalse(rebased("home", "![mint](garten/minze.jpg)"))
+
+        photoDone()
+        rebased("home", "![mint](garten/minze.jpg)")
+        storeSynced("home", "![mint](garten/minze.jpg)")
+        local.repair()
+        assertEquals(1, sentItems.ofOwner(anna).size, "the text came first, the server still has to hear of the actor")
+        registerFiles()
+        assertEquals(NEW_ACTOR, linksSent().single().second)
+        local.repair()
+        assertTrue(sentItems.ofOwner(anna).isEmpty())
+    }
+
+    @Test
+    fun `an error of the server is tried again, what it does not know any more is not`() {
+        writeUnsent("home", "![mint](garten/minze.jpg)")
+        stagePhoto()
+        api.register = { fileDone(it.reservationId, it.path) }
+        registerFiles()
+        rebased("home", "![mint](garten/minze.jpg)")
+
+        api.registrationFailure = { 0 }
+        registerFiles()
+        api.registrationFailure = { 500 }
+        registerFiles()
+        api.registrationFailure = null
+        assertTrue(local.hasWaiting())
+        assertTrue(local.dueSent().isEmpty(), "it waits a little")
+        now += 60_000
+        api.register = { rejected(it.reservationId, ReservationReason.INTERNAL) }
+        registerFiles()
+        assertTrue(local.hasWaiting())
+
+        now += 60 * 60_000
+        api.register = null
+        registerFiles()
+        assertEquals(listOf("photo"), api.cancelled, "it must not reserve a name for a file that never comes")
+        assertFalse(local.hasWaiting())
+        assertTrue(sentItems.ofOwner(anna).isEmpty())
+    }
+
+    @Test
+    fun `a page that is gone does not keep the links of the others from the server`() {
+        writeUnsent("home", "![mint](garten/minze.jpg)")
+        writeUnsent("beet", "![mint](minze.jpg)")
+        stagePhoto()
+        api.register = { fileDone(it.reservationId, it.path) }
+        registerFiles()
+        rebased("home", "![mint](garten/minze.jpg)")
+        rebased("beet", "![mint](minze.jpg)")
+        storeSynced("beet", "")
+        local.storeTree(tree(folder = null), requestedAt = now)
+
+        registerFiles()
+
+        assertEquals(listOf("home"), linksSent().map { it.first })
+        assertFalse(local.hasWaiting())
     }
 
     @Test
@@ -1160,7 +1424,7 @@ class LocalPagesTest {
 
     @Test
     fun `what was created before the first sign-in is still listed by work that began before it`() {
-        val nobody = LocalPages(UploadOwner(anna.origin, ""), records, pages, copies, uploads, newId = { "new-${++ids}" }, clock = { now }, ticks = { ticks })
+        val nobody = LocalPages(UploadOwner(anna.origin, ""), records, pages, copies, uploads, sentItems, newId = { "new-${++ids}" }, clock = { now }, ticks = { ticks })
         val page = nobody.create(PageKind.Page, "minze", "s-garten")
         assertEquals(listOf(page), nobody.all().map { it.id })
         assertTrue(local.all().isEmpty())
@@ -1490,5 +1754,10 @@ class LocalPagesTest {
         register()
         assertEquals(2, api.registrations.size)
         assertTrue(ids.all { local.get(it)!!.sent })
+    }
+
+    private companion object {
+        val OLD_ACTOR = "aa".repeat(16)
+        val NEW_ACTOR = "bb".repeat(16)
     }
 }

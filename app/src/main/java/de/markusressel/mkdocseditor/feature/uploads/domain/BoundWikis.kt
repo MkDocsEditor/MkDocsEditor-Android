@@ -7,6 +7,7 @@ import com.github.kittinunf.result.map
 import com.squareup.moshi.Moshi
 import de.markusressel.mkdocseditor.data.persistence.QueuedDeletePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.ReplaceNoticePersistenceManager
+import de.markusressel.mkdocseditor.data.persistence.SentItemPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedPagePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
@@ -21,6 +22,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxReplaceNoticeS
 import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxStagedUploadStore
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteStore
+import de.markusressel.mkdocseditor.feature.uploads.data.SentItemStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPageStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
@@ -200,12 +202,14 @@ internal class BoundWikis @Inject constructor(
             keptFile = files::keptOriginal,
         )
         val pages = PageStore(selected.database)
+        val sent = SentItemStore(SentItemPersistenceManager(database), Moshi.Builder().build())
         val localPages = LocalPages(
             owner = current.owner,
             records = StagedPageStore(StagedPagePersistenceManager(database), Moshi.Builder().build()),
             pages = pages,
             copies = selected.documents,
             uploads = store,
+            sentItems = sent,
         )
         return BoundWiki(
             selection = selected.selection,
@@ -221,7 +225,7 @@ internal class BoundWikis @Inject constructor(
                 owner = current.owner,
                 store = store,
                 api = client,
-                completion = CompleteStagedUpload(store, files, previewFileCache.get(), ReplaceOutcomes(replaces)),
+                completion = CompleteStagedUpload(store, files, previewFileCache.get(), ReplaceOutcomes(replaces), sent),
                 isSelected = selected.isSelected,
                 pages = localPages,
             ),

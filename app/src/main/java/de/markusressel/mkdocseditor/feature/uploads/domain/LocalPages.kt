@@ -4,8 +4,11 @@ import com.github.ajalt.timberkt.Timber
 import de.markusressel.mkdocseditor.data.persistence.entity.DocumentEntity
 import de.markusressel.mkdocseditor.data.persistence.entity.SectionEntity
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.FileBrowserViewModel.Companion.ROOT_SECTION_ID
+import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
 import de.markusressel.mkdocseditor.feature.uploads.data.PageKind
 import de.markusressel.mkdocseditor.feature.uploads.data.PageState
+import de.markusressel.mkdocseditor.feature.uploads.data.SentItem
+import de.markusressel.mkdocseditor.feature.uploads.data.SentItemStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPageStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
@@ -86,6 +89,7 @@ internal class LocalPages(
     private val pages: PageStore,
     private val copies: LocalDocumentStore,
     private val uploads: StagedUploadStore,
+    private val sentItems: SentItemStore,
     private val newId: () -> String = { UUID.randomUUID().toString() },
     private val clock: () -> Long = System::currentTimeMillis,
     /** tells what came first, see [LocalPages.ticks]; replaced in tests */
@@ -196,6 +200,7 @@ internal class LocalPages(
                 collect(root)
                 // while their folders are still stored
                 val gone = before.filter { it.id !in treeIds }.associate { it.id to it.asGone() }
+                val places = placesToRemember(before)
                 shared.gonePages += gone
                 pages.sections.standardOperation().all.filter { !it.local && it.id !in treeIds }.forEach { shared.goneFolders[it.id] = pathOf(it) }
                 pages.sections.insertOrUpdateRoot(root) {
@@ -204,9 +209,29 @@ internal class LocalPages(
                     settleGivenUp(treeIds, requestedAt)
                     addRows()
                 }
+                places.forEach { (id, path) -> if (pathOfRow(id) != path) pages.contents.rememberPath(id, path) }
             }
         }
     }
+
+    /**
+     * Where pages are whose links this device may still have to name to the server. A link that was written before the
+     * page moved leads to the right place only from there.
+     */
+    private fun placesToRemember(documents: List<DocumentEntity>): Map<String, String> {
+        val unsent = copies.unsyncedIds.value
+        // the links to a new page are searched in all pages, see [linksTo]
+        val all = all().any { it.isPage && it.waitsForServer }
+        if (unsent.isEmpty() && !all) {
+            pages.contents.forgetPaths()
+            return emptyMap()
+        }
+        return documents.filter { all || it.id in unsent }.associate { it.id to it.path }
+    }
+
+    private val DocumentEntity.path: String get() = StagedPage.pathIn(pathOf(parentSection.target), name, PageKind.Page)
+
+    private fun pathOfRow(id: String): String? = pages.documents.findById(id)?.path
 
     /** the tree of the server is newer than what is known about these */
     private fun settle(treeIds: Set<String>, gone: Map<String, GonePage>, requestedAt: Long) = all().forEach { page ->
@@ -299,7 +324,7 @@ internal class LocalPages(
         records.update(id) { it.retried().copy(sent = true, adoption = null, settled = false) }
     }
 
-    private fun DocumentEntity.asGone() = GonePage(StagedPage.pathIn(pathOf(parentSection.target), name, PageKind.Page), title)
+    private fun DocumentEntity.asGone() = GonePage(path, title)
 
     /** @param at when the server said so, in [LocalPages.ticks] */
     private fun StagedPage.deletedOnServer(path: String, title: String?, at: Long): StagedPage {
@@ -465,7 +490,7 @@ internal class LocalPages(
     }
 
     fun pageAt(path: String): String? = pages.documents.standardOperation().all
-        .firstOrNull { !it.local && StagedPage.pathIn(pathOf(it.parentSection.target), it.name, PageKind.Page) == path }?.id
+        .firstOrNull { !it.local && it.path == path }?.id
 
     // --- registering
 
@@ -477,7 +502,7 @@ internal class LocalPages(
     }
 
     /** whether something still goes to the server on its own */
-    fun hasWaiting(): Boolean = all().any { it.waitsForServer }
+    fun hasWaiting(): Boolean = all().any { it.waitsForServer } || sentItems.ofOwner(owner).any { it.isWaiting }
 
     /** whether [repair] has something to do that no registration waits for */
     fun needsRepair(): Boolean = records.discarded(owner.origin).isNotEmpty() ||
@@ -523,6 +548,7 @@ internal class LocalPages(
 
     private fun pageItem(page: StagedPage): ReservationItemModel? {
         val copy = copyToRegister(page)
+        val links = linksTo(page)
         if (copy.documentState.size > MAX_STATE_BYTES || textOf(copy).toByteArray().size > MAX_TEXT_BYTES) {
             Timber.w { "${page.path} is too large to register: ${copy.documentState.size} bytes" }
             reject(page.id, ReservationReason.TOO_LARGE, null)
@@ -533,8 +559,8 @@ internal class LocalPages(
             type = page.kind.value,
             path = page.path,
             documentState = Base64.getEncoder().encodeToString(copy.documentState),
-            documents = linksTo(page),
-        )
+            documents = links.map { it.toModel() },
+        ).also { synchronized(lock) { shared.registeredLinks[page.id] = links } }
     }
 
     /** @throws Exception when there is a copy that can't be read now: the stored text can be older */
@@ -556,20 +582,124 @@ internal class LocalPages(
      * The links this device wrote to a page the server does not have. When the page gets another name, the server rewrites
      * them; without them they would lead to the page that has the name.
      */
-    private fun linksTo(page: StagedPage): List<ReservationDocumentModel> {
+    private fun linksTo(page: StagedPage): List<LinkingPage> {
         // the part of the name that every way to write the link has, also an escaped one
         val name = page.name.split(NAME_BREAKS).maxBy { it.length }
         return pages.contents.storedSince(page.createdAt)
             .filter { it.documentId != page.id && it.text.contains(name) }
             .flatMap { content ->
-                val from = get(content.documentId)?.currentPath
-                    ?: pages.documents.findById(content.documentId)?.let { StagedPage.pathIn(pathOf(it.parentSection.target), it.name, PageKind.Page) }
-                    ?: return@flatMap emptyList()
-                val destinations = LinkDestinations.to(page.path, from, content.text).ifEmpty { return@flatMap emptyList() }
-                val actorId = load(content.documentId)?.takeUnless { it.isFromOtherServer(owner.origin) }?.actorId ?: return@flatMap emptyList()
-                destinations.map { ReservationDocumentModel(content.documentId, actorId, from, it) }
+                val links = LinkDestinations.byTarget(placesOf(content.documentId), content.text)[page.path] ?: return@flatMap emptyList()
+                actorsOf(content.documentId).flatMap { actorId -> links.map { LinkingPage(content.documentId, actorId, it.pagePath, it.destination) } }
             }
+            .withinLimit()
     }
+
+    /** The server takes the first link of each page and actor, and looks for the others itself */
+    private fun List<LinkingPage>.withinLimit(): List<LinkingPage> =
+        (distinctBy { it.id to it.actorId } + this).distinct().take(MAX_LINKS)
+
+    /**
+     * Where a page is and was, the former places first: the server knows by itself where the page is.
+     *
+     * @return empty for a page that is gone
+     */
+    private fun placesOf(id: String): List<String> {
+        val current = get(id)?.currentPath ?: pathOfRow(id) ?: return emptyList()
+        return (pages.contents.formerPathsOf(id) - current) + current
+    }
+
+    /** who wrote the links in a page: a new actor reaches the stored copy a moment later than [onLineageChanged] */
+    private fun actorsOf(id: String): List<String> {
+        val copy = load(id)
+        if (copy == null || copy.isFromOtherServer(owner.origin)) return emptyList()
+        return listOfNotNull(synchronized(lock) { shared.actors[id] }, copy.actorId).distinct()
+    }
+
+    private fun LinkingPage.toModel() = ReservationDocumentModel(id = id, actorId = actorId, path = path, destination = destination)
+
+    /**
+     * The text of a page is that of a new actor now. The server rewrites only links of the actors it knows, so everything
+     * the page links to registers again, also what the server has already (docs/offline-resources.md section 5 of the
+     * backend).
+     *
+     * @param owner whose files and pages these are now
+     * @param text of the page, null when it stayed as it was
+     * @return whether something has to register again
+     */
+    fun onLineageChanged(owner: UploadOwner, id: String, lineage: CopyLineage, text: String?): Boolean = synchronized(lock) {
+        // for the pages that register right now, or later
+        shared.actors[id] = lineage.actorId
+        val links = text?.let { LinkDestinations.byTarget(placesOf(id), it) }.orEmpty()
+            .mapValues { (_, written) -> written.map { LinkingPage(id, lineage.actorId, it.pagePath, it.destination) } }
+        var changed = uploads.onLineageChanged(owner, id, lineage, links)
+        sentItems.ofOwner(owner).forEach { item ->
+            val relinked = (item.waiting.filter { it.id == id }.map { it.copy(actorId = lineage.actorId) } + links[item.path].orEmpty()).distinct()
+            if (relinked.isNotEmpty()) {
+                sentItems.update(item.reservationId) { it.waitingFor(id, relinked) }
+                changed = true
+            }
+        }
+        changed
+    }
+
+    /** what the server has and has to know new links to, see [onLineageChanged] */
+    fun dueSent(): List<SentItem> {
+        val now = clock()
+        return sentItems.ofOwner(owner).filter { it.isDue(now) }
+    }
+
+    /**
+     * Makes the registration of an item the server has: only its links count (docs/offline-resources.md section 5)
+     *
+     * @return the item with the links that go along, null when none is left
+     */
+    fun prepareSent(item: SentItem): Pair<SentItem, ReservationItemModel>? {
+        // one page the server does not have would keep the others out
+        val links = item.waiting.filter { link -> get(link.id)?.let { it.state == PageState.Done } ?: (pages.documents.findById(link.id) != null) }
+        if (links.isEmpty()) {
+            sentItems.update(item.reservationId) { it.without(item.waiting) }
+            return null
+        }
+        val model = ReservationItemModel(
+            reservationId = item.reservationId,
+            type = item.type,
+            path = item.path,
+            sha256 = item.sha256,
+            size = item.size.takeIf { item.sha256 != null },
+            mimeType = item.mimeType,
+            documents = links.withinLimit().map { it.toModel() },
+        )
+        return item to model
+    }
+
+    private fun SentItem.without(links: List<LinkingPage>) = copy(waiting = waiting - links.toSet(), failures = 0, retryAt = 0)
+
+    /**
+     * Applies the answer to the registration of an item the server has
+     *
+     * @return false when the server does not know the item any more and took it for a new one
+     */
+    fun applySent(item: SentItem, result: ReservationResultModel): Boolean {
+        when {
+            // a page can have got another actor since
+            result.state == ReservationState.DONE -> sentItems.update(item.reservationId) { it.without(item.waiting) }
+            result.state == ReservationState.REJECTED && result.reason == ReservationReason.INTERNAL -> {
+                Timber.w { "The server could not take the links to ${item.path} now: ${result.message}" }
+                failedSent(item)
+            }
+            else -> {
+                Timber.w { "The server does not have ${item.path} as this device sent it: ${result.state} ${result.reason} ${result.message}" }
+                sentItems.remove(item.reservationId)
+                return result.state != ReservationState.REGISTERED
+            }
+        }
+        return true
+    }
+
+    fun failedSent(item: SentItem) = sentItems.update(item.reservationId) { it.failed(clock()) }
+
+    /** the server never takes the links to it */
+    fun dropSent(item: SentItem) = sentItems.remove(item.reservationId)
 
     /** Applies the answer to the registration of [sent]. The record first, so an answer is never lost. */
     fun apply(sent: StagedPage, result: ReservationResultModel) {
@@ -600,6 +730,7 @@ internal class LocalPages(
                                 retryAt = 0,
                             )
                         }
+                        if (sent.isPage) keepLinksTo(sent, result.path ?: sent.path)
                         syncRows()
                     }
                     if (sent.isPage) get(sent.id)?.let(::adopt)
@@ -624,6 +755,19 @@ internal class LocalPages(
                 }
             }
         }
+    }
+
+    /** Notes a page the server has now, and what it does not know of the links to it: a page got a new actor meanwhile */
+    private fun keepLinksTo(page: StagedPage, path: String) {
+        // its own links were written there
+        if (path != page.path) pages.contents.rememberPath(page.id, page.path)
+        val registered = shared.registeredLinks.remove(page.id).orEmpty().mapTo(mutableSetOf()) { it.id to it.actorId }
+        sentItems.put(
+            SentItem(
+                reservationId = page.id, owner = page.owner, type = page.kind.value, path = page.path, doneAt = clock(),
+                waiting = linksTo(page).filter { (it.id to it.actorId) !in registered },
+            )
+        )
     }
 
     /** Writes the answer of the server into the copy. An open session gets it through [awaitAdoption] as well. */
@@ -887,6 +1031,7 @@ internal class LocalPages(
     fun repair() {
         synchronized(lock) {
             records.discarded(owner.origin).forEach(::removeDiscarded)
+            dropOldLinks()
             all().forEach { page ->
                 try {
                     if (page.isPage) repairPage(page)
@@ -896,6 +1041,13 @@ internal class LocalPages(
                 }
             }
         }
+    }
+
+    /** no page of this device has a link any more that the server may have to rewrite */
+    private fun dropOldLinks() {
+        val now = clock()
+        val allArrived = copies.unsyncedIds.value.isEmpty()
+        sentItems.ofOwner(owner).filter { it.isExpired(now) || (allArrived && !it.isWaiting) }.forEach { sentItems.remove(it.reservationId) }
     }
 
     private fun repairPage(page: StagedPage) {
@@ -975,6 +1127,9 @@ internal class LocalPages(
         private const val MAX_STATE_BYTES = 4 * 1024 * 1024
         private const val MAX_RECOVERED_NAME = 80
 
+        /** the server takes no more pages per item */
+        private const val MAX_LINKS = 100
+
         /** a copy that can't be read this often in a row is broken */
         private const val MAX_READS = 3
 
@@ -1007,6 +1162,12 @@ internal class LocalPages(
 
         /** the pages the user gave up on this device and no newer tree has, see [isDiscarded] */
         val givenUp = mutableSetOf<String>()
+
+        /** the actors pages got since the app started, see [onLineageChanged] */
+        val actors = mutableMapOf<String, String>()
+
+        /** the links that went along with the last registration of a page */
+        val registeredLinks = mutableMapOf<String, List<LinkingPage>>()
 
         /** how often in a row the copies of these pages could not be read */
         val unreadable = mutableMapOf<String, Int>()

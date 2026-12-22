@@ -128,7 +128,8 @@ class StagedFilesSchedulerTest {
         val scheduler = scheduler()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val listener = StagingListener(
-            listener = object : AutomergeDocumentSyncManager.Listener {}, documentId = "page", owner = { owner }, store = store,
+            listener = object : AutomergeDocumentSyncManager.Listener {}, documentId = "page", 
+            onNewLineage = { lineage, _ -> store.onLineageChanged(owner, "page", lineage) },
             onRestaged = { scheduler.sendNow() }, scope = CoroutineScope(backgroundScope.coroutineContext + dispatcher), io = dispatcher,
         )
         work.calls.clear()

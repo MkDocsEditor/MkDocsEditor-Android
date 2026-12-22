@@ -9,6 +9,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import de.markusressel.mkdocseditor.auth.domain.AuthRepository
 import de.markusressel.mkdocseditor.auth.token.AuthSession
 import de.markusressel.mkdocseditor.data.persistence.ReplaceNoticePersistenceManager
+import de.markusressel.mkdocseditor.data.persistence.SentItemPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedPagePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
@@ -383,6 +384,8 @@ internal object ScopeStagedFiles {
         StagedUploadPersistenceManager.rekeyIn(store, origin, from = "", to = account)
             .also { ReplaceNoticePersistenceManager.rekeyIn(store, origin, from = "", to = account) }
             .plus(StagedPagePersistenceManager.rekeyIn(store, origin, from = "", to = account))
+            // the server never takes the registration of another account again
+            .also { SentItemPersistenceManager.deleteIn(store, origin, account = "") }
 
     /**
      * the files of one account on one server, and only bytes no other file has
@@ -390,6 +393,7 @@ internal object ScopeStagedFiles {
      * @return the deleted files the server had registered
      */
     fun forgetAccount(store: BoxStore, stagingDirectory: File, origin: String, account: String): List<RegisteredFile> {
+        SentItemPersistenceManager.deleteIn(store, origin, account)
         val (registered, unusedBlobs) = store.callInTx {
             val registered = store.boxFor<StagedUploadEntity>().all
                 .filter { it.origin == origin && it.account == account && StagedState.of(it.state) == StagedState.Registered }
@@ -407,12 +411,14 @@ internal object ScopeStagedFiles {
         StagedUploadPersistenceManager.deleteIn(store, origin = null)
         ReplaceNoticePersistenceManager.deleteIn(store, origin = null)
         StagedPagePersistenceManager.deleteIn(store, origin = null)
+        SentItemPersistenceManager.deleteIn(store, origin = null)
         stagingDirectory.deleteRecursively()
     }
 
     /** the existing storage: only the files of [origin], and only bytes no other server's file has */
     fun forgetServer(store: BoxStore, stagingDirectory: File, origin: String) {
         StagedPagePersistenceManager.deleteIn(store, origin)
+        SentItemPersistenceManager.deleteIn(store, origin)
         (StagedUploadPersistenceManager.deleteIn(store, origin) + ReplaceNoticePersistenceManager.deleteIn(store, origin))
             .filterNot { StagedUploadPersistenceManager.referencesBlob(store, it) }
             .forEach { File(stagingDirectory, it).delete() }

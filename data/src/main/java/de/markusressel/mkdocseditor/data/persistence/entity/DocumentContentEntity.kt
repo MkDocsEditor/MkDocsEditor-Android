@@ -23,7 +23,12 @@ data class DocumentContentEntity(
     var selection: Int = 0,
     var zoomLevel: Float = 1F,
     var panX: Float = 0F,
-    var panY: Float = 0F
+    var panY: Float = 0F,
+    /**
+     * Where the page was before the server moved it, one path per line. Links this device wrote there lead to the right
+     * place only from there, until the server has rewritten them. Null for none.
+     */
+    var formerPaths: String? = null,
 ) {
 
     lateinit var documentEntity: ToOne<DocumentEntity>

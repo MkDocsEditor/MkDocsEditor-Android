@@ -69,13 +69,15 @@ class StagingSyncTest {
         assertTrue(api.registrations.isEmpty())
     }
 
-    private fun TestScope.listener(onRestaged: () -> Unit = {}): StagingListener {
+    private fun TestScope.listener(
+        onNewLineage: (CopyLineage, String?) -> Boolean = { lineage, _ -> store.onLineageChanged(anna, "page", lineage) },
+        onRestaged: () -> Unit = {},
+    ): StagingListener {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         return StagingListener(
             listener = object : AutomergeDocumentSyncManager.Listener {},
             documentId = "page",
-            owner = { anna },
-            store = store,
+            onNewLineage = onNewLineage,
             onRestaged = onRestaged,
             scope = CoroutineScope(backgroundScope.coroutineContext + dispatcher),
             io = dispatcher,
@@ -94,6 +96,18 @@ class StagingSyncTest {
         assertEquals("actor-2", store.get("mine")!!.documents.single().actorId)
         assertEquals(StagedState.Registered, store.get("theirs")!!.state)
         assertEquals(1, restaged)
+    }
+
+    @Test
+    fun `the text that came with a new lineage goes along, once`() = runTest {
+        val seen = mutableListOf<Pair<String, String?>>()
+        val listener = listener(onNewLineage = { lineage, text -> seen += lineage.actorId to text; false })
+
+        listener.onTextReplaced("rebased")
+        listener.onLineageChanged(CopyLineage("actor-2", "e2"))
+        listener.onLineageChanged(CopyLineage("actor-2", "e3"))
+
+        assertEquals(listOf<Pair<String, String?>>("actor-2" to "rebased", "actor-2" to null), seen)
     }
 
     @Test

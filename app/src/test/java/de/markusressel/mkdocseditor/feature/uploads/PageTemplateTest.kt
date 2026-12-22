@@ -41,7 +41,7 @@ class PageTemplateTest {
 
         assertEquals(
             setOf("../garten/neue%20seite.md", "../garten/neue seite.md"),
-            LinkDestinations.to("garten/neue seite.md", "haus/index.md", text).map { it.substringBefore('#') }.toSet(),
+            LinkDestinations.byTarget(listOf("haus/index.md"), text)["garten/neue seite.md"]!!.map { it.destination.substringBefore('#') }.toSet(),
         )
     }
 }

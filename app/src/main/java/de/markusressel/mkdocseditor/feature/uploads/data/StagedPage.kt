@@ -119,8 +119,7 @@ internal data class StagedPage(
     /** the server or its answer had a problem: it waits longer each time */
     fun failed(now: Long): StagedPage {
         val count = failures + 1
-        val delay = (StagedUpload.FIRST_RETRY_DELAY_MS shl minOf(count - 1, 6)).coerceAtMost(StagedUpload.MAX_RETRY_DELAY_MS)
-        return copy(failures = count, retryAt = now + delay)
+        return copy(failures = count, retryAt = now + StagedUpload.retryDelay(count))
     }
 
     fun rejected(reason: String, message: String? = null): StagedPage =

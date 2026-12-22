@@ -71,16 +71,20 @@ internal interface StagedUploadStore {
      * The server started a new lineage of a page, with a new actor: the files of [owner] linked from it register again
      * with it (docs/offline-resources.md section 5)
      *
+     * @param links what the text of the page links to, by path: also a file that was staged from another page
      * @return whether a file has to register again
      */
-    fun onLineageChanged(owner: UploadOwner, documentId: String, lineage: CopyLineage): Boolean {
+    fun onLineageChanged(
+        owner: UploadOwner, documentId: String, lineage: CopyLineage, links: Map<String, List<LinkingPage>> = emptyMap(),
+    ): Boolean {
         var changed = false
-        allWithLinkFrom(owner, documentId).forEach { upload ->
+        // a replace names no pages: the links stay as they are
+        fun linksTo(upload: StagedUpload) = if (upload.replace == null) links[upload.path].orEmpty() else emptyList()
+        ofOwner(owner).filter { upload -> upload.documents.any { it.id == documentId } || linksTo(upload).isNotEmpty() }.forEach { upload ->
             update(upload.reservationId) { current ->
                 val relinked = current.copy(
-                    documents = current.documents.map {
-                        if (it.id == documentId) it.copy(actorId = lineage.actorId) else it
-                    }
+                    documents = (current.documents.map { if (it.id == documentId) it.copy(actorId = lineage.actorId) else it } + linksTo(current))
+                        .distinct()
                 )
                 when {
                     // registered before the page had its new lineage, the server did not find the page then

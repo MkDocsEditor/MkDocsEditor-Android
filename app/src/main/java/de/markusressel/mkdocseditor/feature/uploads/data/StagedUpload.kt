@@ -167,8 +167,7 @@ internal data class StagedUpload(
     /** the server answered with an error: the file waits longer each time, and the others go first meanwhile */
     fun failed(now: Long): StagedUpload {
         val count = failures + 1
-        val delay = (FIRST_RETRY_DELAY_MS shl minOf(count - 1, 6)).coerceAtMost(MAX_RETRY_DELAY_MS)
-        return copy(failures = count, retryAt = now + delay)
+        return copy(failures = count, retryAt = now + retryDelay(count))
     }
 
     /** the server took a part of it: earlier errors do not count any more */
@@ -177,6 +176,9 @@ internal data class StagedUpload(
     companion object {
         const val FIRST_RETRY_DELAY_MS = 60_000L
         const val MAX_RETRY_DELAY_MS = 60 * 60_000L
+
+        /** how long something waits after this many errors in a row */
+        fun retryDelay(failures: Int): Long = (FIRST_RETRY_DELAY_MS shl minOf(failures - 1, 6)).coerceAtMost(MAX_RETRY_DELAY_MS)
     }
 }
 
