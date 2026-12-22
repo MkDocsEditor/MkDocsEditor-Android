@@ -1,8 +1,12 @@
 package de.markusressel.mkdocsrestclient.sync.websocket
 
 import de.markusressel.mkdocsrestclient.AuthorizationProvider
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import java.net.ServerSocket
 import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.CompletableFuture
@@ -100,6 +104,55 @@ class WebsocketConnectionHandlerTest {
 
         assertEquals(1, failures)
         assertFalse(handler.isConnected)
+    }
+
+    @Test
+    fun `a message sent as soon as the connection opens arrives when that is before connect returns`() {
+        // OkHttp opens the socket on its own thread. Here the caller of connect gets no further until that has happened,
+        // as when the system gives the CPU to other threads. The wait has an end, because the callback may wait for it.
+        val opened = CountDownLatch(1)
+        val slowCaller = object : AbstractExecutorService() {
+            override fun execute(command: Runnable) {
+                thread(isDaemon = true) { command.run() }
+                opened.await(500, TimeUnit.MILLISECONDS)
+            }
+
+            override fun shutdown() = Unit
+            override fun shutdownNow() = emptyList<Runnable>()
+            override fun isShutdown() = false
+            override fun isTerminated() = false
+            override fun awaitTermination(timeout: Long, unit: TimeUnit) = true
+        }
+        val received = CompletableFuture<String>()
+        val result = CompletableFuture<WebsocketConnectionHandler.SendResult>()
+        val handler = WebsocketConnectionHandler(
+            AuthorizationProvider.NONE,
+            OkHttpClient.Builder().dispatcher(Dispatcher(slowCaller)).build(),
+        )
+        handler.setListener(object : WebsocketConnectionListener {
+            override fun onOpen() {
+                result.complete(handler.send("hello"))
+                opened.countDown()
+            }
+
+            override fun onMessage(text: String) = Unit
+            override fun onClosed(code: Int?, httpStatus: Int?, throwable: Throwable?) = Unit
+        })
+
+        MockWebServer().use { mockServer ->
+            mockServer.enqueue(MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    received.complete(text)
+                }
+            }).build())
+            mockServer.start()
+
+            handler.connect(mockServer.url("/").toString().replaceFirst("http", "ws"))
+
+            assertEquals(WebsocketConnectionHandler.SendResult.SENT, result.get(5, TimeUnit.SECONDS))
+            assertEquals("hello", received.get(5, TimeUnit.SECONDS))
+            handler.disconnect(1000, "done")
+        }
     }
 
     @Test

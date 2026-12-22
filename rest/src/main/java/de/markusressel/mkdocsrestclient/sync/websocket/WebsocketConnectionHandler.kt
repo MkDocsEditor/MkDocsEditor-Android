@@ -77,8 +77,7 @@ open class WebsocketConnectionHandler(
             private val isCurrent get() = current === this
 
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (!isCurrent) return
-                isConnected = true
+                if (!markOpen(this)) return
                 listener?.onOpen()
             }
 
@@ -106,6 +105,19 @@ open class WebsocketConnectionHandler(
         val socket = client.newWebSocket(request, socketListener)
         // it may have failed already
         if (current === socketListener) webSocket = socket
+    }
+
+    /**
+     * OkHttp can open the socket before `newWebSocket` returns. This waits for [connect] to keep the socket: without it
+     * [send] would drop the hello the listener sends at once, and the server closes a connection without one.
+     *
+     * @return false if the socket of [socketListener] is not the current one anymore
+     */
+    @Synchronized
+    private fun markOpen(socketListener: WebSocketListener): Boolean {
+        if (current !== socketListener) return false
+        isConnected = true
+        return true
     }
 
     /** @return false if the socket of [socketListener] is not the current one anymore */
