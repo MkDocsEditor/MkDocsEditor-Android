@@ -12,7 +12,8 @@ import java.util.concurrent.TimeUnit
 /**
  * Simplifies setting up and communicating over a websocket.
  *
- * Listener callbacks run on an OkHttp thread. Callbacks of a socket that was replaced
+ * Listener callbacks run on an OkHttp thread, and [WebsocketConnectionListener.onOpen] holds the lock of this handler:
+ * it must not wait for another thread. Callbacks of a socket that was replaced
  * by a newer [connect] or closed with [disconnect] are dropped.
  */
 open class WebsocketConnectionHandler(
@@ -77,8 +78,10 @@ open class WebsocketConnectionHandler(
             private val isCurrent get() = current === this
 
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (!markOpen(this)) return
-                listener?.onOpen()
+                // holds the lock until the listener has sent its hello: a connect in between would put it on the next socket
+                synchronized(this@WebsocketConnectionHandler) {
+                    if (markOpen(this, webSocket)) listener?.onOpen()
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -108,14 +111,15 @@ open class WebsocketConnectionHandler(
     }
 
     /**
-     * OkHttp can open the socket before `newWebSocket` returns. This waits for [connect] to keep the socket: without it
+     * OkHttp can open the socket before `newWebSocket` returns, so before [connect] has kept it. Without keeping it here
      * [send] would drop the hello the listener sends at once, and the server closes a connection without one.
      *
      * @return false if the socket of [socketListener] is not the current one anymore
      */
     @Synchronized
-    private fun markOpen(socketListener: WebSocketListener): Boolean {
+    private fun markOpen(socketListener: WebSocketListener, socket: WebSocket): Boolean {
         if (current !== socketListener) return false
+        webSocket = socket
         isConnected = true
         return true
     }
