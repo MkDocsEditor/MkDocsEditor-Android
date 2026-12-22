@@ -72,7 +72,9 @@ internal class OfflineSyncWorker @AssistedInject constructor(
         val wiki = wikis.current() ?: return CacheOutcome.NotSignedIn
         // the server has no text of the pages only this device has
         val local = withContext(Dispatchers.IO) { wiki.localPages.all().filter { it.state != PageState.Done }.map { it.id } }.toSet()
-        val documents = dataRepository.getAllDocuments().filter { it.id !in local }
+        // text of these would not be stored, see LocalPages.storeServerText
+        val unsent = wiki.documents.unsyncedIds.value
+        val documents = dataRepository.getAllDocuments().filter { it.id !in local && it.id !in unsent }
         // the list may be of the other one already
         if (!wiki.isSelected()) return CacheOutcome.SomeFailed
         val documentIds = documents.map { it.id }
@@ -83,7 +85,7 @@ internal class OfflineSyncWorker @AssistedInject constructor(
         val outcome = cacheDocuments(
             documentIds = documentIds.shuffled(),
             getContent = wiki.client::getDocumentContent,
-            store = { documentId, text -> wiki.pages.contents.insertOrUpdate(documentId, text, modtimes[documentId]) },
+            store = { documentId, text -> wiki.localPages.storeServerText(documentId, text, modtimes[documentId]) },
         )
         if (outcome == CacheOutcome.Complete) {
             Timber.d { "Offline cache sync job complete." }

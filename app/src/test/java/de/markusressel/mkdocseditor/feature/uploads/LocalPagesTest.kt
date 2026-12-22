@@ -984,6 +984,43 @@ class LocalPagesTest {
     }
 
     @Test
+    fun `the copy of a page that turns up in the tree stays while the storage only does not give it`() {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        type(page, "my text")
+        records.update(page) { it.copy(sent = true) }
+        copies.unreadable = Int.MAX_VALUE
+        repeat(3) {
+            now += 9_000_000
+            register()
+        }
+        assertEquals(LocalPages.REASON_UNREADABLE, local.get(page)!!.reason)
+
+        now += 1_000
+        local.storeTree(tree(more = arrayOf(page)), requestedAt = now)
+
+        assertTrue(copies.contains(page))
+        assertTrue(files.backups().isEmpty())
+        assertEquals(LocalPages.REASON_UNREADABLE, local.get(page)!!.reason)
+    }
+
+    @Test
+    fun `the text of the server does not take the place of text it does not have`() {
+        storeSynced("beet", "# Beet")
+        assertTrue(local.storeServerText("beet", "# Beet from the server"))
+        assertTrue(local.storeServerText("home", "# Home"), "a page without a copy")
+
+        type("beet", "# Beet and mine")
+        local.storeText("beet", "# Beet and mine")
+        assertFalse(local.storeServerText("beet", "# Beet"))
+        damage("beet")
+        assertFalse(local.storeServerText("beet", "# Beet"))
+
+        assertEquals("# Home", pages.contents.findByDocumentId("home")!!.text)
+        assertEquals(UnreadableCopy.SetAside, local.onUnreadable("beet"))
+        assertEquals("# Beet and mine", copies.keptTexts("beet").single().text)
+    }
+
+    @Test
     fun `a page given up does not come back with an older tree that still has it`() {
         fun givenUp() {
             storeSynced("beet", "text")

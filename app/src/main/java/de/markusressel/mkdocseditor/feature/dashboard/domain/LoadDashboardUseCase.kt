@@ -6,8 +6,10 @@ import de.markusressel.mkdocsrestclient.dashboard.FeedPageModel
 import de.markusressel.mkdocsrestclient.dashboard.PinsModel
 import de.markusressel.mkdocsrestclient.reference.isUnsupportedEndpoint
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 import javax.inject.Inject
 
@@ -47,7 +49,8 @@ internal class LoadDashboardUseCase @Inject constructor(
     suspend fun keepOffline(wiki: BoundWiki, pins: PinsModel, hasCopy: (documentId: String) -> Boolean) {
         (pins.family + pins.personal).map { it.documentId }.distinct().filterNot(hasCopy).forEach { documentId ->
             try {
-                wiki.client.getDocumentContent(documentId).get().let { wiki.pages.saveText(documentId, it) }
+                val text = wiki.client.getDocumentContent(documentId).get()
+                withContext(Dispatchers.IO) { wiki.localPages.storeServerText(documentId, text) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

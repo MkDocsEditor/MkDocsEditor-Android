@@ -253,8 +253,7 @@ internal class LocalPages(
      */
     fun onUnreadable(id: String): UnreadableCopy = synchronized(lock) {
         val error = readError(id) ?: return UnreadableCopy.Readable
-        // the storage did not give the bytes: that says nothing about the copy
-        if (error is IOException && (error as? UnreadableCopyException)?.damaged != true) return UnreadableCopy.NotNow
+        if (!error.isDamage) return UnreadableCopy.NotNow
         val page = get(id)
         when {
             page == null || page.state == PageState.Done -> setDamagedAside(id)
@@ -279,7 +278,9 @@ internal class LocalPages(
 
     /** The server has a page whose registration got no answer, and whose copy could not be read since: never a second one */
     private fun onUnreadableOnServer(page: StagedPage) {
-        if (isReadable(page.id)) return registerAgain(page.id)
+        val error = readError(page.id) ?: return registerAgain(page.id)
+        // again with the next tree
+        if (!error.isDamage) return
         try {
             setDamagedAside(page.id)
         } catch (e: IOException) {
@@ -908,6 +909,23 @@ internal class LocalPages(
     }
 
     // --- copies
+
+    /** false when the storage did not give the bytes: that says nothing about the copy */
+    private val Exception.isDamage: Boolean get() = this !is IOException || (this as? UnreadableCopyException)?.damaged == true
+
+    /**
+     * Stores the text the server has of a page for offline use. Not over the text of a page whose copy has edits the
+     * server does not have, or can't be read and may have some: the stored text is what is left of them when the copy is
+     * damaged.
+     *
+     * @param modtime see [PageMemory.saveText]
+     * @return whether it was stored
+     */
+    fun storeServerText(id: String, text: String, modtime: Long? = null): Boolean = synchronized(lock) {
+        if (copies.contains(id) && load(id)?.hasUnsyncedChanges != false) return false
+        pages.contents.insertOrUpdate(documentId = id, text = text, modtime = modtime)
+        true
+    }
 
     private fun hasUnsentText(id: String, copy: StoredDocument? = load(id)): Boolean =
         (if (copy == null) copies.contains(id) else copy.hasUnsyncedChanges) || id in copies.keptTextIds.value

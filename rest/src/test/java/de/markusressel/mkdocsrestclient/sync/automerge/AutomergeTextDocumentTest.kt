@@ -11,6 +11,7 @@ import org.automerge.SyncState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -216,5 +217,32 @@ class AutomergeTextDocumentTest {
         assertEquals(new, document.text)
         // deleting a whole page takes Automerge seconds even as one splice; tens of thousands of them took minutes
         assertTrue(ms < 60_000, "took $ms ms")
+    }
+
+    @Test
+    fun `damaged bytes fail to load, and never make Automerge panic`() {
+        val document = AutomergeTextDocument.create("# Hello\n" + "text \u00e4 ".repeat(300), ByteArray(16) { 7 })
+        repeat(50) { document.applyLocalText(document.text + "line $it\n") }
+        val good = document.save()
+        val random = kotlin.random.Random(1)
+        var failed = 0
+        repeat(500) { n ->
+            val bytes = when (n % 5) {
+                0 -> good.copyOf(random.nextInt(good.size))
+                1 -> good.clone().also { it[random.nextInt(it.size)] = random.nextInt().toByte() }
+                2 -> good.clone().also { val start = random.nextInt(it.size); it.fill(0, start, minOf(it.size, start + 4096)) }
+                3 -> random.nextBytes(random.nextInt(300))
+                else -> good + random.nextBytes(random.nextInt(50))
+            }
+            try {
+                val loaded = AutomergeTextDocument.load(bytes, ByteArray(16) { 7 })
+                loaded.applyLocalText(loaded.text + "x")
+                loaded.save()
+            } catch (e: Exception) {
+                assertFalse(e.isAutomergePanic(), "variant $n: $e")
+                failed++
+            }
+        }
+        assertTrue(failed > 100, "only $failed variants were damaged")
     }
 }
