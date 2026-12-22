@@ -8,6 +8,7 @@ import de.markusressel.mkdocseditor.feature.editor.domain.SyncedDocumentFactory
 import de.markusressel.mkdocseditor.feature.editor.domain.TooLargeCopies
 import de.markusressel.mkdocseditor.network.NetworkManager
 import de.markusressel.mkdocseditor.network.newValues
+import de.markusressel.mkdocsrestclient.sync.automerge.KeptText
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import de.markusressel.mkdocsrestclient.sync.automerge.SyncedDocument
 import de.markusressel.mkdocseditor.util.Resource
@@ -83,7 +84,7 @@ internal class AndroidDocumentSessionEnvironment @Inject constructor(
 
         override fun keptTexts(documentId: String) = bound.documents.keptTexts(documentId)
 
-        override fun discardKeptTexts(documentId: String) = bound.documents.discardKeptTexts(documentId)
+        override fun discardKeptTexts(documentId: String, texts: List<KeptText>) = bound.documents.discardKeptTexts(documentId, texts)
 
         override suspend fun loadDocument(documentId: String, onCached: (CachedDocument?) -> Unit): DocumentLoad {
             val resource = getDocumentUseCase(bound, documentId) { onCached(it?.toCachedDocument()) }

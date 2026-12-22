@@ -288,8 +288,8 @@ class InMemoryDocumentStore : LocalDocumentStore {
 
     override fun keptTexts(documentId: String) = kept.filter { it.documentId == documentId }
 
-    override fun discardKeptTexts(documentId: String) {
-        kept.removeAll { it.documentId == documentId }
+    override fun discardKeptTexts(documentId: String, only: List<KeptText>?) {
+        kept.removeAll { it.documentId == documentId && (only == null || it in only) }
     }
 }
 

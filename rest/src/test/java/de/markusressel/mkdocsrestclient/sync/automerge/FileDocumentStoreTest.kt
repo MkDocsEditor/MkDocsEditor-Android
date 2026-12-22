@@ -58,7 +58,13 @@ class FileDocumentStoreTest {
             assertEquals(setOf("a/b c"), again.keptTextIds.value)
             assertEquals(listOf("first", "second"), again.keptTexts("a/b c").map { it.text })
 
-            again.discardKeptTexts("a/b c")
+            val first = again.keptTexts("a/b c").take(1)
+            again.discardKeptTexts("a/b c", only = first)
+            assertEquals(listOf("second"), again.keptTexts("a/b c").map { it.text })
+            assertEquals(setOf("a/b c"), again.keptTextIds.value)
+            again.discardKeptTexts("a/b c", only = first)
+            assertEquals(1, again.keptTexts("a/b c").size)
+            again.discardKeptTexts("a/b c", only = again.keptTexts("a/b c"))
             assertEquals(emptyList(), again.keptTexts("a/b c"))
             assertEquals(emptySet(), again.keptTextIds.value)
         } finally {

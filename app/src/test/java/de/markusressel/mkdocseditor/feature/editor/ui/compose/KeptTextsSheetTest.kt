@@ -46,6 +46,15 @@ class KeptTextsSheetTest {
     }
 
     @Test
+    fun `the question before discarding says how many texts go`() {
+        var confirmed = 0
+        composeRule.setContent { MkDocsEditorTheme { DiscardKeptTextsDialog(count = 3, onConfirm = { confirmed++ }, onDismiss = {}) } }
+        composeRule.onNodeWithText("Delete all 3 kept versions of this page from this device?").assertExists()
+        composeRule.onNodeWithText("Discard").performClick()
+        assertEquals(1, confirmed)
+    }
+
+    @Test
     fun `a whole page shows`() {
         val text = "Eine Zeile Text im Garten\n".repeat(8_000)
         composeRule.setContent { MkDocsEditorTheme { KeptTextsContent(listOf(KeptText("page", text, keptAt = 1)), onCopy = {}, onShare = {}) } }

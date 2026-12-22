@@ -438,7 +438,7 @@ internal class CodeEditorViewModel @Inject constructor(
                         isDocumentDeletedOnServer = state.deletedOnServer,
                         isNoOfflineVersionVisible = state.noOfflineVersion,
                         isTooLargeForServer = state.tooLargeForServer,
-                        keptTextCount = state.keptTextCount,
+                        hasKeptText = state.hasKeptText,
                         isKeptOfDamagedCopy = state.keptOfDamagedCopy,
                         keptTypedAt = state.keptTypedAt,
                         isCopyNotReadable = state.copyNotReadable,
@@ -841,7 +841,12 @@ internal class CodeEditorViewModel @Inject constructor(
                 is UiEvent.ShowKeptTextClicked -> showKeptTexts()
                 is UiEvent.CopyKeptTextClicked -> copyKeptText(event.text)
                 is UiEvent.ShareKeptTextsClicked -> shareTexts(session.keptTexts(), R.string.kept_text_share_failed)
-                is UiEvent.DiscardKeptTextConfirmed -> session.discardKeptTexts()
+                // read now: the banner can be from before another one was found
+                is UiEvent.DiscardKeptTextClicked -> session.keptTexts().takeIf { it.isNotEmpty() }?.let { showDialog(DialogState.DiscardKeptTexts(it)) }
+                is UiEvent.DiscardKeptTextConfirmed -> {
+                    dismissCurrentDialog()
+                    session.discardKeptTexts(event.texts)
+                }
                 // the view sheet stays open, the editor behind it shows each change
                 is UiEvent.CursorColorChosen -> localCursorColor.set(event.color)
                 is UiEvent.AuthorHighlightChosen -> preferencesHolder.editorAuthorHighlightPreference.persistValue(event.mode.value)
@@ -1838,7 +1843,7 @@ internal class CodeEditorViewModel @Inject constructor(
         /** the server does not take the changes of the local copy, see [DocumentSession.State.tooLargeForServer] */
         val isTooLargeForServer: Boolean = false,
         /** see [DocumentSession.State.hasKeptText] */
-        val keptTextCount: Int = 0,
+        val hasKeptText: Boolean = false,
         /** see [DocumentSession.State.keptOfDamagedCopy] */
         val isKeptOfDamagedCopy: Boolean = false,
         /** see [DocumentSession.State.keptTypedAt] */
@@ -1952,7 +1957,9 @@ internal class CodeEditorViewModel @Inject constructor(
         data object ShowKeptTextClicked : UiEvent()
         data class CopyKeptTextClicked(val text: KeptText) : UiEvent()
         data object ShareKeptTextsClicked : UiEvent()
-        data object DiscardKeptTextConfirmed : UiEvent()
+        data object DiscardKeptTextClicked : UiEvent()
+        /** @param texts those the question was about */
+        data class DiscardKeptTextConfirmed(val texts: List<KeptText>) : UiEvent()
 
         /** @param color `#rrggbb`, null for the color of the account */
         data class CursorColorChosen(val color: String?) : UiEvent()
@@ -2083,6 +2090,9 @@ internal class CodeEditorViewModel @Inject constructor(
 
         /** @param texts what the device kept for the page, the newest first */
         data class KeptTexts(val texts: List<KeptText>) : DialogState
+
+        /** whether to delete these [texts] the device kept for the page */
+        data class DiscardKeptTexts(val texts: List<KeptText>) : DialogState
 
         /** who last changed a block of lines, and when */
         data class LineAuthor(val block: BlameBlockModel) : DialogState

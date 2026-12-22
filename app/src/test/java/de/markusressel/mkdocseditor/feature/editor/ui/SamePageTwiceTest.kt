@@ -10,6 +10,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.PageKind
 import de.markusressel.mkdocseditor.feature.uploads.data.PageState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocsrestclient.sync.automerge.KeptText
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import de.markusressel.mkdocseditor.feature.uploads.domain.DiscardOutcome
 import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageRecords
@@ -334,7 +335,7 @@ class SamePageTwiceTest {
             }
 
         override fun keptTexts(documentId: String) = app.store.keptTexts(documentId)
-        override fun discardKeptTexts(documentId: String) = app.store.discardKeptTexts(documentId)
+        override fun discardKeptTexts(documentId: String, texts: List<KeptText>) = app.store.discardKeptTexts(documentId, texts)
         override suspend fun loadDocument(documentId: String, onCached: (CachedDocument?) -> Unit): DocumentLoad {
             app.answers?.let {
                 it.await()
