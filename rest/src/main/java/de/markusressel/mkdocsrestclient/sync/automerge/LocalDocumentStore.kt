@@ -101,6 +101,9 @@ class KeptText(
     val ofDamagedCopy: Boolean = false,
     val typedAt: Long? = null,
 ) {
+    /** when the user typed it, as far as that is known: a text is kept soon after it, unless it has a [typedAt] */
+    val writtenAt: Long get() = typedAt ?: keptAt
+
     // a whole page does not belong in a log
     override fun toString() = "KeptText($documentId, ${text.length} characters, $keptAt)"
 }
