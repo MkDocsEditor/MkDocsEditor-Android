@@ -26,6 +26,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -54,6 +55,9 @@ private const val INDICATOR_DELAY_MS = 2_000L
  * but one that hangs, or a proxy in front of it, only fails after the timeouts: the websocket upgrade gives up after 15 s.
  */
 internal const val OPENING_TIMEOUT_MS = 3_000L
+
+/** how long after the last typing the text is stored */
+internal const val STORE_TEXT_DELAY_MS = 2_000L
 
 /**
  * what the database knows about a document
@@ -371,6 +375,9 @@ internal class DocumentSession(
     /** the page that could not get its new id: only the user tries again */
     private var renewalFailedOf: String? = null
 
+    /** stores the text some time after the user typed, see [onTyped] */
+    private var storeJob: Job? = null
+
     /** grows to open the same document again */
     private val reopenings = MutableStateFlow(0)
 
@@ -450,6 +457,7 @@ internal class DocumentSession(
         localPageJob?.cancel()
         leavingDocument = false
         if (documentId != null) scope.launch { host.loadWikiTree(documentId) }
+        storeTyped()
         syncedDocument?.shutdown()
         // nothing may reach the old document while the next one loads
         syncedDocument = null
@@ -639,6 +647,7 @@ internal class DocumentSession(
     /** Ends the document of this session. Its copy is written, and nobody but the session wrote to it before. */
     private fun leaveDocument() {
         leavingDocument = true
+        storeJob?.cancel()
         openingTimeout?.cancel()
         syncedDocument?.shutdown()
         syncedDocument = null
@@ -887,8 +896,37 @@ internal class DocumentSession(
         return document.persistNow() || !document.hasUnsyncedChanges
     }
 
+    /** The user typed. The text is stored besides the copy, for the case that the copy can't be read later. */
+    fun onTyped() {
+        storeJob?.cancel()
+        storeJob = scope.launch {
+            delay(STORE_TEXT_DELAY_MS)
+            storeTyped()
+        }
+    }
+
+    /** Stores the text now if the server does not have all of it. Outlives [scope]. */
+    fun storeTyped() {
+        val typed = storeJob ?: return
+        storeJob = null
+        val documentId = syncedDocument?.documentId ?: return
+        val wiki = wiki ?: return
+        if (!localCopyAvailable.value || syncedDocument?.hasUnsyncedChanges != true) return
+        val shown = text.text
+        scope.launch(NonCancellable) {
+            try {
+                wiki.localPages.storeText(documentId, shown)
+            } catch (e: Exception) {
+                // the copy has it
+                Timber.e(e) { "Could not store the text of $documentId" }
+            }
+        }
+        typed.cancel()
+    }
+
     fun close() {
         localPageJob?.cancel()
+        storeTyped()
         syncedDocument?.shutdown()
         environment.onDocumentOpen(null, null)
     }

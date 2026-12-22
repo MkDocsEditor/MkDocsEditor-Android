@@ -678,6 +678,17 @@ internal class LocalPages(
         }
     }
 
+    /**
+     * Keeps the text an editor shows, in case the copy can't be read later. Not of a page that was given up or has another
+     * id by now: its text must not come back.
+     */
+    fun storeText(id: String, text: String) {
+        synchronized(lock) {
+            if (get(id) == null && pages.documents.findById(id) == null) return
+            pages.contents.insertOrUpdate(documentId = id, text = text)
+        }
+    }
+
     private fun takeText(id: String, text: String) {
         val copy = load(id) ?: return
         if (textOf(copy) == text) return

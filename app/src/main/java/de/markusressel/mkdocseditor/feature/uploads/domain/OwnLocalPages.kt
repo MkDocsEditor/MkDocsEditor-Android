@@ -70,6 +70,9 @@ internal interface LocalPageRecords {
      */
     suspend fun renew(id: String, typed: String?): String
 
+    /** keeps the text the editor shows, see [LocalPages.storeText] */
+    suspend fun storeText(id: String, text: String)
+
     /**
      * The server said that it does not have the page any more; the editor wrote its copy before
      *
@@ -143,6 +146,8 @@ internal class OwnLocalPages @Inject constructor(
             scheduler.sendNow()
             return newId
         }
+
+        override suspend fun storeText(id: String, text: String) = withContext(NonCancellable + Dispatchers.IO) { local.storeText(id, text) }
 
         override suspend fun onDeletedOnServer(id: String, text: String?) = withContext(Dispatchers.IO) { local.onDeletedOnServer(id, text) }
 

@@ -332,6 +332,7 @@ internal class CodeEditorViewModel @Inject constructor(
         },
         onEdited = { saveEditorState() },
         onLocalEdit = {
+            session.onTyped()
             // the user has started on their own work
             if (uiState.value.following != null) stopFollowing()
         },
@@ -1434,6 +1435,7 @@ internal class CodeEditorViewModel @Inject constructor(
      */
     internal fun onStop() {
         session.persist()
+        session.storeTyped()
         // also when the app goes to the background, which may be the last the app hears of it
         rememberModeOnLeave()
     }

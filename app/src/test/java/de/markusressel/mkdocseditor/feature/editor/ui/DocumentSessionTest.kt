@@ -213,6 +213,13 @@ class DocumentSessionTest {
 
         val typed = mutableListOf<String?>()
 
+        /** the texts stored besides the copies */
+        val stored = mutableListOf<Pair<String, String>>()
+
+        override suspend fun storeText(id: String, text: String) {
+            stored += id to text
+        }
+
         override suspend fun renew(id: String, typed: String?): String {
             calls += "renew $id"
             this.typed += typed
@@ -316,6 +323,14 @@ class DocumentSessionTest {
         val document get() = environment.documents.last()
         val fieldText get() = text.text
         val state get() = session.state.value
+    }
+
+    /** the user types */
+    private fun Fixture.type(text: String) {
+        document.text = text
+        document.hasUnsyncedChanges = true
+        this.text.onTextReplaced()
+        session.onTyped()
     }
 
     private fun test(block: suspend TestScope.(Fixture) -> Unit) = runTest(UnconfinedTestDispatcher()) {
@@ -1211,6 +1226,49 @@ class DocumentSessionTest {
         f.document.listener.onConnectionStatusChanged(false, 401)
         advanceUntilIdle()
         assertTrue(f.session.isSignedOut.value)
+    }
+
+    @Test
+    fun `typed text is stored besides the copy after a while, and at once when the editor stops or closes`() = test { f ->
+        val stored = f.environment.localPages.stored
+        f.environment.localCopyText = "my text"
+        f.open()
+        f.session.storeTyped()
+        advanceUntilIdle()
+        assertEquals(emptyList(), stored, "nothing was typed")
+
+        f.type("a")
+        f.type("ab")
+        advanceTimeBy(STORE_TEXT_DELAY_MS - 1)
+        assertEquals(emptyList(), stored)
+        advanceTimeBy(2)
+        assertEquals(listOf("page" to "ab"), stored)
+
+        f.type("abc")
+        f.session.storeTyped()
+        assertEquals("page" to "abc", stored.last())
+
+        f.type("abcd")
+        f.session.setDocument("other")
+        assertEquals("page" to "abcd", stored.last())
+
+        f.type("other text")
+        f.session.close()
+        advanceUntilIdle()
+        assertEquals("other" to "other text", stored.last())
+        assertEquals(4, stored.size)
+    }
+
+    @Test
+    fun `the text of a page the user gave up is not stored again`() = test { f ->
+        f.environment.localPages.put(localPage("page"))
+        f.environment.localCopyText = "my text"
+        f.open()
+        f.type("my text, typed")
+        f.session.discardLocalPage()
+        f.session.close()
+        advanceUntilIdle()
+        assertEquals(emptyList(), f.environment.localPages.stored)
     }
 
     private companion object {

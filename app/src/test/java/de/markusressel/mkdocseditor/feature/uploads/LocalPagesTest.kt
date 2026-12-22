@@ -1326,4 +1326,16 @@ class LocalPagesTest {
         assertEquals(2, api.registrations.size)
         assertTrue(ids.all { local.get(it)!!.sent })
     }
+
+    @Test
+    fun `the text of a page that is gone or has another id is not stored again`() {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        local.reject(page, ReservationReason.ID_EXISTS, null)
+        val renewed = local.renew(page)
+        local.storeText(page, "late")
+        assertNull(pages.contents.findByDocumentId(page))
+        assertTrue(local.discard(renewed))
+        local.storeText(renewed, "late")
+        assertNull(pages.contents.findByDocumentId(renewed))
+    }
 }
