@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -34,6 +35,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -83,6 +85,8 @@ import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.UiEven
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.UiState
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.UsedBy
 import de.markusressel.mkdocseditor.feature.theme.MkDocsEditorTheme
+import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFile
+import de.markusressel.mkdocseditor.feature.uploads.domain.PendingState
 import de.markusressel.mkdocseditor.util.compose.CombinedPreview
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -127,9 +131,10 @@ private fun FoundResource(found: ResourceLookup.Found, uiState: UiState, onUiEve
     val pdf = (uiState.preview as? Preview.Pdf)?.let { rememberPdfDocument(it.file) }
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         item(key = "header") { Header(found) }
-        item(key = "actions") { Actions(onUiEvent) }
+        uiState.replacement?.let { item(key = "replacement") { Replacement(it, onUiEvent, Modifier.padding(horizontal = 4.dp)) } }
+        item(key = "actions") { Actions(onUiEvent, uiState.replacing) }
         preview(resource, uiState, pdf)
-        item(key = "facts") { Facts(found) }
+        item(key = "facts") { Facts(found, uiState.replacement) }
         usedBy(uiState.usedBy, onUiEvent)
     }
 }
@@ -151,7 +156,7 @@ private fun Header(found: ResourceLookup.Found) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Actions(onUiEvent: (UiEvent) -> Unit, withOpen: Boolean = true) {
+private fun Actions(onUiEvent: (UiEvent) -> Unit, replacing: Boolean, withOpen: Boolean = true) {
     FlowRow(
         modifier = Modifier.padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -167,6 +172,9 @@ private fun Actions(onUiEvent: (UiEvent) -> Unit, withOpen: Boolean = true) {
         Action(Icons.AutoMirrored.Outlined.DriveFileMove, R.string.item_action_move, "resource-move") {
             onUiEvent(UiEvent.ActionClicked(ItemAction.Move))
         }
+        Action(Icons.Outlined.UploadFile, R.string.resource_replace, "resource-replace", enabled = !replacing) {
+            onUiEvent(UiEvent.ReplaceClicked)
+        }
         Action(Icons.Outlined.Delete, R.string.item_action_delete, "resource-delete", destructive = true) {
             onUiEvent(UiEvent.ActionClicked(ItemAction.Delete))
         }
@@ -174,9 +182,10 @@ private fun Actions(onUiEvent: (UiEvent) -> Unit, withOpen: Boolean = true) {
 }
 
 @Composable
-private fun Action(icon: ImageVector, text: Int, tag: String, destructive: Boolean = false, onClick: () -> Unit) {
+private fun Action(icon: ImageVector, text: Int, tag: String, destructive: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     OutlinedButton(
         onClick = onClick,
+        enabled = enabled,
         modifier = Modifier.testTag(tag),
         colors = if (destructive) {
             ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
@@ -186,6 +195,26 @@ private fun Action(icon: ImageVector, text: Int, tag: String, destructive: Boole
     ) {
         Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
         Text(stringResource(text), modifier = Modifier.padding(start = 8.dp))
+    }
+}
+
+/** the page shows a new version that is only on this device yet */
+@Composable
+private fun Replacement(replacement: PendingFile, onUiEvent: (UiEvent) -> Unit, modifier: Modifier = Modifier) {
+    val failed = replacement.state == PendingState.Failed
+    Surface(
+        modifier = modifier.padding(12.dp).testTag("resource-replacement"),
+        shape = MaterialTheme.shapes.medium,
+        color = if (failed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer,
+    ) {
+        Row(modifier = Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(if (failed) R.string.resource_replacement_failed else R.string.resource_replacement_waiting),
+                modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            TextButton(onClick = { onUiEvent(UiEvent.UploadsClicked) }) { Text(stringResource(R.string.uploads_action)) }
+        }
     }
 }
 
@@ -285,6 +314,7 @@ private fun VisualPage(
         if (!fullScreen) content(Modifier.fillMaxSize(), reset)
         Column(modifier = Modifier.align(Alignment.TopStart).fillMaxWidth()) {
             uiState.previewProgress?.let { TransferProgressBar(progress = it, onCancel = null) }
+            uiState.replacement?.let { Replacement(it, onUiEvent) }
             uiState.failedUpdate?.let { failure ->
                 Surface(
                     modifier = Modifier.padding(12.dp),
@@ -334,7 +364,7 @@ private fun VisualPage(
         )
     }
     if (detailsShown) {
-        Details(found, uiState.usedBy, kind, onDismiss = { detailsShown = false }) { event ->
+        Details(found, uiState, kind, onDismiss = { detailsShown = false }) { event ->
             // the dialogs and the editor open over the page, not over the sheet
             detailsShown = false
             onUiEvent(event)
@@ -364,7 +394,13 @@ private fun ToolbarButton(icon: ImageVector, text: Int, tag: String, onClick: ()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Details(found: ResourceLookup.Found, usedBy: UsedBy, kind: VisualKind, onDismiss: () -> Unit, onUiEvent: (UiEvent) -> Unit) {
+private fun Details(
+    found: ResourceLookup.Found,
+    uiState: UiState,
+    kind: VisualKind,
+    onDismiss: () -> Unit,
+    onUiEvent: (UiEvent) -> Unit,
+) {
     // the rows of the facts and of what uses the file have the surface color
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -373,7 +409,7 @@ private fun Details(found: ResourceLookup.Found, usedBy: UsedBy, kind: VisualKin
     ) {
         LazyColumn {
             item(key = "header") { Header(found) }
-            item(key = "actions") { Actions(onUiEvent, withOpen = false) }
+            item(key = "actions") { Actions(onUiEvent, uiState.replacing, withOpen = false) }
             item(key = "gestures") {
                 Text(
                     text = stringResource(kind.gestures),
@@ -382,20 +418,21 @@ private fun Details(found: ResourceLookup.Found, usedBy: UsedBy, kind: VisualKin
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            item(key = "facts") { Facts(found) }
-            usedBy(usedBy, onUiEvent)
+            item(key = "facts") { Facts(found, uiState.replacement) }
+            usedBy(uiState.usedBy, onUiEvent)
         }
     }
 }
 
+/** @param replacement the new version the page shows; the date is that of the version on the server */
 @Composable
-private fun Facts(found: ResourceLookup.Found) {
+private fun Facts(found: ResourceLookup.Found, replacement: PendingFile?) {
     val context = LocalContext.current
     val resource = found.resource
     Column(modifier = Modifier.padding(top = 8.dp)) {
         Fact(R.string.resource_kind, stringResource(kindLabel(resource)))
-        Fact(R.string.resource_size, Formatter.formatFileSize(context, resource.filesize))
-        if (resource.modtime.time > 0) {
+        Fact(R.string.resource_size, Formatter.formatFileSize(context, replacement?.size ?: resource.filesize))
+        if (replacement == null && resource.modtime.time > 0) {
             val date = DateFormat.getMediumDateFormat(context).format(resource.modtime) + " " +
                 DateFormat.getTimeFormat(context).format(resource.modtime)
             Fact(R.string.resource_modified, date)

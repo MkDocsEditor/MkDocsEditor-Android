@@ -3,10 +3,13 @@ package de.markusressel.mkdocseditor.feature.resource
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTreeTest.Companion.res
 import de.markusressel.mkdocseditor.feature.model.domain.ServerModel
 import de.markusressel.mkdocseditor.feature.model.domain.StlMesh
+import de.markusressel.mkdocseditor.feature.resource.domain.PreviewKind
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourcePreviews
 import de.markusressel.mkdocseditor.feature.resource.ui.UPDATE_RETRY_MS
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.Preview
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.UiState
+import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFile
+import de.markusressel.mkdocseditor.feature.uploads.domain.PendingState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -15,6 +18,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import java.io.File
 import java.io.IOException
 import java.nio.file.Path
 import java.util.Date
@@ -38,6 +42,8 @@ class ResourcePreviewsTest {
     private var online = true
     private var serverModel: () -> ServerModel = { ServerModel.Failed }
     private var serverLoads = 0
+    private val kept = mutableListOf<String>()
+    private val kinds = mutableListOf<PreviewKind>()
 
     private fun TestScope.previews() = ResourcePreviews(
         state = state,
@@ -51,8 +57,8 @@ class ResourcePreviewsTest {
             }
         },
         loadServerModel = { serverLoads++; serverModel() },
-        onDownloaded = { _, _ -> },
-        read = { _, path -> versions.getValue(path.toString().toLong())() },
+        onDownloaded = { resource, _ -> kept += resource.id },
+        read = { kind, path -> kinds += kind; versions.getValue(path.fileName.toString().toLong())() },
         ioDispatcher = StandardTestDispatcher(testScheduler),
     )
 
@@ -176,5 +182,38 @@ class ResourcePreviewsTest {
         runCurrent()
         assertSame(mesh, (state.value.preview as Preview.Model).mesh)
         assertNull(state.value.failedUpdate)
+    }
+
+    private fun staged(id: String, bytes: String) = PendingFile(
+        reservationId = id, path = "x", own = true, state = PendingState.Waiting, size = 1, received = 0, mimeType = null, file = File(bytes),
+    )
+
+    @Test
+    fun `a new version that waits on this device shows from its bytes, then the file of the server again`() = runTest {
+        val old = mesh()
+        val mine = mesh()
+        versions[0] = { Preview.Model(old) }
+        versions[7] = { Preview.Model(mine) }
+        val file = MutableStateFlow(stl)
+        follow(file)
+
+        file.value = stl.copy(pending = staged("a", "staged/7"))
+        runCurrent()
+        assertSame(mine, (state.value.preview as Preview.Model).mesh)
+        assertEquals(listOf(0L), downloads)
+        assertEquals(listOf("r1"), kept, "the staged bytes go, no other app may keep their path")
+
+        file.value = stl
+        runCurrent()
+        assertSame(old, (state.value.preview as Preview.Model).mesh)
+    }
+
+    @Test
+    fun `a new version of an OpenSCAD file shows its source, the server renders only what it has`() = runTest {
+        versions[7] = { Preview.None }
+        follow(MutableStateFlow(res("r2", "halter.scad").copy(pending = staged("a", "staged/7"))))
+
+        assertEquals(0, serverLoads)
+        assertEquals(listOf(PreviewKind.Text), kinds)
     }
 }

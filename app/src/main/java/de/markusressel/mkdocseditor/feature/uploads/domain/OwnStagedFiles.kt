@@ -1,6 +1,5 @@
 package de.markusressel.mkdocseditor.feature.uploads.domain
 
-import com.github.ajalt.timberkt.Timber
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
@@ -38,7 +37,7 @@ internal class OwnStagedFiles(
     }
 
     /**
-     * The user tries a rejected file again. The server rejects `changed` and `foreign-reservation` for the same
+     * The user tries a rejected file again. The server rejects `changed`, `foreign-reservation` and `id-exists` for the same
      * reservation id every time, so such a file registers under a new one; an own old reservation is given up.
      */
     suspend fun retry(reservationId: String) {
@@ -49,7 +48,7 @@ internal class OwnStagedFiles(
             val newId = newReservationId()
             withContext(Dispatchers.IO) { store.update(reservationId) { it.retried().withNewReservation(newId) } } ?: return
             // a reservation of another account can't be cancelled, and is none of ours to give up
-            if (current.reason == ReservationReason.CHANGED) target.cancelOnServer(reservationId)
+            if (current.reason == ReservationReason.CHANGED) target.api.tryCancel(reservationId)
         } else {
             withContext(Dispatchers.IO) { store.update(reservationId) { it.retried() } } ?: return
         }
@@ -68,20 +67,10 @@ internal class OwnStagedFiles(
      * is told too, so the registration no longer counts towards its limits and no longer shows as failed to others.
      */
     suspend fun discard(reservationId: String) {
-        val target = target() ?: return
-        withContext(Dispatchers.IO) { target.store.remove(reservationId) } ?: return
-        target.cancelOnServer(reservationId)
-    }
-
-    /** best effort: offline the registration stays on the server until it expires */
-    private suspend fun UploadTarget.cancelOnServer(reservationId: String) {
-        api.cancelReservation(reservationId).fold(
-            success = { },
-            failure = { error -> Timber.w(error) { "Could not cancel the reservation $reservationId on the server" } },
-        )
+        target()?.discard(reservationId)
     }
 
     private companion object {
-        val NEEDS_NEW_ID = setOf(ReservationReason.CHANGED, ReservationReason.FOREIGN_RESERVATION)
+        val NEEDS_NEW_ID = setOf(ReservationReason.CHANGED, ReservationReason.FOREIGN_RESERVATION, ReservationReason.ID_EXISTS)
     }
 }

@@ -1,5 +1,10 @@
 package de.markusressel.mkdocseditor.feature.uploads
 
+import de.markusressel.mkdocsrestclient.reservation.ReservationReason
+import de.markusressel.mkdocsrestclient.reservation.KeptBothModel
+import de.markusressel.mkdocsrestclient.history.HistoryAuthorModel
+import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceTarget
+import de.markusressel.mkdocseditor.feature.uploads.data.KeptVersion
 import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
@@ -39,9 +44,10 @@ class PendingRegistrationsTest {
         store.close()
     }
 
-    private fun targetOf(owner: UploadOwner) = UploadTarget(owner, store, api, completion = { upload, resource ->
+    private fun targetOf(owner: UploadOwner) = UploadTarget(owner, store, api, completion = { upload, resource, _ ->
         completed += upload to resource
         store.remove(upload.reservationId)
+        true
     })
 
     private fun gate(scope: CoroutineScope) = PendingRegistrations(
@@ -297,7 +303,7 @@ class PendingRegistrationsTest {
         stage("lost")
         var now = 1_000L
         api.dropResults = setOf("lost")
-        val gate = PendingRegistrations({ UploadTarget(it, store, api, { _, _ -> }) }, backgroundScope, device = { null }, clock = { now }, io = coroutineContext[kotlinx.coroutines.CoroutineDispatcher]!!)
+        val gate = PendingRegistrations({ UploadTarget(it, store, api, { _, _, _ -> true }) }, backgroundScope, device = { null }, clock = { now }, io = coroutineContext[kotlinx.coroutines.CoroutineDispatcher]!!)
 
         gate.awaitRegistered(owner)
 
@@ -418,5 +424,38 @@ class PendingRegistrationsTest {
 
         assertEquals(listOf(100, 50), api.registrations.map { it.size })
         assertTrue(store.all.all { it.state == StagedState.Registered })
+    }
+
+    @Test
+    fun `a replace names the version it replaces, and learns that both versions are kept`() = runTest {
+        stage("a")
+        store.update("a") { it.copy(replace = ReplaceTarget("r1", "base"), documents = emptyList()) }
+        val kept = KeptBothModel("r1", "bilder/a.jpg", "theirs", 5, java.util.Date(6), HistoryAuthorModel(name = "bob", email = "", displayName = "Bob"))
+        api.register = { item ->
+            ReservationResultModel(item.reservationId, ReservationState.REGISTERED, path = "bilder/a-2.jpg", id = "2", keptBoth = kept)
+        }
+
+        gate(backgroundScope).awaitRegistered(owner)
+
+        val item = api.registrations.single().single()
+        assertEquals("replace", item.mode)
+        assertEquals("base", item.base?.sha256)
+        assertEquals("bilder/a.jpg", item.path)
+        val upload = store.get("a")!!
+        assertEquals(KeptVersion("r1", "bilder/a.jpg", "theirs", 5, 6, "Bob"), upload.keptBoth)
+        assertEquals(false, upload.replacesInPlace)
+    }
+
+    @Test
+    fun `a file the server could not store for now registers again later on its own`() = runTest {
+        stage("a")
+        api.register = { ReservationResultModel(it.reservationId, ReservationState.REJECTED, reason = ReservationReason.INTERNAL) }
+
+        gate(backgroundScope).awaitRegistered(owner)
+
+        val upload = store.get("a")!!
+        assertEquals(StagedState.Staged, upload.state)
+        assertEquals(1, upload.failures)
+        assertEquals(false, upload.needsUser)
     }
 }

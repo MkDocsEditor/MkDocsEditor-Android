@@ -133,6 +133,8 @@ internal class EditorResources @Inject constructor(
                 val still = runBlocking { printPictures?.still(resource) ?: modelStills.get(resource) } ?: return null
                 return WebResourceResponse("image/png", null, still.inputStream())
             }
+            // the new version of the file staged on this device, already before the server has it
+            pending.value.firstOrNull { it.replaces == resource.id }?.let { return loadPending(it) }
             printPictures?.let { pictures ->
                 val picture = runBlocking { pictures.image(resource) } ?: return null
                 return WebResourceResponse(picture.mimeType ?: mimeTypeOf(resource.name), null, picture.bytes.inputStream())
@@ -213,4 +215,4 @@ internal fun resourceVersionsOf(tree: WikiTree?): Set<String> {
 
 /** the files on their way to the server as the preview shows them: a new key when one shows differently */
 private fun pendingKeysOf(pending: List<PendingFile>): Set<String> =
-    pending.mapTo(HashSet()) { "${it.path} ${it.own} ${it.state} ${((it.progress ?: 0f) * 10).toInt()}" }
+    pending.mapTo(HashSet()) { "${it.path} ${it.own} ${it.state} ${((it.progress ?: 0f) * 10).toInt()} ${it.replaces?.let { _ -> it.reservationId }}" }

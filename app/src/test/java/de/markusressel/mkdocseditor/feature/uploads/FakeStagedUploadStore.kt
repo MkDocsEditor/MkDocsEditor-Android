@@ -1,10 +1,13 @@
 package de.markusressel.mkdocseditor.feature.uploads
 
+import de.markusressel.mkdocseditor.feature.uploads.data.AddedReplace
 import de.markusressel.mkdocseditor.feature.uploads.data.PendingBlob
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedBlobStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.feature.uploads.data.replacesOf
+import de.markusressel.mkdocseditor.feature.uploads.data.sameReplaces
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
@@ -42,6 +45,40 @@ internal class FakeStagedUploadStore : StagedUploadStore {
         val staged = upload.copy(sha256 = pending.blob.sha256, size = pending.blob.size)
         add(staged, pending)
         return staged
+    }
+
+    /** bytes a notice keeps; [releaseBytes] deletes them */
+    val released = mutableListOf<String>()
+
+    /** called at the start of the next [addReplace]: something happens to the files meanwhile */
+    var beforeAddReplace: (() -> Unit)? = null
+
+    /** thrown by the next [addReplace], after its last change: everything is rolled back */
+    var failAddReplace: Exception? = null
+
+    override fun addReplace(upload: StagedUpload, bytes: PendingBlob?, earlier: List<StagedUpload>, alongside: () -> Unit): AddedReplace {
+        beforeAddReplace?.let { beforeAddReplace = null; it() }
+        if (!ofOwner(upload.owner).replacesOf(upload.replace!!.id).sameReplaces(earlier)) return AddedReplace.EarlierChanged
+        if (bytes != null) blobs.commit(bytes) else if (keptBytes(upload.sha256) == null) return AddedReplace.BytesGone
+        failAddReplace?.let { failAddReplace = null; throw it }
+        // in one change, as in one transaction
+        uploads.update { list -> list.filterNot { old -> earlier.any { it.reservationId == old.reservationId } } + upload }
+        alongside()
+        earlier.forEach { releaseBytes(it.sha256) }
+        return AddedReplace.Added
+    }
+
+    override fun unlessReplaced(owner: UploadOwner, resourceId: String, change: () -> Unit): Boolean {
+        val replaced = ofOwner(owner).any { it.replace?.id == resourceId }
+        if (!replaced) change()
+        return !replaced
+    }
+
+    override fun keptBytes(sha256: String): File? = blobs.file(sha256).takeIf { it.isFile }
+
+    override fun releaseBytes(sha256: String) {
+        released += sha256
+        if (uploads.value.none { it.sha256 == sha256 }) blobs.delete(sha256)
     }
 
     override fun update(reservationId: String, change: (StagedUpload) -> StagedUpload): StagedUpload? {

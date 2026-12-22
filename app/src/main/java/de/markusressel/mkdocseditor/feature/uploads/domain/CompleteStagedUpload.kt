@@ -23,23 +23,30 @@ internal class CompleteStagedUpload(
     private val keepFile: (id: String, modtime: Date, name: String, file: File) -> Unit,
     /** keeps the bytes for the preview */
     private val keepPreview: (id: String, modtime: Date, bytes: ByteArray) -> Unit,
+    /** what a replace did, see [ReplaceOutcomes]; false when that can not be told yet */
+    private val onReplaced: suspend (StagedUpload, ResourceModel?) -> Boolean,
 ) : UploadCompletion {
 
     /** @param files where [store]'s server and account keep their files */
-    constructor(store: StagedUploadStore, files: ResourceFiles, previewFileCache: PreviewFileCache) : this(
+    constructor(store: StagedUploadStore, files: ResourceFiles, previewFileCache: PreviewFileCache, replaceOutcomes: ReplaceOutcomes) : this(
         store = store,
         keepFile = { id, modtime, name, file ->
             // the page shows it right away
             files.copy(id, modtime, ResourceVariant.Original(name), file, shown = System.currentTimeMillis())
         },
         keepPreview = { id, modtime, bytes -> previewFileCache.put(files, id, modtime, bytes) },
+        onReplaced = replaceOutcomes::onDone,
     )
 
-    override suspend fun complete(upload: StagedUpload, resource: ResourceModel?) {
+    override suspend fun complete(upload: StagedUpload, resource: ResourceModel?, justCreated: Boolean): Boolean {
+        // before the staged file goes: its notice keeps the bytes
+        if (upload.replace != null && !onReplaced(upload, resource)) return false
         withContext(Dispatchers.IO) {
-            if (resource != null) seedCaches(upload, resource)
+            // a repeated answer names the file as it is now, which can be a newer version of someone else
+            if (resource != null && justCreated) seedCaches(upload, resource)
             store.remove(upload.reservationId)
         }
+        return true
     }
 
     private fun seedCaches(upload: StagedUpload, resource: ResourceModel) {

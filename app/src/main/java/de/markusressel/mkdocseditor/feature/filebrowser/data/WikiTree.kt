@@ -225,7 +225,8 @@ private const val REQUESTED_ID_SUFFIX = ":requested"
  */
 internal fun WikiTree.withPending(pending: List<PendingFile>): WikiTree {
     if (pending.isEmpty()) return this
-    val entries = pending.flatMap { file ->
+    // a new version of a file the tree has is no other file, also when that file moved
+    val entries = pending.filter { file -> file.replaces?.let(::resourceById) == null }.flatMap { file ->
         listOfNotNull(
             Triple(file.path, PENDING_ID_PREFIX + file.reservationId, file),
             file.requestedPath?.takeIf { it != file.path }

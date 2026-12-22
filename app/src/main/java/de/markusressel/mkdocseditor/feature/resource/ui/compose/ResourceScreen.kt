@@ -1,6 +1,9 @@
 package de.markusressel.mkdocseditor.feature.resource.ui.compose
 
+import android.content.ActivityNotFoundException
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -15,6 +18,7 @@ import cafe.adriel.voyager.core.screen.uniqueScreenKey
 import cafe.adriel.voyager.hilt.getViewModel
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
+import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.CodeEditorScreen
 import de.markusressel.mkdocseditor.feature.main.data.rememberMainNavigationRequests
 import de.markusressel.mkdocseditor.feature.main.data.upToFolder
@@ -22,6 +26,8 @@ import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.ItemDi
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.ResourceEvent
 import de.markusressel.mkdocseditor.feature.resource.ui.ResourceViewModel.UiEvent
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.UploadsScreen
+import timber.log.Timber
 
 /**
  * The page of a file of the wiki, like the one of the web client: preview, facts, what uses it, and what can be done with
@@ -55,11 +61,23 @@ data class ResourceScreen(val resourceId: String) : Screen {
             lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.followTreeChanges() }
         }
 
+        // the contract takes the type with each launch
+        val replacementPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri != null) viewModel.onUiEvent(UiEvent.ReplacementChosen(uri))
+        }
+
         LaunchedEffect(viewModel) {
             viewModel.events.collect { event ->
                 when (event) {
                     is ResourceEvent.OpenDocument -> navigator.push(CodeEditorScreen(documentId = event.documentId))
                     is ResourceEvent.Toast -> Toast.makeText(context, event.text, Toast.LENGTH_SHORT).show()
+                    is ResourceEvent.PickReplacement -> try {
+                        replacementPicker.launch(event.mimeType)
+                    } catch (e: ActivityNotFoundException) {
+                        Timber.w(e, "No app to pick a file with")
+                        Toast.makeText(context, R.string.resource_no_app, Toast.LENGTH_SHORT).show()
+                    }
+                    ResourceEvent.OpenUploads -> navigator.push(UploadsScreen)
                     ResourceEvent.Close -> navigator.pop()
                 }
             }

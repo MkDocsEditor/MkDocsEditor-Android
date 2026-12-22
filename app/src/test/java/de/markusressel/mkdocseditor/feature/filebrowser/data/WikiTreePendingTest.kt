@@ -73,4 +73,15 @@ class WikiTreePendingTest {
 
         assertEquals(plain, merged)
     }
+
+    @Test
+    fun `a new version of a file does not show next to it, also when the file moved meanwhile`() {
+        val replace = pending("garten/Beet.jpg", own = true).copy(replaces = "beet")
+
+        assertEquals(listOf("Beet.jpg"), tree.withPending(listOf(replace)).root.subsections.single().resources.map { it.name })
+        assertEquals(
+            listOf("Beet.jpg"),
+            tree.withPending(listOf(replace.copy(path = "garten/alt.jpg"))).root.subsections.single().resources.map { it.name },
+        )
+    }
 }

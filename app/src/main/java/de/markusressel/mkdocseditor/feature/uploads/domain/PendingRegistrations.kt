@@ -3,11 +3,13 @@ package de.markusressel.mkdocseditor.feature.uploads.domain
 import com.github.ajalt.timberkt.Timber
 import com.github.kittinunf.fuel.core.FuelError
 import com.github.kittinunf.result.Result
+import de.markusressel.mkdocseditor.feature.uploads.data.KeptVersion
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocsrestclient.reference.ApiErrorModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationApi
+import de.markusressel.mkdocsrestclient.reservation.ReservationBaseModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationDocumentModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationItemModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
@@ -44,7 +46,12 @@ internal sealed interface RegistrationOutcome {
 
 /** what happens to a file the server has: its bytes go into the caches under the final id, then it is dropped */
 internal fun interface UploadCompletion {
-    suspend fun complete(upload: StagedUpload, resource: ResourceModel?)
+    /**
+     * @param justCreated the server created [resource] with these bytes right now; otherwise it was there before, and may
+     * be another version by now
+     * @return false when it could not be finished now: the file stays, and is completed at a later try
+     */
+    suspend fun complete(upload: StagedUpload, resource: ResourceModel?, justCreated: Boolean): Boolean
 }
 
 /**
@@ -214,11 +221,14 @@ internal class PendingRegistrations(
                     Timber.w { "${sent.reservationId} is done with bytes it no longer has" }
                     return
                 }
-                completion.complete(current, result.resource)
+                if (!completion.complete(current.withReplaceOutcome(result), result.resource, justCreated = false)) {
+                    store.update(sent.reservationId) { it.failed(clock()) }
+                }
             }
 
             ReservationState.REGISTERED -> store.update(sent.reservationId) { current ->
-                val placed = current.copy(finalPath = result.path ?: current.finalPath, finalId = result.id ?: current.finalId)
+                val placed = current.withReplaceOutcome(result)
+                    .copy(finalPath = result.path ?: current.finalPath, finalId = result.id ?: current.finalId)
                 // a change since the request (a new actor of a page) needs another registration
                 if (current.revision != sent.revision) placed
                 else placed.recovered().copy(state = StagedState.Registered, received = result.received ?: 0, reason = null, message = null)
@@ -229,6 +239,11 @@ internal class PendingRegistrations(
                     current.revision != sent.revision -> current
                     // it registers again with the page
                     result.reason == ReservationReason.PAGE_REJECTED -> current
+                    // the server could not read or save a file and stored nothing: it registers again later
+                    result.reason == ReservationReason.INTERNAL -> {
+                        Timber.w { "The server could not register ${sent.reservationId}: ${result.message}" }
+                        current.failed(clock())
+                    }
                     // a bug of this app: the same item would get the same answer again
                     result.reason == ReservationReason.INVALID -> {
                         Timber.e { "The server found ${sent.reservationId} malformed, field ${result.field}: ${result.message}" }
@@ -278,6 +293,15 @@ internal class PendingRegistrations(
     }
 }
 
+/** what the server did with a replace instead of replacing the file, see [StagedUpload.keptBoth] */
+internal fun StagedUpload.withReplaceOutcome(result: ReservationResultModel): StagedUpload {
+    if (replace == null) return this
+    val kept = result.keptBoth?.let {
+        KeptVersion(it.id, it.path, it.sha256, it.size, it.modtime.time, it.changedBy?.let { author -> author.displayName ?: author.name })
+    }
+    return copy(keptBoth = kept, recreated = result.recreated)
+}
+
 internal fun StagedUpload.toItem() = ReservationItemModel(
     reservationId = reservationId,
     type = ReservationItemModel.TYPE_RESOURCE,
@@ -285,8 +309,10 @@ internal fun StagedUpload.toItem() = ReservationItemModel(
     sha256 = sha256,
     size = size,
     mimeType = mimeType,
-    mode = ReservationItemModel.MODE_CREATE,
-    documents = documents.map {
+    mode = if (replace != null) ReservationItemModel.MODE_REPLACE else ReservationItemModel.MODE_CREATE,
+    base = replace?.let { ReservationBaseModel(it.baseSha256) },
+    // a replace takes no pages: the links stay as they are
+    documents = if (replace != null) null else documents.map {
         ReservationDocumentModel(id = it.id, epoch = it.epoch, actorId = it.actorId, path = it.path, destination = it.destination)
     },
 )

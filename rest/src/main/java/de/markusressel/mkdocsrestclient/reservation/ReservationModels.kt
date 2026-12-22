@@ -1,7 +1,9 @@
 package de.markusressel.mkdocsrestclient.reservation
 
 import com.squareup.moshi.JsonClass
+import de.markusressel.mkdocsrestclient.history.HistoryAuthorModel
 import de.markusressel.mkdocsrestclient.resource.ResourceModel
+import java.util.Date
 
 /**
  * Registers what this client created and the server does not have yet, see `POST /reservations/` in
@@ -22,6 +24,7 @@ data class ReservationRequestModel(
  * @param path the intended path relative to the docs folder
  * @param sha256 files only: of the bytes as they are sent, lowercase hex
  * @param mode files only: `create`, or `replace` with a base
+ * @param base with `replace`: the version the client replaced (docs/offline-resources.md section 14)
  * @param documents files: the pages this client inserted links to the file into
  */
 @JsonClass(generateAdapter = true)
@@ -34,13 +37,36 @@ data class ReservationItemModel(
     val size: Long? = null,
     val mimeType: String? = null,
     val mode: String? = null,
+    val base: ReservationBaseModel? = null,
     val documents: List<ReservationDocumentModel>? = null,
 ) {
     companion object {
         const val TYPE_RESOURCE = "resource"
         const val MODE_CREATE = "create"
+        const val MODE_REPLACE = "replace"
     }
 }
+
+/** the version a replace replaces, by the hash of its bytes, lowercase hex */
+@JsonClass(generateAdapter = true)
+data class ReservationBaseModel(val sha256: String)
+
+/**
+ * The version a replace did not overwrite because it had changed (docs/offline-resources.md sections 12 and 14): the
+ * new version went next to it
+ *
+ * @param id and [path] are those of the file when the server decided
+ * @param changedBy the author of its last change, null without git
+ */
+@JsonClass(generateAdapter = true)
+data class KeptBothModel(
+    val id: String,
+    val path: String,
+    val sha256: String,
+    val size: Long,
+    val modtime: Date,
+    val changedBy: HistoryAuthorModel? = null,
+)
 
 /**
  * A page that links to a registered item. The server rewrites only links whose destination [actorId] inserted, when the
@@ -77,6 +103,8 @@ data class ReservationResponseModel(
  * @param reason why the item was rejected, see [ReservationReason]
  * @param field with the reason [ReservationReason.INVALID]: the field of the item that is wrong (`size`, `path`,
  * `documents[2].actorId`, ...)
+ * @param keptBoth a replace of a file that had changed: the new version went to [path], next to this one
+ * @param recreated a replace of a file that had been deleted: the new version brings it back at [path]
  */
 @JsonClass(generateAdapter = true)
 data class ReservationResultModel(
@@ -90,6 +118,8 @@ data class ReservationResultModel(
     val reason: String? = null,
     val message: String? = null,
     val field: String? = null,
+    val keptBoth: KeptBothModel? = null,
+    val recreated: Boolean = false,
 )
 
 /**
@@ -150,6 +180,12 @@ object ReservationReason {
     const val FOREIGN_ACTOR = "foreign-actor"
     const val HASH_MISMATCH = "hash-mismatch"
 
+    /** the reservation id is the id of another item the server has or had. The file needs a new reservation id */
+    const val ID_EXISTS = "id-exists"
+
+    /** the server could not read or save a file. Nothing is stored; register again */
+    const val INTERNAL = "internal"
+
     /** `409` to a chunk: the registration was rejected, expired or cancelled; register again with the same id */
     const val STATE = "state"
 
@@ -177,9 +213,14 @@ sealed interface ReservationContentAnswer {
 
     /**
      * the file is complete on the server (`201`, or `200` for a file that was done before). [resource] is null when the
-     * file left the tree meanwhile (deleted or moved); the server answers with the reservation's result then
+     * file left the tree meanwhile (deleted or moved); the server answers with the reservation's result then. [created]
+     * with a `201`: [resource] has the bytes of this file right now
      */
-    data class Done(val resource: ResourceModel?, val result: ReservationResultModel? = null) : ReservationContentAnswer
+    data class Done(
+        val resource: ResourceModel?,
+        val result: ReservationResultModel? = null,
+        val created: Boolean = false,
+    ) : ReservationContentAnswer
 
     /** the chunk did not start where the server is (`409`, reason `offset`): go on from [received] */
     data class WrongOffset(val received: Long) : ReservationContentAnswer

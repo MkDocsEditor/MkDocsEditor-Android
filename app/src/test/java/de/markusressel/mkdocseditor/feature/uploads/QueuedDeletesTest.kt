@@ -10,6 +10,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.LinkingSource
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteState
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteStore
+import de.markusressel.mkdocseditor.feature.uploads.data.ServerVersion
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocseditor.feature.uploads.domain.DeleteTarget
 import de.markusressel.mkdocseditor.feature.uploads.domain.HashedFile
@@ -101,8 +102,10 @@ class QueuedDeletesTest {
         var duringDownload: () -> Unit = {}
 
         override suspend fun backlinks(resourceId: String) = links.also { duringBacklinks() }
+        /** the answer about the other file of a [QueuedDelete.sameAs] */
+        var other: Result<ResourceModel, FuelError>? = null
         override suspend fun resource(resourceId: String): Result<ResourceModel, FuelError> =
-            Result.success(ResourceModel(type = "resource", id = resourceId, name = "x.jpg", filesize = filesize, modtime = modtime))
+            other?.takeIf { resourceId == "r3" } ?: Result.success(ResourceModel(type = "resource", id = resourceId, name = "x.jpg", filesize = filesize, modtime = modtime))
         override suspend fun sha256(resourceId: String): Result<HashedFile, FuelError> {
             hashed++
             val result = HashedFile(hash, length ?: filesize)
@@ -442,5 +445,32 @@ class QueuedDeletesTest {
     @Test
     fun `the hash is lowercase hex`() {
         assertEquals("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", "hello".byteInputStream().use(::sha256Of))
+    }
+
+    @Test
+    fun `a file that goes because another has the same bytes stays without that one`() = runTest {
+        val sameAs = ServerVersion("r3", "garten/x-3.jpg", seenHash, 10, 5)
+        fun other(modtime: Date) = Result.success(ResourceModel(type = "resource", id = "r3", name = "x-3.jpg", filesize = 10, modtime = modtime))
+        val id = queue()
+        store.update(id) { it.copy(sameAs = sameAs) }
+
+        // no answer yet: it waits
+        api.other = Result.error(noResponse)
+        assertIs<QueuedDeletesOutcome.Unreachable>(send.run())
+        assertEquals(sameAs, store.get(id)?.sameAs)
+
+        for (answer in listOf(Result.error(httpError(404)), other(Date(6)))) {
+            store.update(queue()) { it.copy(sameAs = sameAs) }
+            api.other = answer
+            send.run()
+            assertTrue(store.all.isEmpty(), "given up without asking the user")
+        }
+        assertTrue(api.deletes.isEmpty())
+        assertTrue(dropped.isEmpty())
+
+        store.update(queue()) { it.copy(sameAs = sameAs) }
+        api.other = other(Date(5))
+        send.run()
+        assertEquals(listOf(seenHash), api.deletes)
     }
 }

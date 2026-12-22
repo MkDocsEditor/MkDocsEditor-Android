@@ -34,7 +34,8 @@ internal fun rejectionTextRes(reason: String?): Int = when (reason) {
     ReservationReason.FORBIDDEN -> R.string.upload_reason_forbidden
     ReservationReason.HASH_MISMATCH -> R.string.upload_reason_hash_mismatch
     SendStagedFiles.REASON_MISSING -> R.string.upload_reason_missing
-    ReservationReason.CHANGED, ReservationReason.FOREIGN_RESERVATION, ReservationReason.FOREIGN_ACTOR ->
+    ReservationReason.CHANGED, ReservationReason.FOREIGN_RESERVATION, ReservationReason.FOREIGN_ACTOR,
+    ReservationReason.ID_EXISTS ->
         R.string.upload_reason_conflict
     PendingRegistrations.REASON_REFUSED -> R.string.upload_reason_other
     else -> R.string.upload_reason_other

@@ -5,14 +5,20 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
+import android.widget.Toast
 import androidx.annotation.StringRes
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.github.kittinunf.fuel.core.FuelError
+import com.squareup.moshi.JsonAdapter
+import com.squareup.moshi.Moshi
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.extensions.common.android.launch
+import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.AppScope
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ServerEvents
 import de.markusressel.mkdocseditor.feature.common.data.TransferProgress
 import de.markusressel.mkdocseditor.feature.common.ui.ShownTransfer
@@ -32,13 +38,13 @@ import de.markusressel.mkdocseditor.feature.filebrowser.ui.DialogState
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.ItemAction
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.ItemActions
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.text
-import de.markusressel.mkdocseditor.feature.model.domain.MAX_MODEL_BYTES
-import de.markusressel.mkdocseditor.feature.model.domain.MAX_MODEL_TRIANGLES
 import de.markusressel.mkdocseditor.feature.model.domain.StlMesh
 import de.markusressel.mkdocseditor.feature.model.ui.compose.ModelView
-import de.markusressel.mkdocseditor.feature.model.domain.StlParser
 import de.markusressel.mkdocseditor.feature.model.domain.LoadServerModelUseCase
+import de.markusressel.mkdocseditor.feature.model.domain.MAX_MODEL_BYTES
+import de.markusressel.mkdocseditor.feature.model.domain.MAX_MODEL_TRIANGLES
 import de.markusressel.mkdocseditor.feature.model.domain.ServerModel
+import de.markusressel.mkdocseditor.feature.model.domain.StlParser
 import de.markusressel.mkdocseditor.feature.model.domain.isOpenScad
 import de.markusressel.mkdocseditor.feature.resource.domain.FindMovedResourceUseCase
 import de.markusressel.mkdocseditor.feature.resource.domain.MAX_SVG_BYTES
@@ -51,10 +57,22 @@ import de.markusressel.mkdocseditor.feature.resource.domain.previewKindOf
 import de.markusressel.mkdocseditor.feature.resource.domain.textPreviewOf
 import de.markusressel.mkdocseditor.feature.resource.domain.version
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedCopies
+import de.markusressel.mkdocseditor.feature.uploads.data.replacesOf
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
+import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFile
+import de.markusressel.mkdocseditor.feature.uploads.domain.ReplaceFile
+import de.markusressel.mkdocseditor.feature.uploads.domain.ReplaceResult
+import de.markusressel.mkdocseditor.feature.uploads.domain.ReplaceWiki
+import de.markusressel.mkdocseditor.feature.uploads.domain.ReplacedVersion
+import de.markusressel.mkdocseditor.feature.uploads.domain.StageFilesUseCase
+import de.markusressel.mkdocseditor.feature.uploads.domain.toPendingFile
 import de.markusressel.mkdocsrestclient.reference.BacklinkModel
 import de.markusressel.mkdocsrestclient.reference.isUnsupportedEndpoint
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -65,6 +83,8 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch as launchIn
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.nio.file.Files
@@ -72,6 +92,19 @@ import java.nio.file.Path
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+
+/** One wiki as the page of a file needs it, see [BoundWiki] */
+internal class FileWiki(val backendId: Long, val move: MoveItemUseCase.Wiki, val delete: DeleteItemUseCase.Wiki, val replaces: ReplaceWiki)
+
+/** @param current the wiki selected now, null without one */
+internal class FileWikis(val current: suspend () -> FileWiki?) {
+    @Inject
+    constructor(wikis: BoundWikis, dataRepository: DataRepository) : this(
+        current = {
+            wikis.current()?.let { FileWiki(it.backendId, MoveItemUseCase.Wiki(it), DeleteItemUseCase.Wiki(it, dataRepository), it.replaces) }
+        },
+    )
+}
 
 /**
  * The page of a file of the wiki: its preview, facts, the pages that use it, and what can be done with it. The page
@@ -88,8 +121,11 @@ internal class ResourceViewModel @Inject constructor(
     private val getBacklinksUseCase: GetBacklinksUseCase,
     private val loadServerModelUseCase: LoadServerModelUseCase,
     loadWikiTreeUseCase: LoadWikiTreeUseCase,
-    dataRepository: DataRepository,
-    wikis: BoundWikis,
+    wikis: FileWikis,
+    private val replaceFile: ReplaceFile,
+    private val stagedCopies: StagedCopies,
+    private val savedState: SavedStateHandle,
+    @AppScope private val appScope: CoroutineScope,
 ) : ViewModel() {
 
     // the stored tree comes first, and must not count as the newest
@@ -122,16 +158,16 @@ internal class ResourceViewModel @Inject constructor(
         onDownloaded = { resource, path -> file = resource.id to path },
     )
 
-    /** the wiki of the file: it is moved and deleted there, also when another one with a file of the same id is selected */
+    /** the wiki of the file: what the page does with it stays there, also when another one is selected meanwhile */
     private val openedIn = viewModelScope.async(start = CoroutineStart.LAZY) { wikis.current() }
 
-    private val deleteItem = DeleteItemUseCase({ openedIn.await() }, dataRepository)
+    private val deleteItem = DeleteItemUseCase(wiki = { openedIn.await()?.delete })
 
     private val itemActions = ItemActions(
         state = DialogSlot({ _uiState.value.dialog }) { change ->
             _uiState.update { it.copy(dialog = change(it.dialog)) }
         },
-        moveItem = MoveItemUseCase.of { openedIn.await() },
+        moveItem = MoveItemUseCase(wiki = { openedIn.await()?.move }),
         getBacklinks = { getBacklinksUseCase(it) },
         loadTree = { loadWikiTreeUseCase() },
         showMessage = { _events.send(ResourceEvent.Toast(it.text(context))) },
@@ -150,6 +186,7 @@ internal class ResourceViewModel @Inject constructor(
             refreshTree()
         }
         launch { followTree() }
+        launch { followReplacement() }
         launch { loadPreviews() }
         launch { loadBacklinks() }
     }
@@ -185,10 +222,22 @@ internal class ResourceViewModel @Inject constructor(
         }
     }
 
-    private suspend fun loadPreviews() {
-        previews.follow(_uiState.map { (it.lookup as? ResourceLookup.Found)?.resource }.filterNotNull())
+    /** a new version of the file that waits on this device shows in its place, as in the pages */
+    private suspend fun followReplacement() {
+        val wiki = openedIn.await()?.replaces ?: return
+        combine(resourceId.filterNotNull(), wiki.store.changes) { id, files ->
+            files.filter { it.owner == wiki.owner }.replacesOf(id).lastOrNull()?.let { it.toPendingFile(wiki.store.bytesOf(it)) }
+        }.distinctUntilChanged().collect { replacement -> _uiState.update { it.copy(replacement = replacement) } }
     }
 
+    private suspend fun loadPreviews() {
+        previews.follow(
+            _uiState.map { state ->
+                val resource = (state.lookup as? ResourceLookup.Found)?.resource ?: return@map null
+                state.replacement?.let { resource.copy(filesize = it.size, pending = it) } ?: resource
+            }.filterNotNull()
+        )
+    }
 
     private suspend fun loadBacklinks() {
         _uiState.map { (it.lookup as? ResourceLookup.Found)?.resource }
@@ -221,6 +270,9 @@ internal class ResourceViewModel @Inject constructor(
                 UiEvent.ShareClicked -> withFile { shareFileUseCase.send(it) }
                 UiEvent.CopyPathClicked -> (uiState.value.lookup as? ResourceLookup.Found)?.let { copy(it.path) }
                 UiEvent.ResetViewClicked -> _uiState.update { it.copy(resetKey = it.resetKey + 1) }
+                UiEvent.ReplaceClicked -> pickReplacement()
+                is UiEvent.ReplacementChosen -> replace(event.uri)
+                UiEvent.UploadsClicked -> _events.send(ResourceEvent.OpenUploads)
                 UiEvent.CancelTransfer -> shownTransfer.cancel()
                 is UiEvent.ActionClicked -> found()?.let { itemActions.onActionClicked(WikiItem.Resource(it), event.action) }
                 is UiEvent.MovePreviewRequested -> itemActions.previewMove(event.parentId, event.name)
@@ -236,6 +288,69 @@ internal class ResourceViewModel @Inject constructor(
         }
     }
 
+    /** the hash of the version to replace, computed while the user picks the new one */
+    private var hashing: Job? = null
+
+    /**
+     * The version the user sees now is the one to replace, whatever happens to the file while the user picks another
+     * one. Android may end the app meanwhile, so it is saved.
+     */
+    private suspend fun pickReplacement() {
+        val lookup = uiState.value.lookup as? ResourceLookup.Found ?: return
+        if (lookup.resource.pending != null) return toast(R.string.replace_not_on_server)
+        val wiki = openedIn.await()?.replaces ?: return toast(R.string.upload_no_server)
+        val version = replaceFile.shown(wiki, lookup.resource, lookup.path)
+        hashing?.cancel()
+        replaced = version
+        hashing = launch { replaced = replaceFile.withKeptHash(wiki, version) }
+        _events.send(ResourceEvent.PickReplacement(replacementTypeOf(version.name)))
+    }
+
+    private var replaced: ReplacedVersion?
+        get() = savedState.get<String>(KEY_REPLACED)?.let(replacedAdapter::fromJson)
+        set(value) {
+            savedState[KEY_REPLACED] = value?.let(replacedAdapter::toJson)
+        }
+
+    /** The app may have been started again for the result: the file is known without its tree */
+    private suspend fun replace(uri: Uri) {
+        if (uiState.value.replacing) return
+        _uiState.update { it.copy(replacing = true) }
+        hashing?.join()
+        val version = replaced
+        replaced = null
+        val wiki = openedIn.await()?.replaces
+        if (version == null) {
+            Timber.e("A new version was chosen, but not for which file")
+            _uiState.update { it.copy(replacing = false) }
+            return toast(R.string.replace_failed)
+        }
+        if (wiki == null) {
+            _uiState.update { it.copy(replacing = false) }
+            return toast(R.string.upload_no_server)
+        }
+        // copying a large file takes a while: leaving the page does not stop it
+        appScope.launchIn {
+            try {
+                when (val result = replaceFile(wiki, version, uri)) {
+                    // the page shows the new version and says that it waits
+                    ReplaceResult.Staged -> Unit
+                    ReplaceResult.Unchanged -> toast(R.string.replace_unchanged)
+                    is ReplaceResult.Failed -> toast(result.message)
+                }
+            } finally {
+                _uiState.update { it.copy(replacing = false) }
+            }
+        }
+    }
+
+    /** also after the user left the page */
+    private suspend fun toast(@StringRes message: Int) {
+        val text = context.getString(message)
+        if (viewModelScope.isActive) _events.send(ResourceEvent.Toast(text))
+        else withContext(Dispatchers.Main) { Toast.makeText(context, text, Toast.LENGTH_SHORT).show() }
+    }
+
     /** @return the id of the folder of the file, null while it is not known; Up goes there */
     fun folderOfResource(): String? {
         val id = resourceId.value ?: return null
@@ -247,6 +362,10 @@ internal class ResourceViewModel @Inject constructor(
     /** runs [block] with the downloaded file, and downloads it first when the preview did not */
     private suspend fun withFile(block: suspend (Path) -> Unit) {
         val resource = found() ?: return
+        uiState.value.replacement?.let { staged ->
+            reportingErrors { block(stagedCopies.of(staged)) }
+            return
+        }
         // the kept file may have been dropped to stay within the space for files meanwhile
         val path = file?.takeIf { it.first == resource.id && withContext(Dispatchers.IO) { Files.isRegularFile(it.second) } }?.second ?: run {
             shownTransfer.track { onProgress -> downloadResourceUseCase(resource.id, resource.name, resource.modtime, onProgress) }
@@ -271,6 +390,11 @@ internal class ResourceViewModel @Inject constructor(
         context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(text, text))
     }
 
+    private companion object {
+        const val KEY_REPLACED = "replaced"
+        val replacedAdapter: JsonAdapter<ReplacedVersion> = Moshi.Builder().build().adapter(ReplacedVersion::class.java)
+    }
+
     /**
      * @param lookup where the file is; the page shows "not found" when it is [ResourceLookup.Missing]
      * @param refreshing a newer tree is on the way
@@ -278,6 +402,8 @@ internal class ResourceViewModel @Inject constructor(
      * @param transfer a download for another app, which the user can cancel
      * @param resetKey shows the whole 3D model again when it changes
      * @param failedUpdate why a new version of the shown 3D model could not be shown; the old one stays
+     * @param replacement a new version of the file that waits on this device; the page shows it
+     * @param replacing the new version the user chose is being read
      * @param modelView where the user looks at the 3D model from, kept for its new versions
      */
     data class UiState(
@@ -291,6 +417,8 @@ internal class ResourceViewModel @Inject constructor(
         val resetKey: Int = 0,
         val failedUpdate: Preview? = null,
         val modelView: ModelView = ModelView(),
+        val replacement: PendingFile? = null,
+        val replacing: Boolean = false,
     )
 
     sealed interface Preview {
@@ -325,6 +453,9 @@ internal class ResourceViewModel @Inject constructor(
         data object ShareClicked : UiEvent
         data object CopyPathClicked : UiEvent
         data object ResetViewClicked : UiEvent
+        data object ReplaceClicked : UiEvent
+        data class ReplacementChosen(val uri: Uri) : UiEvent
+        data object UploadsClicked : UiEvent
         data object CancelTransfer : UiEvent
         data class ActionClicked(val action: ItemAction) : UiEvent
         data class MovePreviewRequested(val parentId: String?, val name: String?) : UiEvent
@@ -338,6 +469,16 @@ internal class ResourceViewModel @Inject constructor(
     sealed interface ResourceEvent {
         data class OpenDocument(val documentId: String) : ResourceEvent
         data class Toast(val text: String) : ResourceEvent
+
+        /** the user picks the new version of the file, of this MIME type */
+        data class PickReplacement(val mimeType: String) : ResourceEvent
+        data object OpenUploads : ResourceEvent
         data object Close : ResourceEvent
     }
 }
+
+/** The file keeps its name, so it has to keep its type. File apps know the type of the others less often: any file then */
+internal fun replacementTypeOf(name: String): String =
+    StageFilesUseCase.mimeTypeOf(name, null).takeIf { type ->
+        type == "application/pdf" || listOf("image/", "video/", "audio/").any(type::startsWith)
+    } ?: "*/*"

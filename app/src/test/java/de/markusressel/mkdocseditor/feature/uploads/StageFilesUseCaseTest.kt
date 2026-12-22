@@ -74,7 +74,7 @@ class StageFilesUseCaseTest {
     )
 
     private val wiki = StageFilesUseCase.Wiki(
-        uploads = UploadTarget(owner, store, FakeReservationApi(), { _, _ -> }),
+        uploads = UploadTarget(owner, store, FakeReservationApi(), { _, _, _ -> true }),
         lineageOf = { documentId -> stored.takeIf { documentId == "page-id" } },
         maxUploadBytes = { limit },
     )

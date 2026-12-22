@@ -26,8 +26,21 @@ data class StagedUploadEntity(
     @Index var sha256: String = "",
     var size: Long = 0,
     var mimeType: String = "",
-    /** `create`; replacing a file comes later */
+    /** `create`, or `replace` with [replaceId] and [baseSha256] */
     var mode: String = "create",
+    /** with `replace`: the id of the file it replaces */
+    var replaceId: String? = null,
+    /** with `replace`: the hash of the version it replaces, lowercase hex */
+    var baseSha256: String? = null,
+    /** with `replace`, from the registration: the version that had changed, as JSON, see `KeptBothModel` */
+    var keptBothJson: String? = null,
+    /** with `replace`, from the registration: the file had been deleted, this brings it back */
+    var recreated: Boolean = false,
+    /**
+     * with `replace`: once it replaced the file, this other file (the copy a replace had kept next to it) is deleted,
+     * as JSON, see `Superseded`
+     */
+    var supersedesJson: String? = null,
     /** the pages that link to it, as JSON: an array of `{id, epoch, actorId, path, destination}` */
     var documentsJson: String = "[]",
     /** `staged`, `registered` or `rejected`; a file that is done is deleted */

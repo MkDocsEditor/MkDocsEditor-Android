@@ -10,14 +10,19 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
+import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceNotice
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.domain.QueuedDeleteActions
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
+import de.markusressel.mkdocseditor.feature.uploads.domain.LoadNoticeDetails
+import de.markusressel.mkdocseditor.feature.uploads.domain.NoticeDetails
 import de.markusressel.mkdocseditor.feature.uploads.domain.OtherAccountFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.OtherAccountsFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.OwnStagedFiles
+import de.markusressel.mkdocseditor.feature.uploads.domain.ReplaceNoticeActions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,11 +30,18 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import javax.inject.Inject
+
+/** @param details null until loaded */
+internal data class ShownNotice(val notice: ReplaceNotice, val details: NoticeDetails? = null) {
+    /** the pages the user saw as linking to the own version; not known counts as none, so any page keeps the file */
+    val confirmedPages: List<String> get() = details?.mine?.pages.orEmpty().map { it.id }
+}
 
 /** writes a staged file to a place the user picked, outside the app */
 internal fun interface FileExporter {
@@ -57,6 +69,8 @@ internal class UploadsViewModel(
     own: Flow<List<StagedUpload>>,
     others: Flow<List<OtherAccountFiles>>,
     queuedDeletes: Flow<List<QueuedDelete>>,
+    replaceNotices: Flow<List<ReplaceNotice>>,
+    private val noticeDetails: suspend (ReplaceNotice) -> NoticeDetails,
     private val actions: Actions,
     private val bytesOf: (StagedUpload) -> File,
     private val exporter: FileExporter,
@@ -70,6 +84,16 @@ internal class UploadsViewModel(
         suspend fun discardOtherAccount(files: OtherAccountFiles)
         suspend fun deleteAnyway(delete: QueuedDelete)
         suspend fun keep(delete: QueuedDelete)
+
+        /** @return what went wrong as a string resource, null when done */
+        suspend fun useMine(notice: ReplaceNotice, confirmedPages: List<String>): Int?
+
+        /** @return why it stays as a string resource, else null */
+        suspend fun discardMine(notice: ReplaceNotice, confirmedPages: List<String>): Int?
+
+        /** @return see [discardMine] */
+        suspend fun deleteAgain(notice: ReplaceNotice): Int?
+        suspend fun dismissNotice(notice: ReplaceNotice)
     }
 
     @Inject
@@ -79,10 +103,14 @@ internal class UploadsViewModel(
         store: StagedUploadStore,
         exporter: ContentResolverFileExporter,
         deleteActions: QueuedDeleteActions,
+        noticeActions: ReplaceNoticeActions,
+        loadNoticeDetails: LoadNoticeDetails,
     ) : this(
         own = files.files,
         others = otherAccounts.waiting,
         queuedDeletes = deleteActions.deletes,
+        replaceNotices = noticeActions.shown,
+        noticeDetails = { loadNoticeDetails(it) },
         actions = object : Actions {
             override suspend fun retry(reservationId: String) = files.retry(reservationId)
             override suspend fun tryNow(reservationId: String) = files.tryNow(reservationId)
@@ -90,6 +118,10 @@ internal class UploadsViewModel(
             override suspend fun discardOtherAccount(files: OtherAccountFiles) = otherAccounts.discard(files)
             override suspend fun deleteAnyway(delete: QueuedDelete) = deleteActions.deleteAnyway(delete)
             override suspend fun keep(delete: QueuedDelete) = deleteActions.keep(delete)
+            override suspend fun useMine(notice: ReplaceNotice, confirmedPages: List<String>) = noticeActions.useMine(notice, confirmedPages)
+            override suspend fun discardMine(notice: ReplaceNotice, confirmedPages: List<String>) = noticeActions.discardMine(notice, confirmedPages)
+            override suspend fun deleteAgain(notice: ReplaceNotice) = noticeActions.deleteAgain(notice)
+            override suspend fun dismissNotice(notice: ReplaceNotice) = noticeActions.dismiss(notice)
         },
         bytesOf = store::bytesOf,
         exporter = exporter,
@@ -108,6 +140,21 @@ internal class UploadsViewModel(
     val deletes: StateFlow<List<QueuedDelete>> = queuedDeletes
         .map { list -> list.sortedWith(compareBy<QueuedDelete> { !it.needsUser }.thenBy { it.createdAt }) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** what is known of the notices so far, so coming back to the screen does not load it again */
+    private var knownDetails = emptyMap<ReplaceNotice, NoticeDetails>()
+
+    /** what replaces did instead of replacing the file; the notices show at once, their pages and pictures follow */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val notices: StateFlow<List<ShownNotice>> = replaceNotices.transformLatest { list ->
+        fun shown() = list.map { ShownNotice(it, knownDetails[it]) }
+        knownDetails = knownDetails.filterKeys { it in list }
+        emit(shown())
+        list.filterNot { knownDetails[it]?.isComplete(it) == true }.forEach { notice ->
+            knownDetails = knownDetails + (notice to noticeDetails(notice))
+            emit(shown())
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _messages = Channel<Int>(Channel.BUFFERED)
 
@@ -128,6 +175,21 @@ internal class UploadsViewModel(
 
     /** gives up a queued delete: the file stays on the server */
     fun keep(delete: QueuedDelete) = act("keep a file") { actions.keep(delete) }
+
+    /** "Use mine in the pages"; the pages shown as linking to the user's copy count as confirmed for its delete */
+    fun useMine(notice: ShownNotice) = act("use the own version of a file") {
+        actions.useMine(notice.notice, notice.confirmedPages)?.let(::send)
+    }
+
+    fun discardMine(notice: ShownNotice) = act("discard the own version of a file") {
+        actions.discardMine(notice.notice, notice.confirmedPages)?.let(::send)
+    }
+
+    /** deletes a file that the user's new version brought back */
+    fun deleteAgain(notice: ShownNotice) = act("delete a file again") { actions.deleteAgain(notice.notice)?.let(::send) }
+
+    /** everything stays as it is, the notice goes */
+    fun dismissNotice(notice: ShownNotice) = act("dismiss a notice") { actions.dismissNotice(notice.notice) }
 
     /** keeps a copy outside the app, e.g. before discarding a file no page uses any more */
     fun saveElsewhere(reservationId: String, target: Uri) {

@@ -6,6 +6,7 @@ import com.github.kittinunf.result.Result
 import com.github.kittinunf.result.map
 import com.squareup.moshi.Moshi
 import de.markusressel.mkdocseditor.data.persistence.QueuedDeletePersistenceManager
+import de.markusressel.mkdocseditor.data.persistence.ReplaceNoticePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
@@ -14,19 +15,25 @@ import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WikiScope
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.BoundRestClients
 import de.markusressel.mkdocseditor.feature.editor.domain.PreviewFileCache
 import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxQueuedDeleteStore
+import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxReplaceNoticeStore
 import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxStagedUploadStore
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteStore
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.feature.uploads.data.replacesOf
 import de.markusressel.mkdocseditor.storage.ResourceFiles
 import de.markusressel.mkdocseditor.storage.ResourceStore
+import de.markusressel.mkdocseditor.storage.ResourceVariant
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocsrestclient.reference.ItemType
 import de.markusressel.mkdocsrestclient.reservation.ReservationApi
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalCopyRedirects
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import io.objectbox.BoxStore
+import java.io.File
+import java.util.Date
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.Serializable
@@ -36,6 +43,7 @@ import javax.inject.Provider
 /**
  * The staged files of one server and account, with the client that talks to that server as that account
  *
+ * @param completion what follows once the server has a file
  * @param isSelected whether the app still shows this server and account
  */
 internal class UploadTarget(
@@ -44,7 +52,24 @@ internal class UploadTarget(
     val api: ReservationApi,
     val completion: UploadCompletion,
     val isSelected: () -> Boolean = { true },
-)
+) {
+    /** the staged versions that go in the place of this file, see [replacesOf] */
+    suspend fun replacesOf(resourceId: String): List<StagedUpload> = withContext(Dispatchers.IO) { store.ofOwner(owner).replacesOf(resourceId) }
+
+    /** gives a staged file up, on the server too */
+    suspend fun discard(reservationId: String) {
+        withContext(Dispatchers.IO) { store.remove(reservationId) } ?: return
+        api.tryCancel(reservationId)
+    }
+}
+
+/** best effort: offline the registration stays on the server until it expires */
+internal suspend fun ReservationApi.tryCancel(reservationId: String) {
+    cancelReservation(reservationId).fold(
+        success = { },
+        failure = { error -> Timber.w(error) { "Could not cancel the reservation $reservationId on the server" } },
+    )
+}
 
 /**
  * The queued deletes of one server and account, with the client that talks to that server as that account
@@ -83,6 +108,8 @@ internal class BoundWiki(
     val documents: LocalDocumentStore,
     val files: ResourceFiles,
     val uploads: UploadTarget,
+    val deletes: DeleteTarget,
+    val replaces: ReplaceWiki,
 ) {
     val backendId: Long get() = backend.id
 
@@ -101,14 +128,11 @@ internal class BoundWiki(
     val copies = LocalCopyRedirects.Copies(documents) { oldIds ->
         client.getMoved(oldIds).get().moved.filter { it.item.type == ItemType.DOCUMENT }.associate { it.oldId to it.item.id }
     }
-
-    val deletes = DeleteTarget(
-        owner = owner,
-        store = ObjectBoxQueuedDeleteStore(QueuedDeletePersistenceManager(WikiDatabase(database)), Moshi.Builder().build()),
-        api = RestQueuedDeleteApi(client, files),
-        onDeleted = { delete -> files.drop(delete.resourceId) },
-    )
 }
+
+/** @return the file of this version kept on the device, null if it is not */
+internal fun ResourceFiles.keptOriginal(id: String, modtime: Date, name: String): File? =
+    file(id, modtime, ResourceVariant.Original(name)).takeIf { it.isFile }
 
 /** Binds work to the wiki selected when it starts, see [BoundWiki] */
 internal class BoundWikis @Inject constructor(
@@ -144,6 +168,22 @@ internal class BoundWikis @Inject constructor(
         // a database that never switches
         val database = WikiDatabase(selected.database)
         val store = ObjectBoxStagedUploadStore(StagedUploadPersistenceManager(database), selected.stagedBlobs, Moshi.Builder().build())
+        val deletes = DeleteTarget(
+            owner = current.owner,
+            store = ObjectBoxQueuedDeleteStore(QueuedDeletePersistenceManager(database), Moshi.Builder().build()),
+            api = RestQueuedDeleteApi(client, files),
+            onDeleted = { delete -> files.drop(delete.resourceId) },
+        )
+        val replaces = ReplaceWiki(
+            backend = selected.backend,
+            owner = current.owner,
+            store = store,
+            deletes = deletes.store,
+            notices = ObjectBoxReplaceNoticeStore(ReplaceNoticePersistenceManager(database)),
+            server = deletes.api,
+            reservations = client,
+            keptFile = files::keptOriginal,
+        )
         return BoundWiki(
             backend = selected.backend,
             serverConfig = serverConfig,
@@ -157,9 +197,11 @@ internal class BoundWikis @Inject constructor(
                 owner = current.owner,
                 store = store,
                 api = client,
-                completion = CompleteStagedUpload(store, files, previewFileCache.get()),
+                completion = CompleteStagedUpload(store, files, previewFileCache.get(), ReplaceOutcomes(replaces)),
                 isSelected = selected.isSelected,
             ),
+            deletes = deletes,
+            replaces = replaces,
         )
     }
 }

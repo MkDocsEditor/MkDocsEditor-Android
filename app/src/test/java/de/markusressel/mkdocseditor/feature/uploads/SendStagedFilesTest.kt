@@ -29,10 +29,14 @@ class SendStagedFilesTest {
     private val api = FakeReservationApi()
     private val completed = mutableListOf<Pair<String, ResourceModel?>>()
     private var now = 0L
+    private var completes = true
+    private val created = mutableListOf<Boolean>()
 
-    private val completion = UploadCompletion { upload, resource ->
+    private val completion = UploadCompletion { upload, resource, justCreated ->
+        created += justCreated
         completed += upload.reservationId to resource
-        store.remove(upload.reservationId)
+        if (completes) store.remove(upload.reservationId)
+        completes
     }
 
     @AfterEach
@@ -57,6 +61,27 @@ class SendStagedFilesTest {
             StagedUpload(reservationId = id, owner = owner, path = id, sha256 = "", size = 0, mimeType = mimeType, createdAt = createdAt),
             content = ByteArray(bytes) { it.toByte() },
         )
+
+    @Test
+    fun `a file whose completion could not be told apart yet is tried again, and the others go`() = runTest {
+        stage("a", createdAt = 1)
+        stage("b", createdAt = 2)
+        completes = false
+
+        assertEquals(SendStagedFiles.Result.TryAgainLater, sender(backgroundScope)(target))
+
+        assertEquals(listOf("a", "b"), completed.map { it.first }, "each once in a run")
+        assertEquals(1, store.get("a")!!.failures)
+
+        completes = true
+        // the server answers any chunk of a file it finished with the file
+        api.onChunk = { id, _, _ -> ReservationContentAnswer.Done(api.resource(id, 10)) }
+        now += StagedUpload.FIRST_RETRY_DELAY_MS
+        created.clear()
+        assertEquals(SendStagedFiles.Result.Finished, sender(backgroundScope)(target))
+        assertNull(store.get("a"))
+        assertEquals(listOf(false, false), created, "a repeated answer may name a newer version")
+    }
 
     @Test
     fun `a file is registered, sent in chunks, and dropped when the server has it`() = runTest {

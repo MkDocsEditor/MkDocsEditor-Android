@@ -40,6 +40,13 @@ data class QueuedDeleteEntity(
     var currentFilesize: Long = -1,
     /** the user deleted it anyway without a known hash: whatever version is there goes */
     var anyVersion: Boolean = false,
+    /**
+     * the pages that link to it when it is sent count as confirmed: for a delete the app makes on the user's behalf,
+     * like deleting a file a replace brought back again; never for a delete whose links were not checked
+     */
+    var confirmLinksAtSend: Boolean = false,
+    /** JSON of the version of another file with the same bytes that has to be on the server for this delete; else null */
+    var sameAsJson: String? = null,
     /** with `more-links`: JSON list of the pages that link to it now and were not shown, `{id, path}` */
     var newPagesJson: String = "[]",
     var failures: Int = 0,

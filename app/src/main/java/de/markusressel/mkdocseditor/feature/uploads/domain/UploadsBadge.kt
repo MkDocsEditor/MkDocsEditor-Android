@@ -20,12 +20,13 @@ data class UploadsBadge(val count: Int, val failed: Int, val others: Int = 0)
  * null while nothing waits: then the uploads screen has no button
  *
  * @param deletes files deleted without a connection, which count like files on their way
+ * @param notices replaces that kept both versions or brought a file back, which the user can still decide on
  */
-internal fun uploadsBadgeOf(files: List<StagedUpload>, others: Int = 0, deletes: List<QueuedDelete> = emptyList()): UploadsBadge? =
-    if (files.isEmpty() && others == 0 && deletes.isEmpty()) null
+internal fun uploadsBadgeOf(files: List<StagedUpload>, others: Int = 0, deletes: List<QueuedDelete> = emptyList(), notices: Int = 0): UploadsBadge? =
+    if (files.isEmpty() && others == 0 && deletes.isEmpty() && notices == 0) null
     else UploadsBadge(
-        count = files.size + deletes.size,
-        failed = files.count { it.needsUser } + deletes.count { it.needsUser },
+        count = files.size + deletes.size + notices,
+        failed = files.count { it.needsUser } + deletes.count { it.needsUser } + notices,
         others = others,
     )
 
@@ -34,10 +35,11 @@ internal class ObserveUploadsBadgeUseCase @Inject constructor(
     private val own: OwnStagedFiles,
     private val others: OtherAccountsFiles,
     private val deletes: QueuedDeleteActions,
+    private val notices: ReplaceNoticeActions,
 ) {
     operator fun invoke(): Flow<UploadsBadge?> =
-        combine(own.files, others.waiting, deletes.deletes) { files, waiting, queued ->
-            uploadsBadgeOf(files, waiting.sumOf { it.count }, queued)
+        combine(own.files, others.waiting, deletes.deletes, notices.shown) { files, waiting, queued, shown ->
+            uploadsBadgeOf(files, waiting.sumOf { it.count }, queued, shown.size)
         }
             .distinctUntilChanged()
 }
