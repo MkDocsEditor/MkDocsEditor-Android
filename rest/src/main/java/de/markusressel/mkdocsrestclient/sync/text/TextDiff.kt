@@ -10,7 +10,8 @@ import kotlin.math.abs
  * while typing) cheap. The remaining middle part is diffed with the Myers algorithm so
  * that unrelated text between several edits (e.g. formatting markers around a selection)
  * is kept instead of being deleted and inserted again. If the middle part differs too
- * much for that, whole lines are diffed first (see [lineHunks]).
+ * much for that, whole lines are diffed first (see [lineHunks]). A diff for a merge always starts with whole lines: by
+ * character, a short line between two new ones can match letters of theirs, and an edit would end up in another line.
  */
 object TextDiff {
 
@@ -117,7 +118,8 @@ object TextDiff {
 
         var start = prefix
         var bMid = b.copyOfRange(prefix, b.size - suffix)
-        val hunks = myers(a.copyOfRange(prefix, a.size - suffix), bMid, deadline)?.let(::mergeShortEqualities) ?: run {
+        val byCharacter = if (exact) null else myers(a.copyOfRange(prefix, a.size - suffix), bMid, deadline)
+        val hunks = byCharacter?.let(::mergeShortEqualities) ?: run {
             // whole lines: what is left must start and end at line boundaries, or a change on every line (an indent)
             // would leave a partial line at one end, and the line counts would differ
             while (start > 0 && a[start - 1] != '\n'.code) start--
@@ -201,10 +203,10 @@ object TextDiff {
     }
 
     /**
-     * The diff of texts that differ too much for [myers] by character: whole lines are diffed, then each changed block
-     * of lines by character where that fits, or line by line when it has as many lines as before. The text that stayed
-     * the same stays out of the splices, so a rebase can tell it from the text that changed (one splice over everything
-     * would replace text others edited meanwhile).
+     * The diff of whole lines, for a merge and for texts that differ too much for [myers] by character. Then each changed
+     * block of lines is diffed by character: line by line when it has as many lines as before, otherwise as a whole where
+     * that fits. The text that stayed the same stays out of the splices, so a rebase can tell it from the text that changed
+     * (one splice over everything would replace text others edited meanwhile).
      */
     private fun lineHunks(a: IntArray, b: IntArray, deadline: Long): List<Hunk> {
         val aStarts = lineStarts(a)
@@ -216,9 +218,17 @@ object TextDiff {
         val lines = ArrayList<Hunk>()
         lineBlocks(lineIds(a, aStarts), 0, aStarts.size - 1, lineIds(b, bStarts), 0, bStarts.size - 1, lines, deadline)
         val result = ArrayList<Hunk>()
-        fun refine(aStart: Int, aEnd: Int, bStart: Int, bEnd: Int): Boolean {
-            val refined = myers(a.copyOfRange(aStart, aEnd), b.copyOfRange(bStart, bEnd), deadline)?.let(::mergeShortEqualities)
-                ?: return false
+        fun refine(aFrom: Int, aTo: Int, bFrom: Int, bTo: Int): Boolean {
+            val most = minOf(aTo - aFrom, bTo - bFrom)
+            var prefix = 0
+            while (prefix < most && a[aFrom + prefix] == b[bFrom + prefix]) prefix++
+            var suffix = 0
+            while (suffix < most - prefix && a[aTo - 1 - suffix] == b[bTo - 1 - suffix]) suffix++
+            val aStart = aFrom + prefix
+            val bStart = bFrom + prefix
+            if (aStart == aTo - suffix && bStart == bTo - suffix) return true
+            val refined = myers(a.copyOfRange(aStart, aTo - suffix), b.copyOfRange(bStart, bTo - suffix), deadline)
+                ?.let(::mergeShortEqualities) ?: return false
             refined.forEach { result.add(Hunk(aStart + it.aStart, aStart + it.aEnd, bStart + it.bStart, bStart + it.bEnd)) }
             return true
         }
@@ -227,7 +237,6 @@ object TextDiff {
             val aEnd = aStarts[block.aEnd]
             val bStart = bStarts[block.bStart]
             val bEnd = bStarts[block.bEnd]
-            if (refine(aStart, aEnd, bStart, bEnd)) return@forEach
             val count = block.aEnd - block.aStart
             if (count > 1 && count == block.bEnd - block.bStart) {
                 // as many lines as before, each edited: diffed line by line
@@ -240,7 +249,7 @@ object TextDiff {
                         result.add(Hunk(aLineStart, aLineEnd, bLineStart, bLineEnd))
                     }
                 }
-            } else {
+            } else if (!refine(aStart, aEnd, bStart, bEnd)) {
                 result.add(Hunk(aStart, aEnd, bStart, bEnd))
             }
         }

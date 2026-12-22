@@ -1,9 +1,11 @@
 package de.markusressel.mkdocsrestclient.sync.text
 
+import java.time.Duration
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 
 class TextRebaseTest {
 
@@ -38,7 +40,9 @@ class TextRebaseTest {
 
     @Test
     fun `a local replace does not delete twice what the server deleted too`() {
-        assertEquals("aX", rebase("abcdef", "aX", "abf"))
+        // two versions of a word, both stay
+        assertEquals("aX abf", rebase("abcdef", "aX", "abf"))
+        assertEquals("a b X", rebase("a b c d e f", "a b X", "a b f"))
     }
 
     @Test
@@ -66,6 +70,174 @@ class TextRebaseTest {
     fun `an edit both sides made the same way is applied once`() {
         assertEquals("hello big world", rebase("hello world", "hello big world", "hello big world"))
         assertEquals("hello earth", rebase("hello world", "hello earth", "hello earth"))
+    }
+
+    @Test
+    fun `an edit both sides made the same way is applied once, wherever the diffs put it`() {
+        val base = "one\n\ntwo\n\nthree\n\nfour\n"
+        val added = base.replace("two\n", "two\n\nnew\n")
+        val more = listOf<(String) -> String>(
+            { it }, { "top\n$it" }, { it + "end\n" }, { it.replace("one", "one!") }, { it.replace("four", "4") },
+        )
+        for (mine in more) for (theirs in more) {
+            val expected = if (mine === theirs) mine(added) else mine(theirs(added))
+            assertEquals(expected, rebase(base, mine(added), theirs(added)))
+        }
+        // the hunks as two diffs could have put them
+        val behind = listOf(TextSplice(9, 0, "new\n\n"))
+        val before = listOf(TextSplice(8, 0, "\nnew\n"))
+        assertEquals(base.applySplices(behind), base.applySplices(before))
+        listOf(behind, before).forEach { assertEquals(emptyList(), rebaseSplices(base, base.applySplices(behind), base.applySplices(it), serverDiff = it)) }
+    }
+
+    @Test
+    fun `a deletion both sides made is applied once, wherever the diffs put it`() {
+        val base = "same\nsame\nother\n"
+        val local = "same\nother\n"
+        listOf(0, 5).forEach { assertEquals(emptyList(), rebaseSplices(base, local, local, serverDiff = listOf(TextSplice(it, 5, "")))) }
+    }
+
+    @Test
+    fun `an edit the server has once does not take two of the user along`() {
+        val base = "first line\n\nsecond line\n\nthird line\n"
+        val inSecond = base.replace("second", "item\nsecond")
+        val inThird = base.replace("third", "item\nthird")
+        val inBoth = inSecond.replace("third", "item\nthird")
+        // the same text at another place is another edit
+        assertEquals(inBoth, rebase(base, inThird, inSecond))
+        assertEquals(inBoth, rebase(base, inBoth, inSecond))
+    }
+
+    @Test
+    fun `random edits - what the server lacks is never dropped`() {
+        val random = Random(11)
+        repeat(3_000) { round ->
+            // few different lines, so an edit fits in many places
+            val base = List(random.nextInt(1, 8)) { listOf("", "a", "- a").random(random) + "\n" }
+            val mine = base.toMutableList()
+            repeat(random.nextInt(1, 4)) { mine.add(random.nextInt(mine.size + 1), "M\n") }
+            val theirs = base.toMutableList()
+            repeat(random.nextInt(0, 4)) { theirs.add(random.nextInt(theirs.size + 1), listOf("M\n", "T\n", "a\n").random(random)) }
+
+            val result = rebase(base.joinToString(""), mine.joinToString(""), theirs.joinToString(""))
+
+            fun String.count(char: Char) = count { it == char }
+            val both = mine.count { it == "M\n" } to theirs.count { it == "M\n" }
+            assertTrue(result.count('M') in maxOf(both.first, both.second)..both.first + both.second, "round $round: $base $mine $theirs $result")
+            assertEquals(theirs.count { it == "T\n" }, result.count('T'), "round $round: $base $mine $theirs $result")
+        }
+    }
+
+    /** the web client has the same cases: base, local text, text of the server, result */
+    @Test
+    fun `two versions of the same words stay whole words next to each other`() {
+        val cases = listOf(
+            listOf("Ich mag Birne.", "Ich mag Kirsche.", "Ich mag Banane.", "Ich mag Kirsche Banane."),
+            listOf("Treffen um 10 Uhr", "Treffen um 11 Uhr", "Treffen um 12 Uhr", "Treffen um 11 12 Uhr"),
+            listOf("Treffen um zehn Uhr", "Treffen um elf Uhr", "Treffen um zwölf Uhr", "Treffen um elf zwölf Uhr"),
+            listOf("Rot und Blau", "Rot und Grün", "Rot und Gelb", "Rot und Grün Gelb"),
+            listOf("eins zwei drei", "eins ZWEI DREI", "eins two drei", "eins ZWEI DREI two"),
+            listOf("Rot und Blau", "Rot und Grün\nneu", "Rot und Gelb", "Rot und Grün\nneu\nGelb"),
+            listOf("a b", "a x b", "a y b", "a x y b"),
+            listOf("aa 2026 bb", "AA 2026 BB", "aa 2027 bb", "AA 2027 BB"),
+            listOf("Ich mag Birne.", "Ich mag Kirsche.", "Ich mag Kirsche.", "Ich mag Kirsche."),
+            listOf("Der hausbau dauert", "Der Hausbau dauert", "Der hausbaus dauert", "Der Hausbaus dauert"),
+            listOf("ein Hauzbaj hier", "ein Mauzbaj hier", "ein Hauzbau hier", "ein Mauzbau hier"),
+            listOf("ein Birne hier", "ein Kirsche hier", "ein Banane hier", "ein Kirsche Banane hier"),
+            listOf("Jahr 2026 war", "Jahr 2016 war", "Jahr 2027 war", "Jahr 2016 2027 war"),
+            listOf("Jahr 2026 war", "Jahr 1026 war", "Jahr 2027 war", "Jahr 1027 war"),
+            listOf("foo_alt_bar", "foo_neu_bar", "foo_new_bar", "foo_neu new_bar"),
+            listOf("Ende. Danach", "Ende! Danach", "Ende? Danach", "Ende!? Danach"),
+            listOf("Kostet 10 Euro.", "Kostet 15 Euro.", "Kostet 20 Euro.", "Kostet 15 20 Euro."),
+            listOf("Ich mag Birne.", "Ich mag Kirsche.", "Ich mag Kirne.", "Ich mag Kirsche."),
+            listOf("Ich mag Birnen.", "Ich mag Birne.", "Ich mag Bananen.", "Ich mag Banane."),
+            listOf("Ich mag Birne.", "Ich mag.", "Ich mag Banane.", "Ich mag."),
+            listOf("Ich mag Birne.", "Ich mag Kirsche.", "Ich mag .", "Ich mag Kirsche."),
+            listOf("zwei und drei", "ALLES", "two und three", "ALLES two three"),
+            listOf("zwei und drei", "two und three", "ALLES", "two three ALLES"),
+            listOf("abcdef", "aXf", "abcZ Zdef", "aXZ Zf"),
+            listOf("abcdef", "aX", "abf", "aX abf"),
+            listOf("a b c", "a c", "X b c", "X c"),
+            listOf("der Satz", "mein Satz", "neu der Satz", "neu mein Satz"),
+            listOf("eins 😀", "eins 😁", "eins 😂", "eins 😁😂"),
+            listOf("Ich mag Birne.", "Ich mag Birne neu.", "Ich mag Banane.", "Ich mag Banane neu."),
+            listOf("eine Birne da", "eine Kirsche da", "eine Birnen da", "eine Kirschen da"),
+            listOf("zwei und drei und vier", "ALLES", "two und drei und four\nfive", "ALLES two\nfour\nfive"),
+            listOf("zwei und drei", "ALLES", "ALLES und three", "ALLES ALLES three"),
+            listOf("eins zwei drei vier", "eins drei vier", "eins X vier", "eins X vier"),
+            listOf("abcdef", "aXf", "abcZdef", "aXZf"),
+            listOf("baa", "aaaa", "bbb bba", "aaaa bbb bba"),
+            listOf(
+                "Zeile 2\nZeile 3 mit Text 3.\n", "Zeile 2\nEtwas anderes.\n", "Zeile 2\nDanach.\nZeile 3 mit Text 3.\n",
+                "Zeile 2\nDanach.\nEtwas anderes.\n",
+            ),
+        )
+        val wrong = cases.mapNotNull { (base, local, server, expected) ->
+            rebase(base, local, server).takeIf { it != expected }?.let { "$base | $local | $server: $it instead of $expected" }
+        }
+        assertEquals(emptyList(), wrong)
+    }
+
+    @Test
+    fun `an edit in a short line stays in it when the lines around it are new`() {
+        val base = (1..7).map { "Zeile $it mit Text $it.\n" }
+        val server = base.toMutableList().also { it[1] = "Alles neu davor.\n"; it[3] = "Alles neu danach.\n" }
+        for (edited in listOf("Zeile 3 mit viel Text 3.\n", "Zeile 3.\n", "Zeile 3 ohne Text 3.\n", "Etwas anderes.\n")) {
+            val local = base.toMutableList().also { it[2] = edited }
+            val expected = server.toMutableList().also { it[2] = edited }
+            assertEquals(expected.joinToString(""), rebase(base.joinToString(""), local.joinToString(""), server.joinToString("")))
+        }
+    }
+
+    /** whether all characters of [part] are in this text in the same order */
+    private fun String.hasInOrder(part: String): Boolean {
+        var at = 0
+        forEach { if (at < part.length && it == part[at]) at++ }
+        return at == part.length
+    }
+
+    @Test
+    fun `random typing - every character of both sides is there`() {
+        val random = Random(23)
+        // few characters, so that words double and edits touch each other
+        fun typed() = String(CharArray(random.nextInt(1, 5)) { "ab \n".random(random) })
+        fun String.withTyped(count: Int) = (0 until count).fold(this) { text, _ ->
+            val at = random.nextInt(text.length + 1)
+            text.substring(0, at) + typed() + text.substring(at)
+        }
+        repeat(20_000) { round ->
+            val base = "".withTyped(random.nextInt(0, 5))
+            // some edits reached the server already
+            val both = base.withTyped(random.nextInt(0, 2))
+            val local = both.withTyped(random.nextInt(0, 3))
+            val server = both.withTyped(random.nextInt(0, 3))
+            val result = rebase(base, local, server)
+            val texts = "round $round: ${listOf(base, local, server, result).map { "<$it>" }}"
+            listOf(local, server).forEach { side ->
+                // a diff may take a character that stayed for one that was replaced by itself
+                val typed = TextDiff.diffForMerge(base, side, deadline = Long.MAX_VALUE)!!.joinToString("") { it.insert }
+                assertTrue(result.hasInOrder(typed), "<$typed> is missing, $texts")
+            }
+        }
+    }
+
+    @Test
+    fun `several versions in one replaced range are all kept apart`() {
+        assertEquals("ALLES\nneu\ntwo three", rebase("zwei und drei", "ALLES\nneu", "two und three"))
+        assertEquals("", rebase("Birne", "", ""))
+        // a small edit of others goes with a deletion of the text around it
+        assertEquals("Ich mag .", rebase("Ich mag Birne.", "Ich mag .", "Ich mag Banane."))
+        // a letter outside of the basic plane, and one with a combining mark
+        assertEquals("x 𝒳b 𝒳c y", rebase("x 𝒳a y", "x 𝒳b y", "x 𝒳c y"))
+        assertEquals("x bu\u0308 cu\u0308 y", rebase("x au\u0308 y", "x bu\u0308 y", "x cu\u0308 y"))
+    }
+
+    @Test
+    fun `a long word at another word is compared fast`() {
+        val long = "aB3".repeat(100_000)
+        assertTimeoutPreemptively(Duration.ofSeconds(10)) {
+            assertEquals("x $long-Kirne y", rebase("x Birne y", "x $long-Birne y", "x Kirne y"))
+        }
     }
 
     @Test
