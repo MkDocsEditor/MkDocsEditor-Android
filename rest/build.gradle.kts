@@ -44,6 +44,9 @@ dependencies {
 
     api(libs.automerge)
 
+    // the web client compares texts with the same library
+    implementation(libs.diff.match.patch)
+
     testFixturesImplementation(libs.moshi)
 
     testImplementation(libs.kotlinx.coroutines.test)

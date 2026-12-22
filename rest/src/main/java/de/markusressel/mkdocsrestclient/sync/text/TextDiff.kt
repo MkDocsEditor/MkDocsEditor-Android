@@ -10,8 +10,7 @@ import kotlin.math.abs
  * while typing) cheap. The remaining middle part is diffed with the Myers algorithm so
  * that unrelated text between several edits (e.g. formatting markers around a selection)
  * is kept instead of being deleted and inserted again. If the middle part differs too
- * much for that, whole lines are diffed first (see [lineHunks]). A diff for a merge always starts with whole lines: by
- * character, a short line between two new ones can match letters of theirs, and an edit would end up in another line.
+ * much for that, whole lines are diffed first (see [lineHunks]).
  */
 object TextDiff {
 
@@ -81,23 +80,8 @@ object TextDiff {
     /**
      * @return the splices (UTF-16 indices, applied in order) that turn [old] into [new], at most [maxSplices]
      */
-    fun diff(old: String, new: String, budgetMs: Long = TIME_BUDGET_MS, maxSplices: Int = MAX_SPLICES): List<TextSplice> =
-        compute(old, new, System.nanoTime() + budgetMs * 1_000_000, maxSplices, exact = false)!!
-
-    /**
-     * The diff for a three-way merge, which tells the text that stayed the same from the text that changed: without a
-     * limit on the number of splices, and never one splice over everything that changed (that would replace the edits
-     * of others in between).
-     *
-     * @param deadline [System.nanoTime] by which the diff must be done
-     * @return the splices (UTF-16 indices, applied in order) that turn [old] into [new], or null when the diff was not
-     * done by [deadline]
-     */
-    fun diffForMerge(old: String, new: String, deadline: Long): List<TextSplice>? =
-        compute(old, new, deadline, Int.MAX_VALUE, exact = true)
-
-    /** @param exact null when out of time, instead of one splice over everything that changed */
-    private fun compute(old: String, new: String, deadline: Long, maxSplices: Int, exact: Boolean): List<TextSplice>? {
+    fun diff(old: String, new: String, budgetMs: Long = TIME_BUDGET_MS, maxSplices: Int = MAX_SPLICES): List<TextSplice> {
+        val deadline = System.nanoTime() + budgetMs * 1_000_000
         if (old == new) {
             return emptyList()
         }
@@ -118,8 +102,7 @@ object TextDiff {
 
         var start = prefix
         var bMid = b.copyOfRange(prefix, b.size - suffix)
-        val byCharacter = if (exact) null else myers(a.copyOfRange(prefix, a.size - suffix), bMid, deadline)
-        val hunks = byCharacter?.let(::mergeShortEqualities) ?: run {
+        val hunks = myers(a.copyOfRange(prefix, a.size - suffix), bMid, deadline)?.let(::mergeShortEqualities) ?: run {
             // whole lines: what is left must start and end at line boundaries, or a change on every line (an indent)
             // would leave a partial line at one end, and the line counts would differ
             while (start > 0 && a[start - 1] != '\n'.code) start--
@@ -131,7 +114,6 @@ object TextDiff {
         }
 
         val outOfTime = System.nanoTime() > deadline
-        if (outOfTime && exact) return null
         val limited = if (hunks.size > 1 && outOfTime) {
             // out of time, so the splices are a mix of fine and coarse ones: Automerge takes far longer for many coarse
             // splices than for one (minutes against seconds on a rewritten big page), so it is one, as without a budget
@@ -203,10 +185,10 @@ object TextDiff {
     }
 
     /**
-     * The diff of whole lines, for a merge and for texts that differ too much for [myers] by character. Then each changed
-     * block of lines is diffed by character: line by line when it has as many lines as before, otherwise as a whole where
-     * that fits. The text that stayed the same stays out of the splices, so a rebase can tell it from the text that changed
-     * (one splice over everything would replace text others edited meanwhile).
+     * The diff of texts that differ too much for [myers] by character: whole lines are diffed, then each changed block
+     * of lines by character where that fits, or line by line when it has as many lines as before. The text that stayed
+     * the same stays out of the splices, so a rebase can tell it from the text that changed (one splice over everything
+     * would replace text others edited meanwhile).
      */
     private fun lineHunks(a: IntArray, b: IntArray, deadline: Long): List<Hunk> {
         val aStarts = lineStarts(a)
@@ -218,17 +200,9 @@ object TextDiff {
         val lines = ArrayList<Hunk>()
         lineBlocks(lineIds(a, aStarts), 0, aStarts.size - 1, lineIds(b, bStarts), 0, bStarts.size - 1, lines, deadline)
         val result = ArrayList<Hunk>()
-        fun refine(aFrom: Int, aTo: Int, bFrom: Int, bTo: Int): Boolean {
-            val most = minOf(aTo - aFrom, bTo - bFrom)
-            var prefix = 0
-            while (prefix < most && a[aFrom + prefix] == b[bFrom + prefix]) prefix++
-            var suffix = 0
-            while (suffix < most - prefix && a[aTo - 1 - suffix] == b[bTo - 1 - suffix]) suffix++
-            val aStart = aFrom + prefix
-            val bStart = bFrom + prefix
-            if (aStart == aTo - suffix && bStart == bTo - suffix) return true
-            val refined = myers(a.copyOfRange(aStart, aTo - suffix), b.copyOfRange(bStart, bTo - suffix), deadline)
-                ?.let(::mergeShortEqualities) ?: return false
+        fun refine(aStart: Int, aEnd: Int, bStart: Int, bEnd: Int): Boolean {
+            val refined = myers(a.copyOfRange(aStart, aEnd), b.copyOfRange(bStart, bEnd), deadline)?.let(::mergeShortEqualities)
+                ?: return false
             refined.forEach { result.add(Hunk(aStart + it.aStart, aStart + it.aEnd, bStart + it.bStart, bStart + it.bEnd)) }
             return true
         }
@@ -237,6 +211,7 @@ object TextDiff {
             val aEnd = aStarts[block.aEnd]
             val bStart = bStarts[block.bStart]
             val bEnd = bStarts[block.bEnd]
+            if (refine(aStart, aEnd, bStart, bEnd)) return@forEach
             val count = block.aEnd - block.aStart
             if (count > 1 && count == block.bEnd - block.bStart) {
                 // as many lines as before, each edited: diffed line by line
@@ -249,7 +224,7 @@ object TextDiff {
                         result.add(Hunk(aLineStart, aLineEnd, bLineStart, bLineEnd))
                     }
                 }
-            } else if (!refine(aStart, aEnd, bStart, bEnd)) {
+            } else {
                 result.add(Hunk(aStart, aEnd, bStart, bEnd))
             }
         }

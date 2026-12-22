@@ -27,6 +27,7 @@ import de.markusressel.mkdocsrestclient.sync.automerge.protocol.UserInfo
 import de.markusressel.mkdocsrestclient.sync.text.REBASE_BUDGET_MS
 import de.markusressel.mkdocsrestclient.sync.text.TextDiff
 import de.markusressel.mkdocsrestclient.sync.text.TextSplice
+import de.markusressel.mkdocsrestclient.sync.text.diffForMerge
 import de.markusressel.mkdocsrestclient.sync.text.rebaseSplices
 import org.automerge.SyncState
 import java.security.SecureRandom
@@ -1024,7 +1025,7 @@ class DocumentSyncSession(
             return PreparedLineage(document, serverHeads, rebased = false, localToMerged = null)
         }
         document.applyLocalSplices(splices)
-        val localToMerged = TextDiff.diffForMerge(localText, document.text, deadline)
+        val localToMerged = diffForMerge(localText, document.text, deadline)
         return PreparedLineage(document, serverHeads, rebased = true, localToMerged = localToMerged)
     }
 

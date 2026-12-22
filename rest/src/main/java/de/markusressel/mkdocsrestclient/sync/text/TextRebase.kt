@@ -1,7 +1,5 @@
 package de.markusressel.mkdocsrestclient.sync.text
 
-import timber.log.Timber
-
 /**
  * Three-way merge of plain texts: moves the local edits (from [base] to [local])
  * onto [server], a text that was edited independently from the same [base].
@@ -9,20 +7,37 @@ import timber.log.Timber
  * Used when the server started a new document lineage (a new epoch) and the client
  * still holds unsynced edits made against the old one.
  *
- * A local edit only deletes text of [base] that is still in [server]: text the server
- * inserted into a range the local edit replaced stays, behind the local insert. So a
- * replaced range never takes the edits of other people with it. Three exceptions:
+ * The web client has the same rules (`rebaseChanges` in rebase.ts), in the same functions, and the same test cases
+ * (`rebaseCases.json`): change both together.
  *
- * - an edit both made the same way is applied once, and so is the part of an insert that both have, see [withoutKnown];
- * - where both replaced the same words, whole words of both versions stay, the local one first, see [replacedByBoth]
- *   and [separatorBetween];
- * - a small server insert (a word or less) inside text a local deletion removed on both sides of it goes with that
- *   text, so deleting a line does not leave a fixed typo of it behind as a stray fragment.
+ * - When the local text has all of [server] in it, in order, and no word that is gone there, it is the result: the server
+ *   has an earlier version of it ([onTop]).
+ * - A change that [server] has as well counts once. So does new text of which [server] has a part in the same place, or the
+ *   other way round, unless the shorter one is only white space ([withoutKnown]).
+ * - New text goes before what others inserted at the same place, and before what they put in the place of the text around
+ *   it. But of two inserts, one that continues the word before it goes first, and one that continues in the word after it
+ *   goes last ([goesFirst]). What replaces text stays behind what they inserted before that.
+ * - When both replaced the same word, both versions of the word stay, apart by a space, or by a line break when one of them
+ *   has one. So do several versions of others in one replacement ([replacedByBoth]).
+ * - Only text of [base] is removed. What others inserted into it stays, after the new text. But a word or less goes with the
+ *   text on both sides of it that is only removed: a deleted line leaves no corrected typo behind.
+ * - A removed line stays as a whole, with the change of others, when a part of it would end up in another line: when the
+ *   words around the change are in the new text (the line was moved, or the diff took a wrong one of several equal lines
+ *   for the one that stayed), when others put more than a word into the line or left no word of it, and when several lines
+ *   were replaced. A line that is there twice is better than a part of it in another line.
+ * - Text for a line that others deleted, and text before a new line of others, ends with a line break. Nothing of others
+ *   gets into a new word ([withoutChance]).
+ * - Words of both that end up next to each other are kept apart, by a line break in a blank line, else by a space
+ *   (`toSplices`). So is text that others typed into a blank line that is removed: it keeps its line.
  *
- * The diffs are those for a merge ([TextDiff.diffForMerge]): a diff that merged splices or gave up early would put
- * text others changed inside a local edit, which replaces it.
+ * Known limits, as nothing tells who typed what [server] has: the same edit of two people in the same place counts once.
+ * That is right for a line in a list, but when both add an "I" to the tally "III", it becomes "IIII". And a short insert
+ * that is a part of the other one's by chance is not there on its own: "e" here and "hello" there become "hello". Two
+ * inserts in the same place that only have a part in common both stay as a whole: "one two" and "one three" become
+ * "one two one three". And a line that was cut can be lost when the server got only that, and it was pasted one place away:
+ * that looks like others had deleted the line next to it.
  *
- * @param serverDiff the diff from [base] to [server], if already known
+ * @param serverDiff the diff from [base] to [server] ([diffForMerge]), if already known
  * @param deadline [System.nanoTime] by which the diffs must be done
  * @param maxSplices the most splices returned: neighbours are merged beyond that, see [limitTo]
  * @return splices (applied in order) that apply the local edits to [server], or null when the diffs were not done by
@@ -36,74 +51,14 @@ fun rebaseSplices(
     deadline: Long = System.nanoTime() + REBASE_BUDGET_MS * 1_000_000,
     maxSplices: Int = TextDiff.MAX_SPLICES,
 ): List<TextSplice>? {
-    val allLocalHunks = (TextDiff.diffForMerge(base, local, deadline) ?: return null).toBaseHunks()
-    if (allLocalHunks.isEmpty()) {
-        return emptyList()
-    }
-    val allServerHunks = (serverDiff ?: TextDiff.diffForMerge(base, server, deadline) ?: return null).toBaseHunks()
-    val unknown = withoutKnown(base, allLocalHunks, allServerHunks)
-    val words = replacedByBoth(unknown.base, unknown.local, unknown.server)
-    val localHunks = unknown.local.withWhole(words, unknown.base)
-    val serverHunks = unknown.server.withWhole(words, unknown.base)
-    // shift[i]: how far the server hunks in front of hunk i moved the text
-    val shift = IntArray(serverHunks.size + 1)
-    serverHunks.forEachIndexed { i, hunk -> shift[i + 1] = shift[i] + hunk.insert.length - (hunk.end - hunk.start) }
-
-    val result = ArrayList<TextSplice>()
-    var resultDelta = 0
-    fun emit(serverIndex: Int, deleteCount: Int, insert: String) {
-        result.add(TextSplice(serverIndex + resultDelta, deleteCount, insert))
-        resultDelta += insert.length - deleteCount
-    }
-
-    localHunks.forEach { hunk ->
-        var i = firstHunkAt(serverHunks, hunk)
-        // where the local insert goes, like transformIndex: in front of what the server inserted at the same place,
-        // and at the start of what the server replaced around it. What replaces text stays at that text, behind what the
-        // server inserted in front of it
-        val first = serverHunks.getOrNull(i)
-        val insertAt = if (first != null && first.start < hunk.start) first.start + shift[i] else hunk.start + shift[i]
-
-        // the versions of others of the words this hunk replaces are kept apart from it, and from each other
-        val apart = words.hasOneIn(hunk)
-        val next = if (apart) serverHunks.firstInsertIn(hunk, from = i) else ""
-        val insert = hunk.insert + separatorBetween(hunk.insert, next)
-        var previous = ""
-
-        // the text of the replaced base range that is still in the server text, as (server index, length)
-        val deletes = ArrayList<IntArray>()
-        val separators = ArrayList<String>()
-        var position = hunk.start
-        while (i < serverHunks.size && serverHunks[i].start < hunk.end) {
-            val server = serverHunks[i]
-            val separator = if (apart) separatorBetween(previous, server.insert) else ""
-            if (server.insert.isNotEmpty()) previous = server.insert
-            // only a pure deletion: a replacement keeps what the server changed in it, like a number it corrected
-            val enclosed = hunk.insert.isEmpty() && server.start > hunk.start && server.end < hunk.end
-            if (enclosed && server.insert.isFragment()) {
-                // removed with the text around it, see above
-                Timber.i("Rebase drops a server insert of ${server.insert.length} characters inside a local deletion")
-                deletes.add(intArrayOf(position + shift[i], server.start - position + server.insert.length))
-                separators.add("")
-            } else if (server.start > position) {
-                deletes.add(intArrayOf(position + shift[i], server.start - position))
-                separators.add(separator)
-            }
-            position = maxOf(position, server.end)
-            i++
-        }
-        if (position < hunk.end) {
-            deletes.add(intArrayOf(position + shift[i], hunk.end - position))
-            separators.add("")
-        }
-
-        val firstDelete = deletes.firstOrNull()
-        val inOne = firstDelete != null && firstDelete[0] == insertAt
-        if (inOne) emit(insertAt, firstDelete[1], insert) else if (insert.isNotEmpty()) emit(insertAt, 0, insert)
-        for (index in (if (inOne) 1 else 0) until deletes.size) emit(deletes[index][0], deletes[index][1], separators[index])
+    if (base == local) return emptyList()
+    val mine = (diffForMerge(base, local, deadline) ?: return null).toChanges()
+    val splices = onTop(base, local, server) ?: run {
+        val others = (serverDiff ?: diffForMerge(base, server, deadline) ?: return null).toChanges()
+        rebaseChanges(base, mine, others, server)
     }
     // merging only replaces text of the server by itself
-    return result.limitTo(maxSplices, server)
+    return splices.limitTo(maxSplices, server)
 }
 
 /**
@@ -112,332 +67,722 @@ fun rebaseSplices(
  */
 const val REBASE_BUDGET_MS = 20_000L
 
-/** the most a server insert can be to go with the text a local edit removed around it */
-private const val MAX_FRAGMENT_LENGTH = 24
+/** The most an insert by others can be to go with the text around it that a change removes */
+private const val MAX_FRAGMENT = 24
 
-/** a word or less: no whitespace, so no line break and no second word */
-private fun String.isFragment() = isNotEmpty() && length <= MAX_FRAGMENT_LENGTH && none { it.isWhitespace() }
+/** The most of a line on each side of a change that is searched for the next word */
+private const val MAX_AROUND = 200
 
-/** A splice in the coordinates of the base text: [start, end) of it is replaced with [insert] */
-private class BaseHunk(val start: Int, val end: Int, val insert: String)
+/** A change of the base text: the range is replaced with [insert]. All positions are those in the base text. */
+private class Change(from: Int, to: Int, val insert: String) : TextRange(from, to) {
+    val isInsert: Boolean
+        get() = from == to
+}
 
-/** @return what stands first of the inserts in the text [hunk] deletes, empty when there is none */
-private fun List<BaseHunk>.firstInsertIn(hunk: BaseHunk, from: Int): String {
-    var i = from
-    while (i < size && this[i].start < hunk.end) if (this[i].insert.isNotEmpty()) return this[i].insert else i++
-    return ""
+/** @receiver splices applied in order, ascending and not overlapping, as [diffForMerge] returns them */
+private fun List<TextSplice>.toChanges(): List<Change> {
+    var shift = 0
+    return map { splice ->
+        val from = splice.index - shift
+        shift += splice.insert.length - splice.deleteCount
+        Change(from, from + splice.deleteCount, splice.insert)
+    }
+}
+
+/** @return whether this is a word or less: without white space, so no line break and no second word */
+private fun String.isFragment() = isNotEmpty() && length <= MAX_FRAGMENT && none { it.isWhitespace() }
+
+/**
+ * @return the words of [range] in [base] with the word before them, and with the one after them, as pairs in the order of
+ * the text: as far as [within] and the line have them
+ */
+private fun wordsAround(base: String, range: TextRange, within: TextRange): List<Pair<String, String>> {
+    val last = base.substring(maxOf(within.from, range.from - MAX_AROUND), range.from).substringAfterLast('\n')
+    val first = base.substring(range.to, maxOf(range.to, minOf(within.to, range.to + MAX_AROUND))).substringBefore('\n')
+    val start = last.startOfWord()
+    val end = first.endOfWord()
+    val text = (last.substring(start) + base.substring(range) + first.substring(0, end)).trim()
+    val before = last.substring(0, start)
+    val after = first.substring(end)
+    val previous = before.words().lastOrNull()?.let(before::substring)
+    val next = after.words().firstOrNull()?.let(after::substring)
+    if (text.isEmpty()) return if (previous != null && next != null) listOf(previous to next) else emptyList()
+    if (previous == null && next == null) return listOf(text to "")
+    return listOfNotNull(previous?.let { it to text }, next?.let { text to it })
+}
+
+/** @return whether this line has the first one of [words], and the other one somewhere after it */
+private fun String.hasInOrder(words: Pair<String, String>): Boolean {
+    val at = indexOf(words.first)
+    return at >= 0 && indexOf(words.second, at + words.first.length) >= 0
 }
 
 /**
- * What keeps two versions of the same words apart, [first] and the [second] behind it. Without it, "pear" as "cherry" and
- * as "banana" would become one word.
+ * @return whether [theirs] goes before [mine], both inserted into [base] at [at]: only when it goes on with the word before
+ * that place and [mine] does not, or [mine] starts the word after it and [theirs] does not. "6 Liter" and "65" become
+ * "65 Liter".
  */
+private fun goesFirst(base: String, at: Int, mine: String, theirs: String): Boolean {
+    val isAfterWord = base.hasWordBefore(at)
+    val isBeforeWord = base.hasWordAt(at)
+    fun continues(text: String) = if (isAfterWord && text.hasWordAt()) 1 else 0
+    fun leadsOn(text: String) = if (isBeforeWord && text.hasWordBefore()) 1 else 0
+    return continues(theirs) + leadsOn(mine) > continues(mine) + leadsOn(theirs)
+}
+
+private fun isLineStart(base: String, index: Int) = index == 0 || base[index - 1] == '\n'
+
+/** @return whether this change only puts lines between others */
+private fun Change.isNewLine(base: String) = isInsert && insert.endsWith('\n') && isLineStart(base, from)
+
+/** @return what keeps two versions of the same words apart, [first] right before [second] */
 private fun separatorBetween(first: String, second: String): String = when {
     first.isEmpty() || second.isEmpty() || first.last().isWhitespace() || second.first().isWhitespace() -> ""
     '\n' in first || '\n' in second -> "\n"
     else -> " "
 }
 
-/** A range [from, to) of the base text */
-private class Span(val from: Int, val to: Int)
+/** What a change does to the base text, the same for all changes with the same effect, see [effect] */
+private data class Effect(val from: Int, val to: Int, val insert: String)
 
-/** letters and digits by Unicode, and marks that combine with them: everything else separates words. As in the web client. */
-private val WORDS = Regex("[\\p{L}\\p{Nd}\\p{M}]+")
-private val WORD_CHARACTER = Regex("[\\p{L}\\p{Nd}\\p{M}]")
-
-/** @return the letters and digits this text starts with */
-private fun String.wordAtStart(): String = WORDS.find(this)?.takeIf { it.range.first == 0 }?.value.orEmpty()
-
-/** @return the letters and digits this text ends with. Not a regex for the end: that takes quadratic time for a long word. */
-private fun String.wordAtEnd(): String {
-    var start = length
-    while (start > 0) {
-        val before = offsetByCodePoints(start, -1)
-        if (!WORD_CHARACTER.matches(substring(before, start))) break
-        start = before
+/**
+ * A diff may put an inserted or a removed line one line break earlier or later, so the change is moved to the start of the
+ * text as far as that makes no difference.
+ */
+private fun Change.effect(base: String): Effect {
+    var from = from
+    var to = to
+    var start = 0
+    var end = insert.length
+    while (to > from && end > start && base[to - 1] == insert[end - 1]) {
+        to--
+        end--
     }
-    return substring(start)
+    while (to > from && end > start && base[from] == insert[start]) {
+        from++
+        start++
+    }
+    val insert = insert.substring(start, end)
+    if (from == to) {
+        var moved = 0
+        while (insert.isNotEmpty() && from > 0 && base[from - 1] == insert[insert.length - 1 - moved % insert.length]) {
+            from--
+            moved++
+        }
+        return Effect(from, from, insert.rotated(-moved))
+    }
+    while (insert.isEmpty() && from > 0 && base[from - 1] == base[to - 1]) {
+        from--
+        to--
+    }
+    return Effect(from, to, insert)
+}
+
+/** @return this text with its first [by] characters at its end, or its last ones at its start */
+private fun String.rotated(by: Int): String {
+    if (isEmpty()) return this
+    val cut = by.mod(length)
+    return substring(cut) + substring(0, cut)
 }
 
 /**
- * The words of the base text both sides replaced. The diffs compare characters, so they keep the letters two words share:
- * "Birne" as "Kirsche" and as "Banane" would become "Kanasche", and 10 as 11 and as 12 would become 112. Changes at
- * different places of a word do not count, like two corrected typos: they merge.
- *
- * A word the server deleted counts too: what the user made of it stays whole, instead of the letters that are new in it.
- * One the user deleted does not: small edits of others in it go with the text around them.
+ * @param isOthers whether [changes] are those of others. Words that only got something inserted, or that are gone, are only
+ * in the result then.
+ * @return the part of each of [words] that [changes] replace, by the index of the word. It takes the word as a whole, so it
+ * does not depend on what a diff kept in it.
  */
-private fun replacedByBoth(base: String, local: List<BaseHunk>, server: List<BaseHunk>): List<Span> {
-    if (local.isEmpty() || server.isEmpty()) return emptyList()
-    val words = WORDS.findAll(base).map { Span(it.range.first, it.range.last + 1) }.toList()
-    val theirs = replacedParts(base, words, server, withGone = true)
-    return replacedParts(base, words, local, withGone = false).mapNotNull { (index, mine) ->
-        words[index].takeIf { theirs[index]?.let { it.from <= mine.to && mine.from <= it.to } == true }
-    }
-}
-
-/**
- * The part of each of [words] that [hunks] replace, by the index of the word. Words that only got something inserted at one
- * place are not in it, and those that are gone only [withGone].
- */
-private fun replacedParts(base: String, words: List<Span>, hunks: List<BaseHunk>, withGone: Boolean): Map<Int, Span> {
-    val parts = LinkedHashMap<Int, Span>()
+private fun replacedParts(base: String, words: List<TextRange>, changes: List<Change>, isOthers: Boolean): Map<Int, TextRange> {
+    val parts = LinkedHashMap<Int, TextRange>()
     var first = 0
     words.forEachIndexed { index, word ->
-        while (first < hunks.size && hunks[first].end < word.from) first++
+        while (first < changes.size && changes[first].to < word.from) first++
+        // no change touches the word
+        if (first == changes.size || changes[first].from > word.to) return@forEachIndexed
         val version = StringBuilder()
         var position = word.from
-        var from = word.to
-        var to = word.from
-        var within = true
+        var part = TextRange(word.to, word.from)
+        var isWithin = true
         var i = first
-        while (i < hunks.size && hunks[i].start <= word.to) {
-            val hunk = hunks[i++]
+        while (i < changes.size && changes[i].from <= word.to) {
+            val change = changes[i++]
             when {
-                // text inserted right in front of or behind the word is a part of it as far as it is glued to it
-                hunk.start == hunk.end && hunk.start == word.from -> version.append(hunk.insert.wordAtEnd())
-                hunk.start == hunk.end && hunk.start == word.to -> {
-                    version.append(base, position, word.to).append(hunk.insert.wordAtStart())
-                    position = word.to
+                // text inserted right before or after the word is a part of it as far as it is glued to it
+                change.isInsert && change.from == word.from ->
+                    version.append(change.insert, change.insert.startOfWord(), change.insert.length)
+                change.isInsert && change.from == word.to -> {
+                    version.append(base, position, change.from).append(change.insert, 0, change.insert.endOfWord())
+                    position = change.from
                 }
-                hunk.start < word.to && hunk.end > word.from -> {
-                    if (hunk.start < word.from || hunk.end > word.to) within = false
-                    version.append(base, position, maxOf(position, hunk.start)).append(hunk.insert)
-                    position = minOf(hunk.end, word.to)
-                    from = minOf(from, maxOf(hunk.start, word.from))
-                    to = position
+                change.from < word.to && change.to > word.from -> {
+                    // what a change replaces as a whole has nothing that stayed
+                    if (change !in word || change.length >= word.length) isWithin = false
+                    version.append(base, position, maxOf(position, change.from)).append(change.insert)
+                    position = minOf(change.to, word.to)
+                    part = TextRange(minOf(part.from, maxOf(change.from, word.from)), position)
                 }
             }
         }
-        // no hunk touches the word
-        if (i == first) return@forEachIndexed
         version.append(base, position, word.to)
-        // as a whole, so it does not depend on what a diff kept in the word
-        val part = if (within) BaseHunk(word.from, word.to, version.toString()).changedPart(base) else Span(from, to)
-        if ((withGone || version.isNotEmpty()) && part.from < part.to) parts[index] = part
+        if (isWithin) part = changedPart(base, word, version)
+        val isReplaced = part.from < part.to
+        val isIn = if (isReplaced) version.isNotEmpty() || isOthers else isOthers && !version.contentEquals(base.substring(word))
+        if (isIn) parts[index] = part
     }
     return parts
 }
 
-/** @return the part of the base text this hunk changes, without what it ends and then what it starts with anyway */
-private fun BaseHunk.changedPart(base: String): Span {
-    var from = start
-    var to = end
-    var length = insert.length
-    while (to > from && length > 0 && base[to - 1] == insert[length - 1]) {
+/** @return the part of [word] that is different in [version]: without the same end, then the same start */
+private fun changedPart(base: String, word: TextRange, version: CharSequence): TextRange {
+    var from = word.from
+    var to = word.to
+    var end = version.length
+    while (to > from && end > 0 && base[to - 1] == version[end - 1]) {
         to--
-        length--
+        end--
     }
-    while (from < to && from - start < length && base[from] == insert[from - start]) from++
-    return Span(from, to)
+    while (from < to && from - word.from < end && base[from] == version[from - word.from]) from++
+    return TextRange(from, to)
 }
 
-/** @receiver ascending words. @return whether one of them is in the text [hunk] deletes */
-private fun List<Span>.hasOneIn(hunk: BaseHunk): Boolean {
-    val found = binarySearch { it.from.compareTo(hunk.start) }
-    return getOrNull(if (found < 0) -found - 1 else found)?.let { it.to <= hunk.end } == true
+/**
+ * The words that both replaced; [others] may also have removed them. A diff keeps the letters that two words share: with
+ * "Birne" changed to "Kirsche" here and to "Banane" there, the letters would mix, and 10 changed to 15 and to 20 would be
+ * 25. Changes apart from each other in a word do not count, like two corrected typos.
+ */
+private fun replacedByBoth(base: String, mine: List<Change>, others: List<Change>): List<TextRange> {
+    if (mine.isEmpty() || others.isEmpty()) return emptyList()
+    val words = base.words().toList()
+    val theirs = replacedParts(base, words, others, isOthers = true)
+    return replacedParts(base, words, mine, isOthers = false).mapNotNull { (index, part) ->
+        val word = words[index]
+        val other = theirs[index]
+        if (other == null || other.from > part.to || part.from > other.to) return@mapNotNull null
+        // what others only added to a word stays with it when that is a new word here
+        val isNew = part.from == word.from && part.to == word.to
+        word.takeIf { other.from < other.to || isNew }
+    }
 }
 
-/** @return these hunks, where those that change one of [words] replace it as a whole */
-private fun List<BaseHunk>.withWhole(words: List<Span>, base: String): List<BaseHunk> {
-    if (words.isEmpty()) return this
-    val result = ArrayList<BaseHunk>()
-    var word = 0
-    var first = 0
-    while (first < size) {
-        var start = this[first].start
-        var end = this[first].end
-        while (word < words.size && words[word].to < start) word++
-        var last = first
-        var touched = word
-        // each word can reach the next hunk, and that one the next word
-        while (true) {
-            if (touched < words.size && words[touched].from <= end) {
-                start = minOf(start, words[touched].from)
-                end = maxOf(end, words[touched].to)
-                touched++
-            } else if (last < lastIndex && this[last + 1].start <= end) {
-                end = maxOf(end, this[++last].end)
-            } else {
-                break
-            }
-        }
-        val text = StringBuilder()
-        var position = start
-        for (index in first..last) {
-            text.append(base, position, this[index].start).append(this[index].insert)
-            position = this[index].end
-        }
-        result += BaseHunk(start, end, text.append(base, position, end).toString())
-        first = last + 1
+/** A change, and where its insert is in the text with all changes: [start, end) */
+private class Placed(val change: Change, val start: Int, val end: Int) {
+    val from get() = change.from
+    val to get() = change.to
+}
+
+/**
+ * [mine], where a new word has no letters that stayed in it by chance (less than half of it, or of the old word), if others
+ * changed something there: their text would get into my word. "Saft" in place of "Milch" and "Brot" keeps the "t", and a new
+ * line before "Brot" would come before it.
+ */
+private fun withoutChance(base: String, mine: List<Change>, others: List<Change>): List<Change> {
+    if (mine.isEmpty() || others.isEmpty()) return mine
+    val withMine = StringBuilder()
+    var position = 0
+    val placed = mine.mapTo(ArrayList()) { change ->
+        withMine.append(base, position, change.from)
+        val start = withMine.length
+        withMine.append(change.insert)
+        position = change.to
+        Placed(change, start, withMine.length)
     }
+    val text = withMine.append(base, position, base.length).toString()
+
+    val result = ArrayList<Change>()
+    var next = 0
+    var firstOther = 0
+    for (word in text.words()) {
+        while (next < placed.size && placed[next].end < word.from) result += placed[next++].change
+        if (next == placed.size) break
+        var after = next
+        while (after < placed.size && placed[after].start <= word.to) after++
+        val near = placed.subList(next, after)
+        // nothing of the old text is gone: it did not make room for a new word
+        if (near.all { it.change.isInsert }) continue
+        val olds = oldWordsByChance(base, near, word)
+        if (olds.isEmpty()) continue
+        // the one before can be a part of the last word already
+        val one = near.first()
+        val last = near.last()
+        val from = one.from - maxOf(one.start - word.from, 0)
+        val to = last.to + maxOf(word.to - last.end, 0)
+        while (firstOther < others.size && others[firstOther].to < from) firstOther++
+        var isTouched = false
+        var i = firstOther
+        while (i < others.size && others[i].from <= to) {
+            val other = others[i++]
+            // two that replaced the same word have their own rules
+            if (other.isInsert || olds.none { other in it }) isTouched = true
+        }
+        if (!isTouched) continue
+        val start = minOf(one.start, word.from)
+        val end = maxOf(last.end, word.to)
+        placed[after - 1] = Placed(Change(from, to, text.substring(start, end)), start, end)
+        next = after - 1
+    }
+    for (i in next until placed.size) result += placed[i].change
     return result
 }
 
-/** An edit of the base text at the first of all places where it gives the same text, see [toComparable] */
-private data class ComparableEdit(val start: Int, val deleted: Int, val insert: String)
-
 /**
- * A diff can put the same edit in several places: a new line "x" behind another line is "x\n" at the start of the next one,
- * or "\nx" in front of the line break. What it picks depends on the other edits. So an edit loses what it starts and ends
- * with anyway, and an insert or a deletion moves to the front as far as the text stays the same.
+ * @return the old words of which little is in the new [word], with the changes [near] it; none when it is an old word that
+ * only changed
  */
-private fun BaseHunk.toComparable(base: String): ComparableEdit {
-    val range = changedPart(base)
-    val deleted = range.to - range.from
-    val insert = insert.substring(range.from - start, insert.length - (end - range.to))
-    // a replacement has only one place
-    if (deleted > 0 && insert.isNotEmpty()) return ComparableEdit(range.from, deleted, insert)
-    val text = insert.ifEmpty { base.substring(range.from, range.to) }
-    if (text.isEmpty()) return ComparableEdit(range.from, 0, "")
-    var moved = 0
-    while (moved < MAX_MOVE && moved < range.from && base[range.from - moved - 1] == text[text.length - 1 - moved % text.length]) moved++
-    val turned = moved % text.length
-    return ComparableEdit(range.from - moved, deleted, if (deleted > 0) "" else text.takeLast(turned) + text.dropLast(turned))
-}
+private fun oldWordsByChance(base: String, near: List<Placed>, word: TextRange): List<TextRange> {
+    class Old(val range: TextRange, var stayed: Int)
 
-/** a limit for texts of one repeated character: an edit that could move further may not be recognized as the same */
-private const val MAX_MOVE = 10_000
-
-/** What [withoutKnown] leaves of a rebase */
-private class Unknown(val base: String, val local: List<BaseHunk>, val server: List<BaseHunk>)
-
-/**
- * Counts what both sides have in common as a part of the base text: an edit that is in both, and an insert that is a part of
- * the insert of the other side in the same place. The server got one part of the text before the connection broke, so only
- * what is around it is new. Everything the server has stays, and what someone deleted from its part meanwhile comes back.
- * The web client does the same (`withoutKnown` in rebase.ts), with the same test cases (`rebaseCases.json`).
- */
-private fun withoutKnown(base: String, local: List<BaseHunk>, server: List<BaseHunk>): Unknown {
-    val same = sameEdits(base, local, server)
-    val known = same.filterTo(HashSet()) { it >= 0 }
-    val missing = local.filterIndexed { index, _ -> same[index] < 0 }
-    if (missing.isEmpty()) return Unknown(base, missing, server)
-    val theirs = server.toInserts(base)
-
-    val newBase = StringBuilder()
-    val newLocal = ArrayList<BaseHunk>()
-    val newServer = ArrayList<BaseHunk>()
-    var position = 0
-    var shift = 0
-    // the first hunk of the server that is not in newServer yet
-    var next = 0
-    // the first one that is not in front of all that follows
-    var first = 0
-    fun BaseHunk.shifted() = if (shift == 0) this else BaseHunk(start + shift, end + shift, insert)
-
-    missing.toInserts(base).forEachIndexed { index, insert ->
-        if (insert == null) {
-            newLocal += missing[index].shifted()
-            return@forEachIndexed
-        }
-        while (first < server.size && server[first].end < insert.from && (theirs[first]?.to ?: 0) < insert.from) first++
-        for (i in maxOf(first, next) until server.size) {
-            if ((theirs[i]?.from ?: server[i].start) > insert.to) break
-            val common = theirs[i]?.takeIf { i !in known }?.let { commonInsert(base, insert, it) } ?: continue
-            if (common.all) {
-                // each insert of the server counts for one of the local ones
-                first = i + 1
-                return@forEachIndexed
-            }
-            for (before in next until i) newServer += server[before].shifted()
-            next = i + 1
-            newBase.append(base, position, common.at).append(common.part)
-            position = common.at
-            val start = common.at + shift
-            val end = start + common.part.length
-            if (common.before.isNotEmpty()) newLocal += BaseHunk(start, start, common.before)
-            if (common.after.isNotEmpty()) newLocal += BaseHunk(end, end, common.after)
-            shift += common.part.length
-            return@forEachIndexed
-        }
-        newLocal += missing[index].shifted()
+    val olds = ArrayList<Old>()
+    fun keep(from: Int, to: Int) {
+        if (from >= to) return
+        val range = TextRange(
+            base.startOfWord(from, limit = maxOf(from - MAX_AROUND, 0)),
+            base.endOfWord(to, limit = minOf(to + MAX_AROUND, base.length)),
+        )
+        val last = olds.lastOrNull()
+        if (last?.range?.from == range.from) last.stayed += to - from else olds += Old(range, to - from)
     }
-    for (index in next until server.size) newServer += server[index].shifted()
-    return Unknown(newBase.append(base, position, base.length).toString(), newLocal, newServer)
+
+    var typed = 0
+    near.forEachIndexed { i, change ->
+        val before = near.getOrNull(i - 1)
+        keep(before?.to ?: (change.from - maxOf(change.start - word.from, 0)), change.from)
+        typed += minOf(change.end, word.to) - maxOf(change.start, word.from)
+    }
+    val last = near.last()
+    keep(last.to, last.to + maxOf(word.to - last.end, 0))
+    // when all of an old word is there, I only added to it
+    val isChanged = olds.any { it.stayed == it.range.length || 2 * it.stayed >= maxOf(it.range.length, word.length) }
+    return if (typed > 0 && !isChanged) olds.map { it.range } else emptyList()
+}
+
+/** @return these changes, where those that change one of [words] replace it as a whole */
+private fun List<Change>.withWhole(base: String, words: List<TextRange>): List<Change> {
+    if (words.isEmpty()) return this
+    class Group(val from: Int, var to: Int, val changes: MutableList<Change>)
+
+    val groups = ArrayList<Group>()
+    var word = 0
+    forEach { change ->
+        var from = change.from
+        var to = change.to
+        while (word < words.size && words[word].to < change.from) word++
+        var touched = word
+        while (touched < words.size && words[touched].from <= change.to) {
+            from = minOf(from, words[touched].from)
+            to = maxOf(to, words[touched].to)
+            touched++
+        }
+        val last = groups.lastOrNull()
+        // an insert right behind removed text stays on its own: others may have changed that text
+        if (last != null && from < last.to) {
+            last.to = to
+            last.changes += change
+        } else {
+            groups += Group(from, to, mutableListOf(change))
+        }
+    }
+    return groups.map { group ->
+        val insert = StringBuilder()
+        var position = group.from
+        group.changes.forEach { change ->
+            insert.append(base, position, change.from).append(change.insert)
+            position = change.to
+        }
+        Change(group.from, group.to, insert.append(base, position, group.to).toString())
+    }
 }
 
 /**
- * @return for each of the [local] hunks the index of the one of the [server] with the same effect, or -1. Each hunk of the
- * server is the same as one of the local ones at most.
+ * The changes of [mine] that are in [others] too, as pairs of their indexes: the server can have a change whose
+ * acknowledgement got lost. Anything less certain than the same effect is not one, so a change is rather there twice than
+ * lost.
  */
-private fun sameEdits(base: String, local: List<BaseHunk>, server: List<BaseHunk>): List<Int> {
-    val there = HashMap<ComparableEdit, ArrayDeque<Int>>()
-    server.forEachIndexed { index, hunk -> there.getOrPut(hunk.toComparable(base)) { ArrayDeque() } += index }
-    return local.map { hunk -> there[hunk.toComparable(base)]?.removeFirstOrNull() ?: -1 }
+private fun sameChanges(base: String, mine: List<Change>, others: List<Change>): Map<Int, Int> {
+    val there = HashMap<Effect, ArrayDeque<Int>>()
+    others.forEachIndexed { index, change -> there.getOrPut(change.effect(base)) { ArrayDeque() } += index }
+    val pairs = HashMap<Int, Int>()
+    // each one stands for one change only
+    mine.forEachIndexed { index, change -> there[change.effect(base)]?.removeFirstOrNull()?.let { pairs[index] = it } }
+    return pairs
 }
 
-/** An [insert] at [from], which could as well be, moved along equal text, anywhere up to [to] */
-private class Insert(val from: Int, val to: Int, val insert: String) {
+/** An insert at [from], which could as well be, moved along equal text, anywhere up to [to] */
+private class Insert(from: Int, to: Int, val insert: String) : TextRange(from, to) {
     /** @return what is inserted when it is moved to [at] */
-    fun movedTo(at: Int): String {
-        val turned = (at - from) % insert.length
-        return insert.substring(turned) + insert.substring(0, turned)
+    fun movedTo(at: Int) = insert.rotated(at - from)
+}
+
+/**
+ * @return each of these changes that only inserts something, null for the others. It can be moved up to the next change on
+ * both sides, not past it.
+ */
+private fun List<Change>.toInserts(base: String): List<Insert?> = mapIndexed { i, change ->
+    val (first, end, insert) = change.effect(base)
+    if (first != end || insert.isEmpty()) return@mapIndexed null
+    var last = first
+    while (last < base.length && base[last] == insert[(last - first) % insert.length]) last++
+    val from = maxOf(first, getOrNull(i - 1)?.to ?: 0)
+    val to = minOf(last, getOrNull(i + 1)?.from ?: base.length)
+    Insert(from, to, insert.rotated(from - first))
+}
+
+/**
+ * The splices from [server] to [local] when [local] only adds words to it and has nothing of what is gone there: the server
+ * has an earlier version of the local text, and nothing can get lost. Null when that is not so.
+ */
+private fun onTop(base: String, local: String, server: String): List<TextSplice>? {
+    fun count(text: String) = text.words().map(text::substring).groupingBy { it }.eachCount()
+    val there = count(server)
+    val own = count(local)
+    var isWordGone = false
+    count(base).forEach { (word, count) ->
+        val left = there[word] ?: 0
+        if (left >= count) return@forEach
+        // it is gone there, and still here
+        if ((own[word] ?: 0) > left) return null
+        isWordGone = true
     }
-}
-
-/** @return for each hunk that only inserts something where it can be: up to its neighbours, not past them. Null for the others. */
-private fun List<BaseHunk>.toInserts(base: String): List<Insert?> = mapIndexed { index, hunk ->
-    val edit = hunk.toComparable(base)
-    if (edit.deleted > 0 || edit.insert.isEmpty()) return@mapIndexed null
-    var last = edit.start
-    while (last < base.length && last - edit.start < 2 * MAX_MOVE && base[last] == edit.insert[(last - edit.start) % edit.insert.length]) last++
-    val from = maxOf(edit.start, getOrNull(index - 1)?.end ?: 0)
-    val to = minOf(last, getOrNull(index + 1)?.start ?: base.length)
-    Insert(from, to, Insert(edit.start, last, edit.insert).movedTo(from))
+    // others only took marks or white space away, like the ** around a word, or an indent
+    if (!isWordGone && onlyInserts(base, server) == null) return null
+    return onlyInserts(server, local)?.toSplices(server, local)
 }
 
 /**
- * What a local insert and one of the server have in common
+ * What an insert of mine and one of others in the same place have in common
  *
- * @param before what only the local one has, in front of [part]
+ * @param before what is only in mine, in front of [part]
  * @param after the same behind it
- * @param all the local one is a part of the other one
  */
-private class CommonInsert(val at: Int, val part: String, val before: String, val after: String, val all: Boolean)
+private class Common(val at: Int, val part: String, val before: String, val after: String)
 
 /**
- * Compares two inserts in all places where both can be, and takes the first where one is a part of the other. Not inside an
- * emoji: there, both have halves of others at their ends, which can be equal by chance.
+ * Compares the inserts in all places where both can be, and takes the first where it fits. Not inside an emoji: there, both
+ * have halves of others at their ends, which can be equal by chance.
  */
-private fun commonInsert(base: String, local: Insert, server: Insert): CommonInsert? {
+private fun commonInsert(base: String, mine: Insert, theirs: Insert): Common? {
+    val isMineShorter = mine.insert.length < theirs.insert.length
     // white space alone does not tell that it is the same text
-    if (minOf(local.insert, server.insert, compareBy { it.length }).isBlank()) return null
-    for (at in maxOf(local.from, server.from)..minOf(local.to, server.to)) {
+    if ((if (isMineShorter) mine else theirs).insert.isBlank()) return null
+    for (at in maxOf(mine.from, theirs.from)..minOf(mine.to, theirs.to)) {
         if (at in 1 until base.length && base[at - 1].isHighSurrogate() && base[at].isLowSurrogate()) continue
-        val own = local.movedTo(at)
-        val part = server.movedTo(at)
-        if (own in part) return CommonInsert(at, part, before = "", after = "", all = true)
+        val own = mine.movedTo(at)
+        val part = theirs.movedTo(at)
+        // letters that go on with a word are no part of text next to it: "die" to "dier" and "die gern"
+        if (goesFirst(base, at, own, part) || isMineShorter && goesFirst(base, at, part, own)) continue
+        if (own in part) return Common(at, part, before = "", after = "")
         val start = own.indexOf(part)
-        if (start >= 0) return CommonInsert(at, part, own.substring(0, start), own.substring(start + part.length), all = false)
+        if (start >= 0) return Common(at, part, own.substring(0, start), own.substring(start + part.length))
     }
     return null
 }
 
-/** @receiver splices applied in order, ascending and not overlapping, as [TextDiff.diff] returns them */
-private fun List<TextSplice>.toBaseHunks(): List<BaseHunk> {
-    var delta = 0
-    return map { splice ->
-        val start = splice.index - delta
-        delta += splice.insert.length - splice.deleteCount
-        BaseHunk(start, start + splice.deleteCount, splice.insert)
+/** What [withoutKnown] leaves of a rebase */
+private class Unknown(val base: String, val mine: List<Change>, val others: List<Change>)
+
+/**
+ * Counts what [mine] and [others] have in common as a part of the base: a change that is in both, and an insert that is a
+ * part of the other one's insert in the same place. The server got one part of the text before the connection broke, so
+ * only what is around it is new. Everything the server has stays, and what someone deleted from its part meanwhile comes
+ * back.
+ */
+private fun withoutKnown(base: String, mine: List<Change>, others: List<Change>): Unknown {
+    val same = sameChanges(base, mine, others)
+    val known = same.values.toSet()
+    val missing = mine.filterIndexed { i, _ -> i !in same }
+    val theirs = others.toInserts(base)
+
+    val newBase = StringBuilder()
+    val newMine = ArrayList<Change>()
+    val newOthers = ArrayList<Change>()
+    var position = 0
+    var shift = 0
+    var next = 0
+    var first = 0
+    fun Change.shifted() = Change(from + shift, to + shift, insert)
+
+    missing.toInserts(base).forEachIndexed { i, insert ->
+        if (insert == null) {
+            newMine += missing[i].shifted()
+            return@forEachIndexed
+        }
+        while (first < others.size && others[first].to < insert.from && (theirs[first]?.to ?: 0) < insert.from) first++
+        for (j in maxOf(first, next) until others.size) {
+            if ((theirs[j] ?: others[j]).from > insert.to) break
+            val common = theirs[j]?.takeIf { j !in known }?.let { commonInsert(base, insert, it) } ?: continue
+            for (before in next until j) newOthers += others[before].shifted()
+            next = j + 1
+            newBase.append(base, position, common.at).append(common.part)
+            position = common.at
+            val start = common.at + shift
+            val end = start + common.part.length
+            if (common.before.isNotEmpty()) newMine += Change(start, start, common.before)
+            if (common.after.isNotEmpty()) newMine += Change(end, end, common.after)
+            shift += common.part.length
+            return@forEachIndexed
+        }
+        newMine += missing[i].shifted()
     }
+    for (j in next until others.size) newOthers += others[j].shifted()
+    return Unknown(newBase.append(base, position, base.length).toString(), newMine, newOthers)
+}
+
+/** @return the splices that apply [unsynced] to [server], the text with [theirs], both changes of [synced], see [rebaseSplices] */
+private fun rebaseChanges(synced: String, unsynced: List<Change>, theirs: List<Change>, server: String): List<TextSplice> {
+    val unknown = withoutKnown(synced, unsynced, theirs)
+    val mine = withoutChance(unknown.base, unknown.mine, unknown.others)
+    val words = replacedByBoth(unknown.base, mine, unknown.others)
+    return ChangeRebase(
+        base = unknown.base,
+        others = unknown.others.withWhole(unknown.base, words),
+        words = words,
+        typedLines = unsynced.flatMap { it.insert.split('\n') }.filter { it.isNotEmpty() },
+    ).rebase(mine.withWhole(unknown.base, words), server)
 }
 
 /**
- * @return the index of the first of [hunks] that is not entirely in front of [other]. A hunk that replaced text up to it is in
- * front of it. An insert right at its start is too, unless [other] is an insert itself.
+ * Applies changes of [base] to the text with the changes of [others]
+ *
+ * @param words the words that both replaced: no change has only a part of one
+ * @param typedLines the lines that the changes to apply insert
  */
-private fun firstHunkAt(hunks: List<BaseHunk>, other: BaseHunk): Int {
-    val position = other.start
-    val isInsert = other.start == other.end
-    var low = 0
-    var high = hunks.size
-    while (low < high) {
-        val middle = (low + high) ushr 1
-        val hunk = hunks[middle]
-        val before = hunk.end < position || (hunk.end == position && (hunk.start < hunk.end || !isInsert))
-        if (before) low = middle + 1 else high = middle
+private class ChangeRebase(
+    private val base: String,
+    private val others: List<Change>,
+    private val words: List<TextRange>,
+    private val typedLines: List<String>,
+) {
+    /** What is left of a removed text in the text of the server, and what keeps the versions around it apart */
+    private class Removed(val at: Int, val length: Int, val insert: String)
+
+    /** How far the changes before each one of [others] move the text */
+    private val shifts = IntArray(others.size + 1).also { shifts ->
+        others.forEachIndexed { i, change -> shifts[i + 1] = shifts[i] + change.insert.length - change.length }
     }
-    return low
+
+    /** Text of the server that is replaced, by a change with the characters [before] and [after] around it in the text of this device */
+    private class Replaced(val at: Int, val length: Int, val insert: String, val before: Char?, val after: Char?)
+
+    private val result = ArrayList<Replaced>()
+
+    fun rebase(changes: List<Change>, server: String): List<TextSplice> {
+        var first = 0
+        val local = StringBuilder()
+        var position = 0
+        changes.forEachIndexed { index, change ->
+            // the first one that is not entirely before: only an insert right there is not when this is one, or when it is a
+            // part of a removed line
+            while (first < others.size) {
+                val other = others[first]
+                if (other.to > change.from || (other.from == change.from && change.isInsert)) break
+                if (isInFront(change, other)) break
+                first++
+            }
+            val next = changes.getOrNull(index + 1)
+            local.append(base, position, change.from)
+            position = change.to
+            val after = base.getOrNull(change.to)?.takeIf { next?.from != change.to || next.insert.isEmpty() } ?: next?.insert?.first()
+            rebase(change, next, first, before = local.lastOrNull(), after = after)
+            local.append(change.insert)
+        }
+        return toSplices(server)
+    }
+
+    /**
+     * Keeps words apart that are next to each other now, but in the text of neither side: two people typed in the same place,
+     * or one typed where the other one removed something. A line break where one was in the text of this device (both typed into
+     * the same blank line), else a space. Text of one side alone always has the neighbours it has there, so it stays as it is.
+     */
+    private fun toSplices(server: String): List<TextSplice> {
+        val splices = ArrayList<TextSplice>()
+        var shift = 0
+        var position = 0
+        var last: Char? = null
+        result.forEachIndexed { index, replaced ->
+            if (replaced.at > position) last = server[replaced.at - 1]
+            position = replaced.at + replaced.length
+            var insert = replaced.insert
+            val next = charBehind(index, server)
+            // the text around the replaced one can go on with a word in it: then they are parts of the same word
+            val isBegun = server.getOrNull(replaced.at).isInWord()
+            val goesOn = server.getOrNull(position - 1).isInWord()
+            if (insert.isEmpty()) {
+                val isOneWord = replaced.before.isInWord() && replaced.after.isInWord() || isBegun && goesOn
+                if (last.isInWord() && next.isInWord() && !isOneWord) {
+                    insert = if (server.indexOf('\n', replaced.at) in replaced.at until position) "\n" else " "
+                }
+            } else {
+                if (insert.last().isInWord() && next.isInWord() && !replaced.after.isInWord() && !goesOn) insert += separatorFor(replaced.after)
+                if (last.isInWord() && insert.first().isInWord() && !replaced.before.isInWord() && !isBegun) insert = separatorFor(replaced.before) + insert
+            }
+            if (insert.isNotEmpty()) last = insert.last()
+            splices += TextSplice(replaced.at + shift, replaced.length, insert)
+            shift += insert.length - replaced.length
+        }
+        return splices
+    }
+
+    private fun separatorFor(neighbour: Char?) = if (neighbour == null || neighbour == '\n') "\n" else " "
+
+    private fun Char?.isInWord() = this != null && isWordCharacter(code)
+
+    /** @return the character that comes behind the one of [result] at [index] */
+    private fun charBehind(index: Int, server: String): Char? {
+        var position = result[index].at + result[index].length
+        for (i in index + 1 until result.size) {
+            if (result[i].at > position) break
+            result[i].insert.firstOrNull()?.let { return it }
+            position += result[i].length
+        }
+        return server.getOrNull(position)
+    }
+
+    /**
+     * @param next the change after [change]
+     * @param first the index of the first one of [others] that is not entirely before [change]
+     * @param before the character in front of it in the text of this device
+     * @param after the character behind it there
+     */
+    private fun rebase(change: Change, next: Change?, first: Int, before: Char?, after: Char?) {
+        val firstOther = others.getOrNull(first)
+        val at = minOf(change.from, firstOther?.from ?: change.from) + shifts[if (isBehind(change, firstOther)) first + 1 else first]
+
+        val hasVersions = words.hasOneIn(change)
+        var insert = change.insert
+        val removed = ArrayList<Removed>()
+        // the version that the next one comes to stand behind
+        var version = change.insert
+        var isVersionMine = true
+        var position = change.from
+        // the end of the last removed line that stays, as others changed it
+        var kept = 0
+        var i = first
+        while (i < others.size && others[i].from < change.to) {
+            val index = i++
+            val other = others[index]
+            if (other.from < kept) {
+                // it can take the line break with it: then the next line belongs to the kept one
+                if (other.to >= kept) kept = minOf(change.to, lineOf(other).to)
+                position = maxOf(kept, other.to)
+                continue
+            }
+            val line = lineOf(other)
+            val isLineGone = change.insert.isEmpty() && isWhole(change, line)
+            val isEnclosed = change.insert.isEmpty() && (isLineGone || other.from > change.from) && other.to < change.to
+            val start = position + shifts[index]
+            val isNewLine = other.isNewLine(base)
+            if (other in change && !isNewLine && (isTypedAgain(other, change) || isRewritten(change, line, index))) {
+                val lineStart = maxOf(position, line.from)
+                if (insert.isNotEmpty() && isVersionMine && !insert.endsWith('\n')) insert += '\n'
+                if (lineStart > position) removed += Removed(start, lineStart - position, "")
+                kept = minOf(change.to, line.to)
+                position = kept
+                version = "\n"
+                isVersionMine = false
+                continue
+            }
+            if (isEnclosed && other.insert.isFragment()) {
+                removed += Removed(start, other.from - position + other.insert.length, "")
+            } else {
+                val between = if (hasVersions) separatorBetween(version, other.insert) else ""
+                if (isVersionMine) {
+                    insert += when {
+                        between.isNotEmpty() -> between
+                        isNewLine && insert.isNotEmpty() && !insert.endsWith('\n') -> "\n"
+                        other.from > change.from && !base.hasWordBefore(other.from) &&
+                            insert.hasWordBefore() && other.insert.hasWordAt() -> " "
+                        else -> ""
+                    }
+                }
+                if (other.from > position) removed += Removed(start, other.from - position, if (isVersionMine) "" else between)
+                if (other.insert.isNotEmpty()) {
+                    version = other.insert
+                    isVersionMine = false
+                }
+            }
+            position = other.to
+        }
+        if (position < change.to) removed += Removed(position + shifts[i], change.to - position, "")
+
+        if (insert.isNotEmpty() && !insert.endsWith('\n') && needsLineBreak(change, next, i)) insert += '\n'
+        val length = removed.firstOrNull()?.takeIf { it.at == at }?.length ?: 0
+        if (length > 0 || insert.isNotEmpty()) result += Replaced(at, length, insert, before, after)
+        val inFront = change.insert.lastOrNull() ?: before
+        for (rest in if (length > 0) removed.drop(1) else removed) result += Replaced(rest.at, rest.length, rest.insert, inFront, after)
+    }
+
+    /** @return whether [change] goes behind [other], which is in the same place */
+    private fun isBehind(change: Change, other: Change?): Boolean {
+        if (other == null || !change.isInsert || !other.isInsert || other.from != change.from) return false
+        // words in front of a line stay there, behind a new line of others
+        return (other.isNewLine(base) && '\n' !in change.insert) || goesFirst(base, change.from, change.insert, other.insert)
+    }
+
+    /**
+     * Text for a line that others removed does not run into the next line, nor into a new one
+     *
+     * @param following the index of the first one of [others] behind [change]
+     */
+    private fun needsLineBreak(change: Change, next: Change?, following: Int): Boolean {
+        val other = others.getOrNull(following)
+        if (!change.isInsert && other?.from == change.to && other.isNewLine(base)) return true
+        val isLast = next == null || base.indexOf('\n', change.to) in change.to until next.from
+        return isLast && (removesLineAt(change.to, others.getOrNull(following - 1)) || removesLineAt(change.to, other))
+    }
+
+    /** @return whether [other] removes whole lines, with the line break of the one that has [at] */
+    private fun removesLineAt(at: Int, other: Change?) = other != null && other.insert.isEmpty() &&
+        other.from <= at && at < other.to && base[other.to - 1] == '\n' && isLineStart(base, other.from)
+
+    private fun lineOf(range: TextRange) = TextRange(
+        from = if (range.from > 0) base.lastIndexOf('\n', range.from - 1) + 1 else 0,
+        to = base.indexOf('\n', range.to).let { if (it < 0) base.length else it + 1 },
+    )
+
+    /** @return whether [change] removes all of [line], or all but the line break when it replaces several */
+    private fun isWhole(change: Change, line: TextRange): Boolean {
+        if (line.length == 0 || base[line.to - 1] != '\n') return false
+        if (base.substring(line).isBlank() && (line.length > 1 || change.insert.isNotEmpty())) return false
+        val isReplaced = change.insert.isNotEmpty() && base.indexOf('\n', change.from) in change.from until change.to
+        return (if (isReplaced) TextRange(line.from, line.to - 1) else line) in change
+    }
+
+    /** @return whether [other] stands in front of a line, in this line, that [change] removes */
+    private fun isInFront(change: Change, other: Change) = other.isInsert && other.from == change.from &&
+        !other.insert.endsWith('\n') && isLineStart(base, other.from) && isWhole(change, lineOf(other))
+
+    private fun isTypedAgain(range: TextRange, within: TextRange) =
+        wordsAround(base, range, within).any { words -> typedLines.any { it.hasInOrder(words) } }
+
+    /**
+     * @return whether [change] removes the whole [line] of the one of [others] at [index], and others wrote something there
+     * that is more than a changed word: more words, or a line without a word of the old one. When [change] puts something in
+     * place of several lines, any text of others is.
+     */
+    private fun isRewritten(change: Change, line: TextRange, index: Int): Boolean {
+        if (!isWhole(change, line)) return false
+        var i = index
+        while (i > 0 && others[i - 1].from >= line.from) i--
+        val written = StringBuilder()
+        var position = line.from
+        var hasText = false
+        var hasWords = false
+        while (i < others.size && others[i].from < line.to) {
+            val other = others[i++]
+            if (other.isNewLine(base)) continue
+            if (other.insert.isNotBlank()) hasText = true
+            if (other.insert.isNotEmpty() && !other.insert.isFragment()) hasWords = true
+            written.append(base, position, maxOf(position, other.from)).append(other.insert)
+            position = other.to
+        }
+        if (!hasText) return false
+        if (change.insert.isNotEmpty() || hasWords) return true
+        if (position < line.to) written.append(base, position, line.to)
+        val now = written.toString().let { text -> text.words().mapTo(HashSet(), text::substring) }
+        return base.substring(line).let { text -> text.words().none { text.substring(it) in now } }
+    }
+
+    /** @receiver ascending words. @return whether one of them is in [change] */
+    private fun List<TextRange>.hasOneIn(change: Change): Boolean {
+        val found = binarySearch { it.from.compareTo(change.from) }
+        return getOrNull(if (found < 0) -found - 1 else found)?.let { it.to <= change.to } == true
+    }
 }

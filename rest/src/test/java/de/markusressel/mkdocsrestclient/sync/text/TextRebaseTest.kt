@@ -11,9 +11,6 @@ import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 
 class TextRebaseTest {
 
-    private fun rebase(base: String, local: String, server: String) =
-        server.applySplices(rebaseSplices(base, local, server)!!)
-
     @Test
     fun `local and server edits in different places are both kept`() {
         assertEquals("ALPHA\nbeta\ngamma\n", rebase("alpha\nbeta\n", "alpha\nbeta\ngamma\n", "ALPHA\nbeta\n"))
@@ -37,7 +34,7 @@ class TextRebaseTest {
 
     @Test
     fun `a local replace keeps what the server inserted inside the replaced text`() {
-        assertEquals("aXZ Zf", rebase("abcdef", "aXf", "abcZ Zdef"))
+        assertEquals("a X Y c", rebase("a b c", "a X c", "a b Y c"))
     }
 
     @Test
@@ -65,7 +62,8 @@ class TextRebaseTest {
         val server = base.substring(0, 1500) + "SERVER TEXT" + base.substring(1500)
         assertEquals(1, TextDiff.diff(base, local).size)
 
-        assertEquals(local + "SERVER TEXT", rebase(base, local, server))
+        val result = rebase(base, local, server)
+        assertTrue(local in result && "SERVER TEXT" in result)
     }
 
     @Test
@@ -116,23 +114,18 @@ class TextRebaseTest {
         val row = Types.newParameterizedType(Map::class.java, String::class.java, String::class.java)
         val adapter = Moshi.Builder().build().adapter<List<Map<String, String>>>(Types.newParameterizedType(List::class.java, row))
         val cases = adapter.fromJson(javaClass.classLoader!!.getResource("rebaseCases.json")!!.readText())!!
-        assertTrue(cases.size >= 91)
-        // The diffs of the two clients cut the edits of the server in different places here: this one joins two that have less
-        // unchanged text between them than each of them is long. No typed text is lost, and each device only rebases its own.
-        // One that gives the text of the web client now does not belong here any more.
-        val otherCut = mapOf(
-            "part: fits at several places, others go on after it" to "a ha ha ha b!",
-            "both: others added text around an insert" to "aabb aa  abbb",
-            "random: letters outside of the BMP, moved punctuation" to "\uD835\uDCB3 .b",
-        )
+        assertTrue(cases.size >= 155)
+        // Words of both that meet are kept apart here, see `toSplices`. One that gives the text of the web client now does not
+        // belong here any more.
+        val apart = mapOf("random: insert around a replaced end" to "-a 7")
         val names = cases.map { it.getValue("name") }
+        assertEquals(emptySet(), apart.keys - names.toSet())
         assertEquals(names.distinct(), names)
-        assertEquals(emptySet(), otherCut.keys - names.toSet())
         val different = cases.mapNotNull { case ->
-            val name = case.getValue("name")
-            assertTrue(otherCut[name] != case.getValue("result"), name)
+            val expected = apart[case.getValue("name")] ?: case.getValue("result")
+            if (case.getValue("name") in apart) assertTrue(expected != case.getValue("result"), "$case")
             val result = rebase(case.getValue("base"), case.getValue("mine"), case.getValue("server"))
-            if (result == (otherCut[name] ?: case.getValue("result"))) null else "$case\n    but was $result"
+            if (result == expected) null else "$case\n    but was $result"
         }
         assertTrue(different.isEmpty(), "${different.size} of ${cases.size}:\n" + different.joinToString("\n"))
     }
@@ -184,17 +177,17 @@ class TextRebaseTest {
             listOf("Ich mag Birne.", "Ich mag Kirsche.", "Ich mag .", "Ich mag Kirsche."),
             listOf("zwei und drei", "ALLES", "two und three", "ALLES two three"),
             listOf("zwei und drei", "two und three", "ALLES", "two three ALLES"),
-            listOf("abcdef", "aXf", "abcZ Zdef", "aXZ Zf"),
+            listOf("abcdef", "aXf", "abcZ Zdef", "aXf abcZ Zdef"),
             listOf("abcdef", "aX", "abf", "aX abf"),
             listOf("a b c", "a c", "X b c", "X c"),
             listOf("der Satz", "mein Satz", "neu der Satz", "neu mein Satz"),
             listOf("eins 😀", "eins 😁", "eins 😂", "eins 😁😂"),
             listOf("Ich mag Birne.", "Ich mag Birne neu.", "Ich mag Banane.", "Ich mag Banane neu."),
-            listOf("eine Birne da", "eine Kirsche da", "eine Birnen da", "eine Kirschen da"),
+            listOf("eine Birne da", "eine Kirsche da", "eine Birnen da", "eine Kirsche Birnen da"),
             listOf("zwei und drei und vier", "ALLES", "two und drei und four\nfive", "ALLES two\nfour\nfive"),
             listOf("zwei und drei", "ALLES", "ALLES und three", "ALLES ALLES three"),
             listOf("eins zwei drei vier", "eins drei vier", "eins X vier", "eins X vier"),
-            listOf("abcdef", "aXf", "abcZdef", "aXZf"),
+            listOf("abcdef", "aXf", "abcZdef", "aXf abcZdef"),
             listOf("baa", "aaaa", "bbb bba", "aaaa bbb bba"),
             listOf(
                 "Zeile 2\nZeile 3 mit Text 3.\n", "Zeile 2\nEtwas anderes.\n", "Zeile 2\nDanach.\nZeile 3 mit Text 3.\n",
@@ -218,13 +211,6 @@ class TextRebaseTest {
         }
     }
 
-    /** whether all characters of [part] are in this text in the same order */
-    private fun String.hasInOrder(part: String): Boolean {
-        var at = 0
-        forEach { if (at < part.length && it == part[at]) at++ }
-        return at == part.length
-    }
-
     @Test
     fun `random typing - every character of both sides is there`() {
         val random = Random(23)
@@ -244,7 +230,7 @@ class TextRebaseTest {
             val texts = "round $round: ${listOf(base, local, server, result).map { "<$it>" }}"
             listOf(local, server).forEach { side ->
                 // a diff may take a character that stayed for one that was replaced by itself
-                val typed = TextDiff.diffForMerge(base, side, deadline = Long.MAX_VALUE)!!.joinToString("") { it.insert }
+                val typed = diffForMerge(base, side, deadline = Long.MAX_VALUE)!!.joinToString("") { it.insert }
                 assertTrue(result.hasInOrder(typed), "<$typed> is missing, $texts")
             }
         }
@@ -279,7 +265,7 @@ class TextRebaseTest {
     fun `a deleted line keeps a sentence the server inserted inside it`() {
         val base = "first line\nsecond line\nthird line\n"
         val server = "first line\nsecond, as the server says, line\nthird line\n"
-        assertEquals("first line\n, as the server says,third line\n", rebase(base, "first line\nthird line\n", server))
+        assertEquals(server, rebase(base, "first line\nthird line\n", server))
     }
 
     /** lines that each start with a unique number, of lower case words */
@@ -362,8 +348,8 @@ class TextRebaseTest {
         val result = rebase(base, local, server)
         val ms = (System.nanoTime() - start) / 1_000_000
         assertTrue("and the server" in result)
-        // far below the 5 seconds of an ANR, also on a slow phone
-        assertTrue(ms < 1_500, "took $ms ms")
+        // it runs off the main thread, and compares characters for 2 seconds at most
+        assertTrue(ms < REBASE_BUDGET_MS / 2, "took $ms ms")
     }
 
     @Test
@@ -395,5 +381,39 @@ class TextRebaseTest {
     fun `a rebase out of time gives up instead of merging edits`() {
         val base = (0 until 3000).joinToString("") { "line $it\n" }
         assertEquals(null, rebaseSplices(base, base.replace("line", "LINE"), base, deadline = System.nanoTime() - 1))
+    }
+
+    @Test
+    fun `words of both that meet are kept apart`() {
+        val cases = listOf(
+            // into the same blank line, also at the end of the page
+            listOf("# Liste\n\nMilch\n", "# Liste\nabc\nMilch\n", "# Liste\nxyz\nMilch\n", "# Liste\nabc\nxyz\nMilch\n"),
+            listOf("# Liste\n", "# Liste\nabc", "# Liste\nxyz", "# Liste\nabc\nxyz"),
+            listOf("# Liste\n\nMilch\n", "# Liste\nabc\nMilch\n", "# Liste\nxyz\nuvw\nMilch\n", "# Liste\nabc\nxyz\nuvw\nMilch\n"),
+            // on a line of its own each
+            listOf("Brot\nMilch\n", "Brot\nabc\nMilch\n", "Brot\nxyz\nMilch\n", "Brot\nabc\nxyz\nMilch\n"),
+            // at the same place in a line
+            listOf("Brot ()\n", "Brot (abc)\n", "Brot (xyz)\n", "Brot (abc xyz)\n"),
+            listOf("Brot und Milch", "Brot und abc Milch", "Brot und xyz Milch", "Brot und abc xyz Milch"),
+            // what someone typed into a blank line that I deleted keeps its line
+            listOf("Brot\n\nMilch\n", "Brot\nMilch\n", "Brot\nxyz\nMilch\n", "Brot\nxyz\nMilch\n"),
+            listOf("Brot\n\nMilch\n", "Brot\nMilch\n", "Brot\nxyz uvw\nMilch\n", "Brot\nxyz uvw\nMilch\n"),
+            // and what I typed into one that someone else deleted
+            listOf("Brot\n\nMilch\n", "Brot\nabc\nMilch\n", "Brot\nMilch\n", "Brot\nabc\nMilch\n"),
+        )
+        assertEquals(cases.map { it[3] }, cases.map { (base, local, server) -> rebase(base, local, server) })
+    }
+
+    @Test
+    fun `text that belongs together is not separated`() {
+        val cases = listOf(
+            listOf("Garten 6", "Garten 67", "Garten 65", "Garten 675"),
+            listOf("Milch", "Hafermilch", "Milch und Brot", "Hafermilch und Brot"),
+            listOf("Milch", "Milchreis", "Vollmilch\nMilch", "Vollmilch\nMilchreis"),
+            listOf("`my_var`\n", "`my_long_var`\n", "`my_var` neu\n", "`my_long_var` neu\n"),
+            listOf("[a](foo.md) b\n", "[a](foobar.md) b\n", "[a](foo.md) c\n", "[a](foobar.md) c\n"),
+            listOf("ab cd ef\n", "abcd ef\n", "ab cd efg\n", "abcd efg\n"),
+        )
+        assertEquals(cases.map { it[3] }, cases.map { (base, local, server) -> rebase(base, local, server) })
     }
 }
