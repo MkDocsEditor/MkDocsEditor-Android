@@ -64,7 +64,7 @@ class UpNavigationTest {
 
     @Test
     fun `Up from a file or the history takes all pages off the tab`() {
-        setStack(listOf(TestScreen(DASHBOARD), ResourceScreen("file"), CodeEditorScreen("doc"), HistoryScreen(WikiRef(1, ""), "doc", canRestore = false)))
+        setStack(listOf(TestScreen(DASHBOARD), ResourceScreen("file"), CodeEditorScreen("doc"), HistoryScreen(WikiRef(1, "", "a", switches = 1), "doc", canRestore = false)))
 
         composeRule.runOnIdle { navigator.upToFolder(requests, "folder") }
 

@@ -61,6 +61,7 @@ import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.LoadWikiT
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.MoveItemUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.MoveOutcome
 import de.markusressel.mkdocseditor.feature.history.ui.HistoryViewModel
+import de.markusressel.mkdocseditor.feature.main.data.isLeft
 import de.markusressel.mkdocseditor.feature.model.data.ModelCache
 import de.markusressel.mkdocseditor.feature.preferences.data.KutePreferencesHolder
 import de.markusressel.mkdocseditor.feature.print.domain.PrintPageUseCase
@@ -1018,5 +1019,29 @@ class WikiSwitchTest {
     private companion object {
         /** the id of the page both wikis have */
         const val PAGE = "page"
+    }
+
+    @Test
+    fun `another server or account is another selection, the same one again is not`() {
+        configs.selectBackendConfig(wikiA)
+        val inA = scope.selection.value
+        configs.selectBackendConfig(wikiA)
+        scope.refresh()
+        assertEquals(inA, scope.selection.value)
+        assertFalse(current().ref.isLeft(scope.selection.value))
+        val refA = current().ref
+
+        configs.selectBackendConfig(wikiB)
+        assertTrue(refA.isLeft(scope.selection.value))
+
+        configs.selectBackendConfig(wikiA)
+        assertEquals(inA.scope, scope.selection.value.scope)
+        assertTrue(refA.isLeft(scope.selection.value), "its pages were closed meanwhile")
+
+        val ofAnna = current().ref
+        signIn(wikiA, "ben")
+        scope.refresh()
+        assertTrue(ofAnna.isLeft(scope.selection.value))
+        assertFalse(current().ref.isLeft(scope.selection.value))
     }
 }

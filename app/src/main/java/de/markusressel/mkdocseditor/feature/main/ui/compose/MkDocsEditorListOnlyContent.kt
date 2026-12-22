@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import cafe.adriel.voyager.navigator.Navigator
 import cafe.adriel.voyager.transitions.SlideTransition
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.FileBrowserScreen
+import de.markusressel.mkdocseditor.feature.main.data.CloseLeftPages
 import de.markusressel.mkdocseditor.feature.main.data.OpenJoinedDocument
 import de.markusressel.mkdocseditor.feature.main.data.OpenRequestedDocument
 import de.markusressel.mkdocseditor.feature.main.data.OpenRequestedResource
@@ -22,7 +23,7 @@ internal fun MkDocsEditorListOnlyContent(
             OpenJoinedDocument(navigator)
             OpenRequestedDocument(navigator)
             OpenRequestedResource(navigator)
-            SlideTransition(navigator)
+            CloseLeftPages(navigator) { SlideTransition(navigator) }
         }
     }
 }

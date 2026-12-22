@@ -65,8 +65,10 @@ class DocumentSessionTest {
             localColor = color
         }
         override fun onLocalSelectionChanged(anchor: Int?, head: Int?) {}
-        override fun persistNow() {
+        var storageFull = false
+        override fun persistNow(): Boolean {
             persists++
+            return !storageFull
         }
 
         override fun shutdown() {
@@ -825,6 +827,18 @@ class DocumentSessionTest {
         assertEquals(1, f.document.persists)
         f.session.close()
         assertTrue(f.document.shutDown)
+    }
+
+    @Test
+    fun `persisting only fails with edits the server does not have`() = test { f ->
+        assertTrue(f.session.persist(), "nothing is open")
+        f.open()
+        f.document.storageFull = true
+        assertTrue(f.session.persist())
+        f.document.hasUnsyncedChanges = true
+        assertFalse(f.session.persist())
+        f.document.storageFull = false
+        assertTrue(f.session.persist())
     }
 
     @Test

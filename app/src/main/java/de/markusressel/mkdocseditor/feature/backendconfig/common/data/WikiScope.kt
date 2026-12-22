@@ -40,6 +40,18 @@ import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+/**
+ * Which server and account is selected
+ *
+ * @param scope names their data on this device; an account that signs out keeps it, and so does the first sign-in
+ * @param switches counts the changes of the selection in this process, from 1: coming back to a wiki is another one
+ */
+data class WikiSelection(val scope: String, val switches: Int)
 
 /**
  * One server and account with their data, also after another one was selected, see [WikiScope.selected]
@@ -58,6 +70,7 @@ internal class SelectedWiki(
     val stagedBlobs: StagedBlobStore,
     val resourceDirectory: File,
     val isSelected: () -> Boolean,
+    val selection: WikiSelection,
 )
 
 /**
@@ -77,6 +90,11 @@ class WikiScope @Inject constructor(
     private val resourceDirectories = ResourceDirectories(context.filesDir, ScopeDirectories.EXISTING)
 
     private var directory = selection()?.directory ?: ScopeDirectories.EXISTING
+
+    private val _selection = MutableStateFlow(WikiSelection(directory, switches = 1))
+
+    /** changes with [scopeChanges] */
+    val selection: StateFlow<WikiSelection> = _selection.asStateFlow()
 
     // a collector that is still busy misses none for the others: it reads what is selected then, so the last one counts
     private val _scopeChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -123,6 +141,7 @@ class WikiScope @Inject constructor(
             }
             _copiesScanned.tryEmit(Unit)
         }
+        _selection.update { WikiSelection(selected, it.switches + 1) }
         _scopeChanges.tryEmit(Unit)
     }
 
@@ -146,6 +165,8 @@ class WikiScope @Inject constructor(
             stagedBlobs = StagedBlobStore(stagingDirectoryOf(selection.directory), stagedBlobs.lock),
             resourceDirectory = resourceDirectories.of(selection.directory),
             isSelected = { database.current.value === store },
+            // a selection that the database has but refresh() does not know yet is the next one
+            selection = _selection.value.let { if (it.scope == selection.directory) it else WikiSelection(selection.directory, it.switches + 1) },
         )
     }
 

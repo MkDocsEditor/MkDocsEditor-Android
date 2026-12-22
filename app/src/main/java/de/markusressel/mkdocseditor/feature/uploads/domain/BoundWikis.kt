@@ -12,6 +12,7 @@ import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendServerConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WikiScope
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WikiSelection
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.BoundRestClients
 import de.markusressel.mkdocseditor.feature.editor.domain.PreviewFileCache
 import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxQueuedDeleteStore
@@ -87,8 +88,15 @@ internal class DeleteTarget(
  * Names a server and account in the arguments of a screen
  *
  * @param account the username, empty on a server without accounts
+ * @param scope see [WikiSelection.scope]
+ * @param switches see [WikiSelection.switches]; [NOT_KNOWN] after Android restored the screen in another process
  */
-data class WikiRef(val backendId: Long, val account: String) : Serializable
+data class WikiRef(val backendId: Long, val account: String, val scope: String, @Transient val switches: Int) : Serializable {
+    companion object {
+        /** what Java leaves in a field that it does not restore */
+        const val NOT_KNOWN = 0
+    }
+}
 
 /**
  * One server and account with its data on this device: database, local copies, staged bytes, kept files and REST
@@ -110,13 +118,14 @@ internal class BoundWiki(
     val uploads: UploadTarget,
     val deletes: DeleteTarget,
     val replaces: ReplaceWiki,
+    private val selection: WikiSelection,
 ) {
     val backendId: Long get() = backend.id
 
     /** names this server and account in caches that hold data of several */
     val key: String get() = "$backendId/${owner.account}"
 
-    val ref: WikiRef get() = WikiRef(backendId, owner.account)
+    val ref: WikiRef get() = WikiRef(backendId, owner.account, selection.scope, selection.switches)
 
     /** whether the app still shows this server and account */
     val isSelected: () -> Boolean get() = uploads.isSelected
@@ -185,6 +194,7 @@ internal class BoundWikis @Inject constructor(
             keptFile = files::keptOriginal,
         )
         return BoundWiki(
+            selection = selected.selection,
             backend = selected.backend,
             serverConfig = serverConfig,
             owner = current.owner,

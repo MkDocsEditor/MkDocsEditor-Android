@@ -5,13 +5,17 @@ import android.os.Looper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.markusressel.mkdocsrestclient.AuthorizationProvider
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
+import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeTextDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
 import de.markusressel.mkdocsrestclient.sync.automerge.DocumentSyncSession
 import de.markusressel.mkdocsrestclient.sync.automerge.FakeSyncServer
 import de.markusressel.mkdocsrestclient.sync.automerge.InMemoryDocumentStore
+import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import de.markusressel.mkdocsrestclient.sync.automerge.RateLimitDeadlines
+import de.markusressel.mkdocsrestclient.sync.automerge.StoredDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.onLocalTextChanged
 import de.markusressel.mkdocsrestclient.sync.text.TextSplice
+import java.io.IOException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -43,7 +47,14 @@ class LineageRebaseInBackgroundTest {
     private val server = MockWebServer()
     private val managers = mutableListOf<AutomergeDocumentSyncManager>()
     private val events: MutableList<String> = Collections.synchronizedList(mutableListOf())
-    private val store = InMemoryDocumentStore()
+    private var storageFull = false
+    private val copies = InMemoryDocumentStore()
+    private val store = object : LocalDocumentStore by copies {
+        override fun save(documentId: String, document: StoredDocument) {
+            if (storageFull) throw IOException("No space left on device")
+            copies.save(documentId, document)
+        }
+    }
 
     /** the work of the manager in the background, run by the test when it wants */
     private val backgroundWork = LinkedBlockingQueue<Runnable>()
@@ -186,7 +197,7 @@ class LineageRebaseInBackgroundTest {
         assertEquals("alpha\nbeta\ngamma\n", manager.text)
         assertEquals("epoch-1", manager.lineage?.epoch)
         manager.persistNow()
-        assertEquals("epoch-1", store.documents.getValue(documentId).epoch)
+        assertEquals("epoch-1", copies.documents.getValue(documentId).epoch)
     }
 
     @Test
@@ -217,5 +228,21 @@ class LineageRebaseInBackgroundTest {
         assertEquals(listOf("lineage"), events.filter { it == "lineage" })
         assertEquals("ALPHA\nbeta\ngamma\ndelta\n", manager.text)
         assertEquals("epoch-2", manager.lineage?.epoch)
+    }
+
+    @Test
+    fun `writing the copy tells when there is no space for it, and works once there is`() {
+        val (documentId, _) = newLineage()
+        server.start()
+        val manager = newManager(documentId)
+        manager.typeAtEnd("delta\n")
+
+        storageFull = true
+        assertFalse(manager.persistNow())
+        assertEquals("alpha\nbeta\ngamma\ndelta\n", manager.text)
+
+        storageFull = false
+        assertTrue(manager.persistNow())
+        assertEquals("alpha\nbeta\ngamma\ndelta\n", AutomergeTextDocument.load(copies.documents.getValue(documentId).documentState).text)
     }
 }

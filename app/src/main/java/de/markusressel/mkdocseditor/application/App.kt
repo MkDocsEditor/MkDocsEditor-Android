@@ -21,6 +21,7 @@ import de.markusressel.mkdocseditor.feature.common.data.FillMissingWebClientUrls
 import de.markusressel.mkdocseditor.feature.preferences.data.KutePreferencesHolder
 import de.markusressel.mkdocseditor.feature.theme.domain.ApplyThemeUseCase
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WikiScope
+import de.markusressel.mkdocseditor.feature.main.data.WikiPages
 import de.markusressel.mkdocseditor.network.domain.ScheduleOfflineCacheUpdateUseCase
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import kotlinx.coroutines.MainScope
@@ -66,6 +67,9 @@ class App : Application(), Configuration.Provider, SingletonImageLoader.Factory 
 
     @Inject
     internal lateinit var wikiScope: WikiScope
+
+    @Inject
+    internal lateinit var wikiPages: WikiPages
 
     @Inject
     internal lateinit var stagedFilesScheduler: StagedFilesScheduler
@@ -125,6 +129,8 @@ class App : Application(), Configuration.Provider, SingletonImageLoader.Factory 
         stagedFilesScheduler.start(MainScope())
         queuedDeletesScheduler.start(MainScope())
         searchHistorySyncScheduler.start(MainScope())
+
+        wikiPages.start(MainScope())
 
         AccessRequestsWorker.schedule(this)
 

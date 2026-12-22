@@ -43,7 +43,10 @@ import de.markusressel.mkdocseditor.feature.qr.domain.QrLink
 import de.markusressel.mkdocseditor.feature.history.ui.compose.ChangesSinceSeenSheet
 import de.markusressel.mkdocseditor.feature.history.ui.compose.LineAuthorSheet
 import de.markusressel.mkdocseditor.feature.history.ui.compose.HistoryScreen
+import de.markusressel.mkdocseditor.feature.main.data.WikiPage
+import de.markusressel.mkdocseditor.feature.main.data.rememberWikiPages
 import de.markusressel.mkdocseditor.feature.qr.ui.compose.PageQrCodesDialog
+import de.markusressel.mkdocseditor.feature.uploads.domain.WikiRef
 import de.markusressel.mkdocseditor.feature.uploads.ui.compose.UploadsScreen
 
 internal data class CodeEditorScreen(
@@ -58,7 +61,7 @@ internal data class CodeEditorScreen(
     val change: ChangeLocation? = null,
     /** the user has just created the document, see [CodeEditorViewModel.onOpenedNew] */
     private val created: Boolean = false,
-) : Screen {
+) : Screen, WikiPage {
 
     /**
      * Each editor on the stack needs its own key: links in the preview open other documents
@@ -66,9 +69,7 @@ internal data class CodeEditorScreen(
      */
     override val key: ScreenKey = uniqueScreenKey
 
-    /** the server the document is open on, null until it is; not kept across process death, it then opens anew */
-    @Transient
-    internal var backendId: Long? = null
+    override var wiki: WikiRef? = null
 
     @Composable
     override fun Content() {
@@ -116,7 +117,8 @@ internal data class CodeEditorScreen(
             }
         }
 
-        LaunchedEffect(viewModel) { backendId = viewModel.awaitBackendId() }
+        val wikiPages = rememberWikiPages()
+        LaunchedEffect(viewModel) { viewModel.onShown(key)?.let { wikiPages.assign(this@CodeEditorScreen, it) } }
 
         LaunchedEffect(viewModel) {
             viewModel.navigationEvents.collect { request ->
@@ -125,10 +127,10 @@ internal data class CodeEditorScreen(
                         navigator.push(LoginScreen(backendId = request.backendId))
 
                     is CodeEditorViewModel.NavigationRequest.OpenDocument ->
-                        navigator.push(CodeEditorScreen(documentId = request.documentId))
+                        navigator.push(CodeEditorScreen(documentId = request.documentId).also { it.wiki = wiki })
 
                     is CodeEditorViewModel.NavigationRequest.OpenResource ->
-                        navigator.push(ResourceScreen(request.resourceId))
+                        navigator.push(ResourceScreen(request.resourceId).also { it.wiki = wiki })
 
                     is CodeEditorViewModel.NavigationRequest.OpenHistory ->
                         navigator.push(

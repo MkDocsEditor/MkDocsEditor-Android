@@ -154,11 +154,12 @@ class MainNavigationRequests @Inject constructor() {
 
     @EntryPoint
     @InstallIn(SingletonComponent::class)
-    interface Accessor {
+    internal interface Accessor {
         fun mainNavigationRequests(): MainNavigationRequests
         fun pendingJoin(): PendingJoin
         fun editorJoins(): EditorJoins
         fun authBackends(): AuthBackends
+        fun wikiPages(): WikiPages
     }
 }
 
@@ -254,17 +255,20 @@ internal fun Screen.isWikiPage(): Boolean = this is CodeEditorScreen || this is 
  * @return the editor of [documentId] nearest to the top, null if there is none
  */
 internal fun List<Screen>.editorOf(documentId: String, backendId: Long?): CodeEditorScreen? =
-    filterIsInstance<CodeEditorScreen>().lastOrNull { it.documentId == documentId && (it.backendId ?: backendId) == backendId }
+    filterIsInstance<CodeEditorScreen>().lastOrNull { it.documentId == documentId && (it.wiki?.backendId ?: backendId) == backendId }
 
 /** see [editorOf], for the page of a file */
 internal fun List<Screen>.resourcePageOf(resourceId: String, backendId: Long?): ResourceScreen? =
-    filterIsInstance<ResourceScreen>().lastOrNull { it.resourceId == resourceId && (it.backendId ?: backendId) == backendId }
+    filterIsInstance<ResourceScreen>().lastOrNull { it.resourceId == resourceId && (it.wiki?.backendId ?: backendId) == backendId }
 
 @Composable
 private fun rememberMainNavigationAccessor(): MainNavigationRequests.Accessor {
     val context = LocalContext.current.applicationContext
     return remember(context) { EntryPointAccessors.fromApplication(context, MainNavigationRequests.Accessor::class.java) }
 }
+
+@Composable
+internal fun rememberWikiPages(): WikiPages = rememberMainNavigationAccessor().wikiPages()
 
 @Composable
 fun rememberMainNavigationRequests(): MainNavigationRequests = rememberMainNavigationAccessor().mainNavigationRequests()

@@ -238,13 +238,14 @@
     </plurals>
     <string name="uploads_other_account_discard_confirm">Discard for good</string>
     <string name="delete_resource_links_unchecked">The pages that link to this file could not be checked. Without a connection, they are checked once the server can be reached: if any page links to it, the file stays until you decide.</string>
+    <string name="wiki_page_not_stored">“%1$s” stays open: its last changes could not be saved on this device</string>
     <string name="delete_queued">No connection. The file is deleted on the server once it can be reached again.</string>
     <string name="delete_queued_signed_out">This account is signed out. The file is deleted on the server once the account signs in again.</string>
     <string name="uploads_deletes_headline">Deletes waiting for the server</string>
     <string name="uploads_delete_state_queued">Deleted on this device, waiting for the server.</string>
     <string name="uploads_delete_state_error">The server did not answer. Next try at %1$s.</string>
     <string name="uploads_delete_changed_title">%1$s was not deleted</string>
-    <string name="uploads_delete_changed">Someone changed the file after you deleted it. It stays on the server until you decide.</string>
+    <string name="uploads_delete_changed">The file changed after you deleted it. It stays on the server until you decide.</string>
     <string name="uploads_delete_more_links_title">%1$s was not deleted</string>
     <string name="uploads_delete_more_links">More pages link to it now than you were shown. It stays on the server until you decide.</string>
     <string name="uploads_delete_new_pages">Also linked from</string>
@@ -762,7 +763,7 @@
     </plurals>
     <string name="replace_notice_use_mine_shared_hint">Pages linking %1$s will show your version. The wiki had it already as %2$s, that file stays.</string>
     <string name="replace_notice_changed">The other version is a new one now. Look at it, then choose again.</string>
-    <string name="replace_notice_newer">Not deleted: a newer version of yours is on its way to this file.</string>
+    <string name="replace_notice_newer">Not deleted: you replaced this file in the meantime.</string>
     <string name="replace_notice_keep_both">Keep both</string>
     <string name="replace_notice_keep_both_hint">The pages keep showing %1$s, yours stays as %2$s.</string>
     <string name="replace_notice_discard_mine">Discard mine</string>

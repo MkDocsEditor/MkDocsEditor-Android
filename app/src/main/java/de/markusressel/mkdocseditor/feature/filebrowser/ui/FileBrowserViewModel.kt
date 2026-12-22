@@ -35,6 +35,7 @@ import de.markusressel.mkdocseditor.extensions.common.android.launch
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigFlowUseCase
 import de.markusressel.mkdocseditor.feature.common.ui.compose.topbar.TopAppBarAction
 import de.markusressel.mkdocseditor.feature.auth.common.domain.ObserveProfileBadgeUseCase
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WikiScope
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DataRepository
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DocumentData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceData
@@ -81,6 +82,7 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import org.mobilenativefoundation.store.store5.StoreReadResponse
 import org.mobilenativefoundation.store.store5.impl.extensions.fresh
 import javax.inject.Inject
+import kotlinx.coroutines.flow.drop
 
 @HiltViewModel
 internal class FileBrowserViewModel @Inject constructor(
@@ -111,6 +113,7 @@ internal class FileBrowserViewModel @Inject constructor(
     private val observeUploadsBadge: ObserveUploadsBadgeUseCase,
     private val printPage: PrintPageUseCase,
     private val pagePrinter: PagePrinter,
+    private val wikiScope: WikiScope,
 ) : ViewModel() {
 
     /** the open folder; the path to it can be computed again from the database */
@@ -249,8 +252,10 @@ internal class FileBrowserViewModel @Inject constructor(
         }
 
         launch {
-            getCurrentBackendConfigFlowUseCase().map { it?.id }.switchesOfServer().collect {
-                // the open folder belongs to the previous server
+            // the first one is no switch, which keeps the folder that a restored screen opens with
+            wikiScope.selection.drop(1).collect {
+                // the open folder and a dialog about something in it belong to the previous server or account
+                showDialog(null)
                 navigator.open(ROOT_SECTION_ID)
                 reload()
             }

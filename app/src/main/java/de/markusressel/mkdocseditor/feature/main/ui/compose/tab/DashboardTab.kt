@@ -10,6 +10,7 @@ import cafe.adriel.voyager.navigator.tab.Tab
 import cafe.adriel.voyager.navigator.tab.TabOptions
 import cafe.adriel.voyager.transitions.SlideTransition
 import de.markusressel.mkdocseditor.feature.dashboard.ui.compose.DashboardScreen
+import de.markusressel.mkdocseditor.feature.main.data.CloseLeftPages
 
 object DashboardTab : Tab {
     override val options: TabOptions
@@ -27,7 +28,7 @@ object DashboardTab : Tab {
         // pages open on top of the dashboard
         Box(modifier = Modifier.fillMaxSize()) {
             Navigator(DashboardScreen) { navigator ->
-                SlideTransition(navigator)
+                CloseLeftPages(navigator) { SlideTransition(navigator) }
             }
         }
     }
