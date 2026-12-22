@@ -5,6 +5,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.github.ajalt.timberkt.Timber
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -40,6 +41,8 @@ internal class UniqueRuns(
     private val enqueue: (ExistingWorkPolicy) -> Unit,
     /** requests a run through a work of its own, once the one that is about to end has ended ([NEXT_RUN_DELAY_MS]) */
     private val requestSoon: () -> Unit,
+    /** reads the database of WorkManager; replaced in tests */
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     /** the read of the states and the enqueue go together */
     private val requests = Mutex()
@@ -80,7 +83,7 @@ internal class UniqueRuns(
 
     /** null if they can not be read */
     private suspend fun runs(): List<WorkInfo>? = try {
-        withContext(Dispatchers.IO) { workManager().getWorkInfosForUniqueWork(workName).get() }
+        withContext(io) { workManager().getWorkInfosForUniqueWork(workName).get() }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
