@@ -35,6 +35,13 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
+import de.markusressel.mkdocseditor.feature.uploads.data.PageKind
+import de.markusressel.mkdocseditor.feature.uploads.data.PageState
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
+import de.markusressel.mkdocseditor.feature.uploads.domain.DiscardOutcome
+import de.markusressel.mkdocseditor.feature.uploads.domain.UploadsBadge
+import de.markusressel.mkdocseditor.feature.uploads.domain.uploadsBadgeOf
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.LocalPageAction
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteState
 import kotlin.test.assertEquals
@@ -186,5 +193,57 @@ class UploadsViewModelTest {
 
         assertEquals(listOf("discard 7 []", "use 7 [p1]", "delete again 7", "dismiss 7"), actions.calls)
         assertEquals(listOf(R.string.replace_notice_newer, R.string.replace_needs_connection), messages)
+    }
+
+    private class RecordingPageActions : UploadsViewModel.PageActions {
+        val calls = mutableListOf<String>()
+        var outcome: DiscardOutcome = DiscardOutcome.Discarded
+        override suspend fun retry(id: String) { calls += "retry $id" }
+        override suspend fun discard(id: String): DiscardOutcome {
+            calls += "discard $id"
+            return outcome
+        }
+        override suspend fun share(page: StagedPage) = throw IOException("no space")
+        override suspend fun onNoticeSeen(id: String) { calls += "seen $id" }
+        override suspend fun otherPageOf(page: StagedPage): String? = "other"
+    }
+
+    private fun page(id: String, state: PageState, createdAt: Long, reason: String? = null, renamed: Boolean = false) =
+        StagedPage(id, owner, PageKind.Page, "garten/$id.md", state, reason, renamedNotice = renamed, createdAt = createdAt)
+
+    @Test
+    fun `pages the user has to decide on come first, and pages the server has are gone`() = runTest {
+        val actions = RecordingPageActions()
+        val pages = listOf(
+            page("waiting", PageState.Staged, 1),
+            page("done", PageState.Done, 2),
+            page("refused", PageState.Rejected, 3, ReservationReason.TOO_LARGE),
+            page("renamed", PageState.Done, 4, renamed = true),
+            page("deleted", PageState.Rejected, 5, ReservationReason.PAGE_DELETED),
+        )
+        val viewModel = UploadsViewModel(
+            MutableStateFlow(emptyList()), MutableStateFlow(emptyList()), MutableStateFlow(emptyList()), MutableStateFlow(emptyList()),
+            { NoticeDetails() }, RecordingActions(), { File(it.sha256) }, { _, _ -> }, MutableStateFlow(pages), actions,
+        )
+        val messages = mutableListOf<Int>()
+        val opened = mutableListOf<String>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.pages.collect {} }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.messages.collect { messages += it } }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.pagesToOpen.collect { opened += it } }
+
+        assertEquals(listOf("refused", "renamed", "deleted", "waiting"), viewModel.pages.value.map { it.id })
+        val badge = uploadsBadgeOf(emptyList(), pages = viewModel.pages.value)
+        assertEquals(UploadsBadge(count = 4, failed = 3), badge)
+
+        viewModel.onPageAction(pages[2], LocalPageAction.TryAgain)
+        viewModel.onPageAction(pages[3], LocalPageAction.OpenOther)
+        viewModel.onPageAction(pages[3], LocalPageAction.KeepBoth)
+        viewModel.onPageAction(pages[2], LocalPageAction.Share)
+        actions.outcome = DiscardOutcome.NeedsConnection
+        viewModel.onPageAction(pages[0], LocalPageAction.Discard)
+
+        assertEquals(listOf("retry refused", "seen renamed", "discard waiting"), actions.calls)
+        assertEquals(listOf("other"), opened)
+        assertEquals(listOf(R.string.local_page_share_failed, R.string.local_page_discard_needs_connection), messages)
     }
 }

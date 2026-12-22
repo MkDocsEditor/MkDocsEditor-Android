@@ -4,6 +4,7 @@ import com.github.ajalt.timberkt.Timber
 import com.github.kittinunf.fuel.core.FuelError
 import com.github.kittinunf.result.Result
 import de.markusressel.mkdocseditor.feature.uploads.data.KeptVersion
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
@@ -111,12 +112,13 @@ internal class PendingRegistrations(
         mutex.withLock { openAfterFailure.clear() }
     }
 
-    private suspend fun hasStaged(target: UploadTarget) = withContext(io) { dueOf(target).isNotEmpty() }
+    private suspend fun hasStaged(target: UploadTarget) =
+        withContext(io) { target.pages?.let { it.due().isNotEmpty() || it.needsRepair() } == true || dueOf(target).isNotEmpty() }
 
     /** files waiting for a registration; those the server answered with an error wait for their time */
     private fun dueOf(target: UploadTarget): List<StagedUpload> {
         val now = clock()
-        return target.store.ofOwner(target.owner).filter { it.state == StagedState.Staged && it.isDue(now) }
+        return target.store.ofOwner(target.owner).filter { it.state == StagedState.Staged && it.isDue(now) && !target.waitsForPage(it) }
     }
 
     /** call with [mutex] held: joins a registration that runs, or starts one */
@@ -137,77 +139,58 @@ internal class PendingRegistrations(
     }
 
     private suspend fun register(target: UploadTarget): RegistrationOutcome {
+        // a file names the pages it is linked from, and lies in a folder: the server has to know both first
+        val pages = target.pages?.let { registerPages(it, target.api) } ?: RegistrationOutcome.Registered
+        if (pages !is RegistrationOutcome.Registered) return pages
         // files that are staged while this runs wait for the next registration
-        val staged = withContext(io) { dueOf(target) }
-        for (batch in staged.chunked(ReservationApi.MAX_ITEMS_PER_REGISTRATION)) {
-            val outcome = target.registerBatch(batch)
-            if (outcome !is RegistrationOutcome.Registered) return outcome
-        }
-        return RegistrationOutcome.Registered
+        val staged = withContext(io) { dueOf(target) }.map { RegistrationEntry(it, it.toItem()) }
+        return RegistrationBatches<StagedUpload>(
+            send = target.api::registerReservations,
+            device = device,
+            apply = { upload, result -> target.applyResult(upload, result) },
+            failed = { upload -> target.store.update(upload.reservationId) { if (it.revision != upload.revision) it else it.failed(clock()) } },
+            refuse = { upload, error -> target.refuse(upload, error) },
+            refusedCall = REFUSED_CALL,
+        ).registerAll(staged.chunked(ReservationApi.MAX_ITEMS_PER_REGISTRATION))
     }
 
-    private suspend fun UploadTarget.registerBatch(batch: List<StagedUpload>): RegistrationOutcome {
-        when (val answer = send(batch)) {
-            is Result.Success -> apply(batch, answer.value)
-            is Result.Failure -> {
-                val status = answer.error.response.statusCode
-                if (status == 401) return RegistrationOutcome.SignedOut
-                if (status >= 500 && status !in SERVER_UNAVAILABLE) {
-                    // an error of the server with these files: one of them may cause it, so it must not keep the others
-                    // from the server. Halves until a single file is left, which waits like after any other error
-                    Timber.e(answer.error) { "The server failed the registration of ${batch.size} files: $status" }
-                    if (batch.size == 1) {
-                        val failed = batch.single()
-                        store.update(failed.reservationId) { if (it.revision != failed.revision) it else it.failed(clock()) }
-                    } else {
-                        batch.chunked((batch.size + 1) / 2).forEach { half ->
-                            val outcome = registerBatch(half)
-                            if (outcome !is RegistrationOutcome.Registered) return outcome
-                        }
-                    }
-                    return RegistrationOutcome.Registered
+    /** the pages and folders created on this device, folders first; their text goes with the registration */
+    private suspend fun registerPages(pages: LocalPages, api: ReservationApi): RegistrationOutcome = withContext(io) {
+        pages.repair()
+        // one at a time in memory: the states of a hundred pages can be large
+        val prepared = mutableMapOf<String, StagedPage>()
+        val batches = pages.due().asSequence()
+            .mapNotNull { page -> pages.prepare(page)?.let { RegistrationEntry(page, it) }?.also { prepared[page.id] = page } }
+            .batched(ReservationApi.MAX_ITEMS_PER_REGISTRATION, MAX_BODY_BYTES) { it.item.documentState?.length ?: 0 }
+        // what may be on the server, also when this ends before the answer
+        val sent = mutableSetOf<String>()
+        val registration = RegistrationBatches<StagedPage>(
+            send = { request ->
+                val new = request.items.map { it.reservationId } - sent
+                sent += new
+                api.registerReservations(request).also { result ->
+                    if (result.component2()?.provesNothingWasSent() == true) sent -= new.toSet()
                 }
-                if (status !in REFUSED_CALL) {
-                    // without an answer, or with a server that is down or busy: nothing is about a single file
-                    return RegistrationOutcome.Failed(answer.error, answered = status > 0 && status !in SERVER_UNAVAILABLE)
-                }
-                // a malformed item or a body above the limit refuses the whole call: registered one by one, a bad
-                // file only rejects itself and never keeps the others from the server
-                Timber.e(answer.error) { "The server refused a registration of ${batch.size} files" }
-                if (batch.size == 1) {
-                    refuse(batch.single(), answer.error)
-                } else {
-                    batch.forEach { upload ->
-                        val outcome = registerBatch(listOf(upload))
-                        if (outcome !is RegistrationOutcome.Registered) return outcome
-                    }
-                }
-            }
-        }
-        return RegistrationOutcome.Registered
-    }
-
-    private suspend fun UploadTarget.send(batch: List<StagedUpload>): Result<List<ReservationResultModel>, FuelError> =
-        api.registerReservations(ReservationRequestModel(device(), batch.map { it.toItem() })).fold(
-            success = { Result.success(it.results) },
-            failure = { Result.error(it) },
+            },
+            device = device,
+            apply = pages::apply,
+            failed = { pages.failed(it.id) },
+            refuse = { page, error ->
+                val body = ApiErrorModel.parse(error.response.data)
+                val forbidden = error.response.statusCode == 403
+                pages.reject(
+                    page.id,
+                    reason = body?.details?.reason ?: if (forbidden) ReservationReason.FORBIDDEN else REASON_REFUSED,
+                    message = body?.message ?: error.message,
+                )
+            },
+            // a reader can't create pages: that stays so until someone changes the account, and the user has to know
+            refusedCall = REFUSED_CALL + 403,
         )
-
-    /** the results are in the order of the items: one about a malformed item may not even carry its reservation id */
-    private suspend fun UploadTarget.apply(batch: List<StagedUpload>, results: List<ReservationResultModel>) {
-        if (results.size != batch.size) Timber.w { "${batch.size} files registered, ${results.size} results" }
-        batch.zip(results).forEach { (upload, result) ->
-            if (result.reservationId != upload.reservationId) {
-                Timber.w { "The result for ${upload.reservationId} names ${result.reservationId}" }
-            }
-            applyResult(upload, result)
-        }
-        // a file without a result would be registered again at every connect: it waits like after an error
-        batch.drop(results.size).forEach { missing ->
-            Timber.e { "The server gave no result for ${missing.reservationId}" }
-            store.update(missing.reservationId) { current ->
-                if (current.revision != missing.revision) current else current.failed(clock())
-            }
+        try {
+            registration.registerAll(batches.asIterable())
+        } finally {
+            prepared.values.filter { it.id !in sent }.forEach(pages::notSent)
         }
     }
 
@@ -290,6 +273,9 @@ internal class PendingRegistrations(
          * is about the account (a reader, a read-only token): a failure to try again later, no file is rejected.
          */
         private val REFUSED_CALL = setOf(400, 413)
+
+        /** the server reads at most 16 MiB per call */
+        private const val MAX_BODY_BYTES = 15 * 1024 * 1024
     }
 }
 
@@ -300,6 +286,23 @@ internal fun StagedUpload.withReplaceOutcome(result: ReservationResultModel): St
         KeptVersion(it.id, it.path, it.sha256, it.size, it.modtime.time, it.changedBy?.let { author -> author.displayName ?: author.name })
     }
     return copy(keptBoth = kept, recreated = result.recreated)
+}
+
+/** Lists of at most [maxItems] elements that are at most [maxSize] large together; a larger one gets a list of its own */
+internal fun <T> Sequence<T>.batched(maxItems: Int, maxSize: Int, sizeOf: (T) -> Int): Sequence<List<T>> = sequence {
+    var batch = mutableListOf<T>()
+    var size = 0
+    for (element in this@batched) {
+        val elementSize = sizeOf(element)
+        if (batch.isNotEmpty() && (batch.size == maxItems || size + elementSize > maxSize)) {
+            yield(batch)
+            batch = mutableListOf()
+            size = 0
+        }
+        batch += element
+        size += elementSize
+    }
+    if (batch.isNotEmpty()) yield(batch)
 }
 
 internal fun StagedUpload.toItem() = ReservationItemModel(

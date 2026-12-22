@@ -7,6 +7,8 @@ import com.github.kittinunf.result.Result
 import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.SectionData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
+import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTreeTest.Companion.doc
+import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTreeTest.Companion.section
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteItemUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteOutcome
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.OwnFiles
@@ -210,5 +212,25 @@ class DeleteItemUseCaseTest {
 
         assertTrue(conditional.isEmpty(), "the version on screen is the one of the server")
         assertTrue(discarded.isEmpty(), "the user's own version still goes to the server")
+    }
+
+    @Test
+    fun `the pages of a folder are known as deleted here before the server answers, and not when it refuses`() = runTest {
+        val inner = section("s2", "inner", documents = listOf(doc("p2", "b")))
+        val folder = WikiItem.Section(section("s1", "outer", subsections = listOf(inner), documents = listOf(doc("p1", "a"))))
+        val calls = mutableListOf<String>()
+        val delete = DeleteItemUseCase(wiki = {
+            DeleteItemUseCase.Wiki(
+                client = client, ownFiles = ownFiles, storedPathOf = { null },
+                onDeleting = { calls += "deleting ${it.sorted()}" }, onNotDeleted = { calls += "kept ${it.sorted()}" },
+            )
+        })
+
+        assertEquals(DeleteOutcome.Deleted, delete(folder, force = false))
+        assertEquals(listOf("deleting [p1, p2]"), calls)
+
+        answer = Result.error(noResponse)
+        assertFailsWith<FuelError> { delete(folder, force = false) }
+        assertEquals(listOf("deleting [p1, p2]", "deleting [p1, p2]", "kept [p1, p2]"), calls)
     }
 }

@@ -61,7 +61,10 @@ class ResourceFiles(
     /** all bytes kept, read from the disk once, then kept up to date; guarded by [lock] */
     private var total: Long? = null
 
-    /** the file of a version, which need not exist. One kept under the name before a rename gets the new name. */
+    /**
+     * The file of a version to open, share or show, which need not exist. One kept under the name before a rename gets the
+     * new name, so this is not for looking whether there is one, see [has]: another app may still read it by the old name.
+     */
     fun file(id: String, modtime: Date, variant: ResourceVariant): File {
         val file = File(File(root, keyOf(id, modtime)), variant.fileName)
         if (variant is ResourceVariant.Original && !file.exists()) renameOriginal(file)
@@ -70,14 +73,23 @@ class ResourceFiles(
 
     /** a rename changes neither the id nor the time of a file: the original in the directory of [target] has its bytes */
     private fun renameOriginal(target: File) = synchronized(lock) {
-        val directory = target.parentFile ?: return@synchronized
-        val kept = directory.listFiles { file -> !file.name.startsWith(".") && !file.name.startsWith(ResourceVariant.STILL_PREFIX) }
-        val original = kept?.singleOrNull()?.takeIf { it != target } ?: return@synchronized
+        val original = keptOriginalIn(target.parentFile)?.takeIf { it != target } ?: return@synchronized
         if (!original.renameTo(target)) Timber.w { "Could not give the kept ${original.name} its new name ${target.name}" }
     }
 
-    /** whether a version of a file is kept */
-    fun has(id: String, modtime: Date, variant: ResourceVariant): Boolean = file(id, modtime, variant).isFile
+    /**
+     * The original in the directory of a version, whatever its name. What else is there is none: the stills start with
+     * [ResourceVariant.STILL_PREFIX], and the times it was shown and linked are in files that start with a dot. A file of the
+     * wiki whose own name starts like that is not found after a rename, and is downloaded again.
+     */
+    private fun keptOriginalIn(directory: File?): File? =
+        directory?.listFiles { file -> !file.name.startsWith(".") && !file.name.startsWith(ResourceVariant.STILL_PREFIX) }?.singleOrNull()
+
+    /** whether a version of a file is kept, also under the name before a rename. Changes nothing on the disk. */
+    fun has(id: String, modtime: Date, variant: ResourceVariant): Boolean {
+        val directory = File(root, keyOf(id, modtime))
+        return File(directory, variant.fileName).isFile || (variant is ResourceVariant.Original && keptOriginalIn(directory)?.isFile == true)
+    }
 
     /**
      * A new file to download into, outside the lock; [moveIn] takes it, or the caller deletes it. When it was made

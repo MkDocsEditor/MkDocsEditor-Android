@@ -15,7 +15,9 @@ import io.objectbox.relation.ToOne
 class SectionEntity(
     @Id var entityId: Long = 0,
     @Unique(onConflict = ConflictStrategy.REPLACE) val id: String = "",
-    var name: String = ""
+    var name: String = "",
+    /** not from the tree of the server but from a [StagedPageEntity]: replaced whenever one changes */
+    val local: Boolean = false,
 ) {
 
     lateinit var parentSection: ToOne<SectionEntity?>

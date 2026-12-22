@@ -6,6 +6,7 @@ import de.markusressel.mkdocseditor.feature.print.ui.FolderPrintDialog
 import de.markusressel.mkdocseditor.feature.print.ui.printFolder
 import de.markusressel.mkdocseditor.feature.print.ui.printPage
 import androidx.compose.runtime.Composable
+import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.LocalItemActionsDialog
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.luminance
@@ -113,6 +114,22 @@ object FileBrowserScreen : Screen {
                     onCreateClicked = { name ->
                         viewModel.onUiEvent(UiEvent.CreateItemConfirmed(dialogState, name))
                     },
+                    onDismissRequest = { viewModel.onUiEvent(UiEvent.DismissDialog) },
+                )
+            }
+
+            is DialogState.LocalItemActions -> {
+                val item = dialogState.item
+                val local = uiState.localItems[item.id]
+                // the server has it by now
+                if (local == null) LaunchedEffect(item.id) { viewModel.onUiEvent(UiEvent.DismissDialog) }
+                else LocalItemActionsDialog(
+                    item = item,
+                    state = local.state,
+                    contents = uiState.localItems.values.count { it.path.startsWith(local.path + "/") },
+                    onRetry = { viewModel.onUiEvent(UiEvent.RetryLocalItemClicked(item.id)) },
+                    onShare = { viewModel.onUiEvent(UiEvent.ShareLocalItemClicked(item)) },
+                    onDiscard = { viewModel.onUiEvent(UiEvent.DiscardLocalItemConfirmed(item.id)) },
                     onDismissRequest = { viewModel.onUiEvent(UiEvent.DismissDialog) },
                 )
             }

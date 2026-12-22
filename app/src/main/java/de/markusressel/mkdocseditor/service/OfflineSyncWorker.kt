@@ -16,7 +16,10 @@ import dagger.assisted.AssistedInject
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DataRepository
 import de.markusressel.mkdocseditor.feature.preferences.data.KutePreferencesHolder
+import de.markusressel.mkdocseditor.feature.uploads.data.PageState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal const val OFFLINE_SYNC_WORK_NAME = "update-offline-cache"
 
@@ -67,7 +70,9 @@ internal class OfflineSyncWorker @AssistedInject constructor(
         // the pages of one server and account, also when another one is selected during the run: older page ids
         // are path hashes that both can have, so the text of one could show as the offline copy of the other
         val wiki = wikis.current() ?: return CacheOutcome.NotSignedIn
-        val documents = dataRepository.getAllDocuments()
+        // the server has no text of the pages only this device has
+        val local = withContext(Dispatchers.IO) { wiki.localPages.all().filter { it.state != PageState.Done }.map { it.id } }.toSet()
+        val documents = dataRepository.getAllDocuments().filter { it.id !in local }
         // the list may be of the other one already
         if (!wiki.isSelected()) return CacheOutcome.SomeFailed
         val documentIds = documents.map { it.id }

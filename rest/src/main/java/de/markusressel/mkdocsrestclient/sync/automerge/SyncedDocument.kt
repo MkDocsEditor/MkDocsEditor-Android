@@ -8,6 +8,9 @@ interface SyncedDocument : EditableTextDocument {
     val hasLocalCopy: Boolean
     val hasUnsyncedChanges: Boolean
     val readOnly: Boolean
+
+    /** a page created on this device that the server did not register yet, it can't connect until then */
+    val isUnregistered: Boolean
     val isConnected: Boolean
 
     /** the id of this client instance on the server, it can differ from the one this client asked for */

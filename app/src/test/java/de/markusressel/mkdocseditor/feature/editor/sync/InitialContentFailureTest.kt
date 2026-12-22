@@ -1,5 +1,13 @@
 package de.markusressel.mkdocseditor.feature.editor.sync
 
+import de.markusressel.mkdocsrestclient.sync.text.TextSplice
+import de.markusressel.mkdocsrestclient.sync.automerge.newStoredPage
+import de.markusressel.mkdocsrestclient.sync.automerge.adopted
+import de.markusressel.mkdocsrestclient.sync.automerge.UnreadableCopyException
+import de.markusressel.mkdocsrestclient.sync.automerge.StoredDocument
+import de.markusressel.mkdocsrestclient.sync.automerge.PageAdoption
+import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
+import java.io.IOException
 import android.app.Application
 import android.os.Looper
 import android.os.SystemClock
@@ -66,17 +74,20 @@ class InitialContentFailureTest {
 
     private fun idleMain(forMs: Long = 0) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(forMs))
 
-    private fun newManager() = AutomergeDocumentSyncManager(
-        websocketBaseUrl = server.url("/").toString().replace("http://", "ws://"),
-        origin = "${server.hostName}:${server.port}",
-        authorizationProvider = AuthorizationProvider.NONE,
-        documentId = "doc-1",
-        store = InMemoryDocumentStore(),
-        listener = object : AutomergeDocumentSyncManager.Listener {
+    private fun newManager(
+        store: LocalDocumentStore = InMemoryDocumentStore(),
+        listener: AutomergeDocumentSyncManager.Listener = object : AutomergeDocumentSyncManager.Listener {
             override fun onConnectionStatusChanged(connected: Boolean, closeCode: Int?, throwable: Throwable?) {
                 if (!connected && throwable != null) failures += SystemClock.uptimeMillis() to throwable
             }
         },
+    ) = AutomergeDocumentSyncManager(
+        websocketBaseUrl = server.url("/").toString().replace("http://", "ws://"),
+        origin = "${server.hostName}:${server.port}",
+        authorizationProvider = AuthorizationProvider.NONE,
+        documentId = "doc-1",
+        store = store,
+        listener = listener,
         rateLimits = RateLimitDeadlines(),
     ).also { managers += it }
 
@@ -117,5 +128,41 @@ class InitialContentFailureTest {
         runUntil(maxMs = 10_000) { server.requestCount > tries }
         assertEquals(tries + 1, server.requestCount)
         assertNotNull(failures.last().second)
+    }
+
+    @Test
+    fun `a copy that is damaged when Automerge panics does not give way to the document of the server`() {
+        val good = newStoredPage("doc-1", "my text", origin = null).adopted(PageAdoption("epoch-1", emptyList()))
+        var damaged = false
+        val files = InMemoryDocumentStore().also { it.save("doc-1", good) }
+        val store = object : LocalDocumentStore by files {
+            override fun load(documentId: String) =
+                if (damaged) throw UnreadableCopyException(documentId, damaged = true, IOException("no JSON")) else files.load(documentId)
+
+            override fun update(documentId: String, change: (StoredDocument?) -> StoredDocument) = throw RuntimeException("Rust panic: broken")
+        }
+        startServer(1)
+        var unreadable = 0
+        val replaced = mutableListOf<String>()
+        val manager = newManager(store, object : AutomergeDocumentSyncManager.Listener {
+            override fun onLocalCopyUnreadable() {
+                unreadable++
+            }
+
+            override fun onTextReplaced(text: String) {
+                replaced += text
+            }
+        })
+        manager.applyLocalEdit(manager.version!!, "my text", listOf(TextSplice(0, 0, "x")))
+        damaged = true
+
+        manager.persistNow()
+
+        assertEquals(1, unreadable)
+        assertFalse(manager.hasLocalCopy)
+        assertEquals(emptyList(), replaced)
+        runUntil(maxMs = 5_000) { false }
+        assertEquals(0, server.requestCount)
+        assertEquals(good, files.load("doc-1"))
     }
 }

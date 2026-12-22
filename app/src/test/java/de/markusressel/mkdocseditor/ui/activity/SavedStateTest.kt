@@ -76,4 +76,17 @@ class SavedStateTest {
         // Android hands the same bundle to onRestoreInstanceState
         assertTrue(state.isEmpty)
     }
+
+    @Test
+    fun `a screen in a bundle in a map is read too`() {
+        val nested = Bundle().apply { putSerializable("states", hashMapOf("tab" to arrayListOf(CodeEditorScreen("page")))) }
+        val state = restored(nested)
+        assertSame(state, state.takeIfReadable(classLoader))
+
+        // a map in a Bundle is parcelled value by value, so the bundle in it is only read when someone asks for it
+        val inner = Bundle().apply { putSerializable("stack", arrayListOf(CodeEditorScreen("page"))) }
+        @Suppress("UNCHECKED_CAST")
+        val outer = Bundle().apply { putSerializable("states", hashMapOf("tab" to inner) as java.io.Serializable) }
+        assertNull(restored(outer, ::ofEarlierVersion).takeIfReadable(classLoader))
+    }
 }

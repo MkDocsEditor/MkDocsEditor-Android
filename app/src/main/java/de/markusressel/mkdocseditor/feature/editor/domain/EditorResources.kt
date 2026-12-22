@@ -20,8 +20,8 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.tree.ThumbnailLoader
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
-import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeTextDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
+import de.markusressel.mkdocsrestclient.sync.automerge.textOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,7 +54,7 @@ internal class EditorResources @Inject constructor(
     val documentTextLoader = DocumentTextLoader { documentId ->
         withContext(Dispatchers.IO) {
             restClient.getDocumentContent(documentId).fold(success = { it }, failure = { null })
-                ?: localDocumentStore.load(documentId)?.let { AutomergeTextDocument.load(it.documentState).text }
+                ?: localDocumentStore.textOrNull(documentId)
         }
     }
 

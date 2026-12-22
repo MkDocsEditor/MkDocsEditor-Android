@@ -108,9 +108,11 @@ internal class SendStagedFiles(
             if (registration is RegistrationOutcome.Failed) return Result.TryAgainLater
             val left = store.ofOwner(owner)
             val now = clock()
-            if (left.none { it.state == StagedState.Staged && it.isDue(now) }) {
-                // files that failed or wait for their time, and those the server had no room for, come at the next try
-                return if (left.any { it.waitsForServer }) Result.TryAgainLater else Result.Finished
+            if (left.none { it.state == StagedState.Staged && it.isDue(now) && !waitsForPage(it) } && pages?.due().orEmpty().isEmpty()) {
+                // files that failed or wait for their time, and those the server had no room for, come at the next try.
+                // One that waits for a refused page only goes on once the user does something about that page
+                val waiting = left.any { it.waitsForServer && !waitsForPage(it) } || pages?.hasWaiting() == true
+                return if (waiting) Result.TryAgainLater else Result.Finished
             }
         }
         return Result.TryAgainLater

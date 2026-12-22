@@ -36,6 +36,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.DiscardLocalPageDialog
+import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
+import androidx.compose.runtime.remember
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -76,6 +81,58 @@ internal fun ItemActionsDialog(
     onDismissRequest: () -> Unit,
     feedAudience: Boolean = false,
 ) {
+    ActionsDialog(item, onDismissRequest) {
+        ActionEntry(Icons.Outlined.DriveFileRenameOutline, R.string.item_action_rename, "action-rename") { onAction(ItemAction.Rename) }
+        ActionEntry(Icons.AutoMirrored.Outlined.DriveFileMove, R.string.item_action_move, "action-move") { onAction(ItemAction.Move) }
+        ActionEntry(Icons.Outlined.Link, R.string.item_action_used_by, "action-used-by") { onAction(ItemAction.UsedBy) }
+        if (item is WikiItem.Document) {
+            ActionEntry(Icons.Outlined.PushPin, R.string.item_action_pin, "action-pin") { onAction(ItemAction.Pin) }
+            ActionEntry(Icons.Outlined.Print, R.string.print_page, "action-print") { onAction(ItemAction.Print) }
+        }
+        if (item is WikiItem.Section) {
+            ActionEntry(Icons.Outlined.Print, R.string.print_folder, "action-print-folder") { onAction(ItemAction.PrintFolder) }
+        }
+        if (feedAudience) {
+            ActionEntry(Icons.Outlined.Group, R.string.item_action_feed_audience, "action-feed-audience") {
+                onAction(ItemAction.FeedAudience)
+            }
+        }
+        ActionEntry(Icons.Outlined.Delete, R.string.item_action_delete, "action-delete") { onAction(ItemAction.Delete) }
+    }
+}
+
+/**
+ * The actions for a page or folder only this device has. What needs the server is not offered.
+ *
+ * @param contents how much of a folder goes with it, see [DiscardLocalPageDialog]
+ */
+@Composable
+internal fun LocalItemActionsDialog(
+    item: WikiItem,
+    state: LocalPageState,
+    contents: Int,
+    onRetry: () -> Unit,
+    onShare: () -> Unit,
+    onDiscard: () -> Unit,
+    onDismissRequest: () -> Unit,
+) {
+    var confirmDiscard by remember { mutableStateOf(false) }
+    if (confirmDiscard) {
+        DiscardLocalPageDialog(item.name, item is WikiItem.Document, contents, onConfirm = onDiscard, onDismiss = onDismissRequest)
+        return
+    }
+    ActionsDialog(item, onDismissRequest) {
+        if (state != LocalPageState.Waiting) {
+            val label = if (state == LocalPageState.Deleted) R.string.local_page_create_again else R.string.upload_retry
+            ActionEntry(Icons.Outlined.Refresh, label, "action-retry", onRetry)
+            if (item is WikiItem.Document) ActionEntry(Icons.Outlined.Share, R.string.local_page_share, "action-share", onShare)
+        }
+        ActionEntry(Icons.Outlined.Delete, R.string.upload_discard, "action-discard") { confirmDiscard = true }
+    }
+}
+
+@Composable
+private fun ActionsDialog(item: WikiItem, onDismissRequest: () -> Unit, entries: @Composable () -> Unit) {
     Dialog(onDismissRequest = onDismissRequest) {
         Card(
             modifier = Modifier
@@ -92,22 +149,7 @@ internal fun ItemActionsDialog(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                ActionEntry(Icons.Outlined.DriveFileRenameOutline, R.string.item_action_rename, "action-rename") { onAction(ItemAction.Rename) }
-                ActionEntry(Icons.AutoMirrored.Outlined.DriveFileMove, R.string.item_action_move, "action-move") { onAction(ItemAction.Move) }
-                ActionEntry(Icons.Outlined.Link, R.string.item_action_used_by, "action-used-by") { onAction(ItemAction.UsedBy) }
-                if (item is WikiItem.Document) {
-                    ActionEntry(Icons.Outlined.PushPin, R.string.item_action_pin, "action-pin") { onAction(ItemAction.Pin) }
-                    ActionEntry(Icons.Outlined.Print, R.string.print_page, "action-print") { onAction(ItemAction.Print) }
-                }
-                if (item is WikiItem.Section) {
-                    ActionEntry(Icons.Outlined.Print, R.string.print_folder, "action-print-folder") { onAction(ItemAction.PrintFolder) }
-                }
-                if (feedAudience) {
-                    ActionEntry(Icons.Outlined.Group, R.string.item_action_feed_audience, "action-feed-audience") {
-                        onAction(ItemAction.FeedAudience)
-                    }
-                }
-                ActionEntry(Icons.Outlined.Delete, R.string.item_action_delete, "action-delete") { onAction(ItemAction.Delete) }
+                entries()
             }
         }
     }

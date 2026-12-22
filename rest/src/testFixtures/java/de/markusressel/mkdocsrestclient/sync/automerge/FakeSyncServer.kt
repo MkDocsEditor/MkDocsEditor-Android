@@ -114,6 +114,13 @@ class FakeSyncServer(
         connections.forEach(::sendSync)
     }
 
+    /** Registers a page a client created: the server takes its document as it is, as a new lineage */
+    fun register(documentState: ByteArray): PageAdoption {
+        document = AutomergeTextDocument.load(documentState)
+        epoch = "adopted"
+        return PageAdoption(epoch, document.headsHex)
+    }
+
     /**
      * Simulates a server that lost its saved state and starts a new lineage from the file
      */
@@ -228,6 +235,11 @@ class InMemoryDocumentStore : LocalDocumentStore {
     }
 
     override fun ids() = documents.keys.sorted()
+
+    override fun discard(documentId: String) {
+        documents.remove(documentId)
+        discardKeptTexts(documentId)
+    }
 
     val backups = mutableListOf<StoredDocument>()
 

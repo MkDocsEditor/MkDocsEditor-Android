@@ -1,5 +1,8 @@
 package de.markusressel.mkdocseditor.feature.editor.ui
 
+import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPages
+import de.markusressel.mkdocsrestclient.sync.automerge.UnreadableCopyException
+import de.markusressel.mkdocseditor.feature.uploads.domain.UnreadableCopy
 import de.markusressel.mkdocseditor.data.persistence.SavedDocumentView
 import de.markusressel.mkdocseditor.feature.auth.backendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
@@ -18,7 +21,20 @@ import de.markusressel.mkdocsrestclient.sync.text.TextSplice
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
+import de.markusressel.mkdocseditor.feature.uploads.data.PageKind
+import de.markusressel.mkdocseditor.feature.uploads.data.PageState
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
+import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.feature.uploads.domain.DiscardOutcome
+import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageRecords
+import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
+import de.markusressel.mkdocsrestclient.reservation.ReservationReason
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -44,6 +60,7 @@ class DocumentSessionTest {
         override var hasUnsyncedChanges = false
         override var readOnly = false
         override var isConnected = false
+        override var isUnregistered = false
         var connects = 0
         val disconnects = mutableListOf<String>()
         var persists = 0
@@ -114,7 +131,10 @@ class DocumentSessionTest {
         var loadCount = 0
         val cacheUpdates = mutableListOf<Pair<String, String>>()
 
+        override val localPages = FakeRecords()
+
         override fun isSignedIn() = signedIn
+        override val loginRequired = MutableStateFlow(false)
         override fun onUnauthenticated() {
             unauthenticated += backendId
         }
@@ -147,11 +167,17 @@ class DocumentSessionTest {
             documentId: String,
             listener: AutomergeDocumentSyncManager.Listener,
             instanceId: String,
-        ): SyncedDocument = FakeDocument(documentId, localCopyText, listener).also {
+        ): SyncedDocument = if (failingReads > 0) {
+            failingReads--
+            throw UnreadableCopyException(documentId, damaged = true, java.io.IOException("no JSON"))
+        } else FakeDocument(documentId, localCopyText, listener).also {
             lastInstanceId = instanceId
             onCreated(it)
             documents += it
         }
+
+        /** how often the copy still can't be read */
+        var failingReads = 0
 
         var openDocument: String? = null
         override fun onDocumentOpen(wiki: DocumentWiki?, documentId: String?) {
@@ -170,6 +196,91 @@ class DocumentSessionTest {
             loadCount++
             onCached(cached)
             return loadAnswer?.await() ?: DocumentLoad(cached)
+        }
+    }
+
+    /** the records of the pages the server does not have, in memory */
+    private class FakeRecords : LocalPageRecords {
+        val pages = MutableStateFlow<Map<String, StagedPage>>(emptyMap())
+        val current = mutableMapOf<String, String>()
+        val calls = mutableListOf<String>()
+        var renewalFails = false
+        var discardOutcome: DiscardOutcome = DiscardOutcome.Discarded
+
+        fun put(page: StagedPage) = pages.update { it + (page.id to page) }
+
+        /** holds back the lookups after the first one, while a document opens */
+        var lookup: CompletableDeferred<Unit>? = null
+        private var lookups = 0
+
+        override suspend fun currentIdOf(id: String): String {
+            if (++lookups > 1) lookup?.await()
+            return current[id] ?: id
+        }
+
+        override fun observe(id: String) = pages.map { it[id] }.distinctUntilChanged()
+
+        val typed = mutableListOf<String?>()
+        val shown = mutableListOf<String?>()
+        var unreadable: (String) -> UnreadableCopy = { UnreadableCopy.Readable }
+
+        /** the texts stored besides the copies */
+        val stored = mutableListOf<Pair<String, String>>()
+
+        override suspend fun onUnreadable(id: String): UnreadableCopy {
+            calls += "unreadable $id"
+            return unreadable(id)
+        }
+
+        override suspend fun storeText(id: String, text: String) {
+            stored += id to text
+        }
+
+        override suspend fun renew(id: String, typed: String?, shown: String?): String {
+            calls += "renew $id"
+            this.shown += shown
+            this.typed += typed
+            current[id]?.let { return it }
+            if (renewalFails) throw java.io.IOException("disk full")
+            val old = pages.value.getValue(id)
+            current[id] = "$id-new"
+            pages.update { it - id + ("$id-new" to StagedPage("$id-new", old.owner, old.kind, old.path)) }
+            return "$id-new"
+        }
+
+        override suspend fun onDeletedOnServer(id: String, text: String?) {
+            calls += "deleted $id: $text"
+        }
+
+        override suspend fun retry(id: String) {
+            calls += "retry $id"
+        }
+
+        override suspend fun createAgain(id: String, text: String) {
+            calls += "create $id again: $text"
+            put(localPage(id, PageState.Rejected, ReservationReason.ID_EXISTS))
+        }
+
+        override suspend fun discard(id: String): DiscardOutcome {
+            calls += "discard $id"
+            if (discardOutcome == DiscardOutcome.Discarded) {
+                given += id
+                pages.update { it - id }
+            }
+            return discardOutcome
+        }
+
+        val given = mutableSetOf<String>()
+
+        override suspend fun isDiscarded(id: String) = id in given
+
+        override suspend fun onNoticeSeen(id: String) {
+            calls += "seen $id"
+            pages.update { it + (id to it.getValue(id).copy(earlierTextNotice = false)) }
+        }
+
+        override suspend fun dropDiscarded(id: String) {
+            calls += "drop $id"
         }
     }
 
@@ -208,6 +319,23 @@ class DocumentSessionTest {
         override fun onRemoteChange() {
             remoteChanges++
         }
+
+        var discarded = 0
+        var renewalsFailed = 0
+
+        override fun onDiscarded() {
+            discarded++
+        }
+
+        override fun onRenewalFailed() {
+            renewalsFailed++
+        }
+
+        var copiesLost = 0
+
+        override fun onCopyLost() {
+            copiesLost++
+        }
     }
 
     private inner class Fixture(scope: TestScope) {
@@ -218,6 +346,14 @@ class DocumentSessionTest {
         val document get() = environment.documents.last()
         val fieldText get() = text.text
         val state get() = session.state.value
+    }
+
+    /** the user types */
+    private fun Fixture.type(text: String) {
+        document.text = text
+        document.hasUnsyncedChanges = true
+        this.text.onTextReplaced()
+        session.onTyped()
     }
 
     private fun test(block: suspend TestScope.(Fixture) -> Unit) = runTest(UnconfinedTestDispatcher()) {
@@ -827,5 +963,486 @@ class DocumentSessionTest {
         assertEquals(listOf(1L), f.environment.serverAnswers)
         assertTrue(other.cacheUpdates.isEmpty())
         assertTrue(other.documents.isEmpty())
+    }
+
+    @Test
+    fun `a page that got another id opens under that one`() = test { f ->
+        f.environment.localPages.current["old"] = "new"
+
+        f.open("old")
+        advanceUntilIdle()
+
+        assertEquals(listOf("new"), f.environment.documents.map { it.documentId })
+        assertEquals("new", f.session.state.value.documentId)
+    }
+
+    @Test
+    fun `a page whose id the server refused goes on under a new one with its last edits written`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.put(localPage("page"))
+        f.open("page")
+        advanceUntilIdle()
+        val before = f.environment.documents.single()
+        assertEquals(LocalPageState.Waiting, f.session.state.value.localState)
+
+        f.environment.localPages.put(localPage("page", PageState.Rejected, ReservationReason.ID_EXISTS))
+        advanceUntilIdle()
+
+        assertTrue(before.persists > 0 && before.shutDown)
+        assertEquals(listOf("page", "page-new"), f.environment.documents.map { it.documentId })
+        assertEquals("page-new", f.session.documentId.value)
+        assertEquals(1, f.environment.localPages.calls.count { it.startsWith("renew") })
+    }
+
+    @Test
+    fun `a page that got its new id while it opened goes on there, with what was typed`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.lookup = CompletableDeferred()
+        f.open("page")
+        advanceUntilIdle()
+        val before = f.environment.documents.single()
+        before.text = "my text, typed"
+        before.listener.onTextReplaced("my text, typed")
+
+        f.environment.localPages.current["page"] = "page-new"
+        f.environment.localPages.put(localPage("page-new"))
+        f.environment.localPages.lookup!!.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(before.shutDown)
+        assertEquals("page-new", f.session.documentId.value)
+        assertEquals(listOf<String?>("my text, typed"), f.environment.localPages.typed)
+        assertEquals(listOf<String?>("my text, typed"), f.environment.localPages.shown)
+        assertEquals(0, f.host.discarded)
+    }
+
+    @Test
+    fun `a page that could not get its new id opens again and waits for the user`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.renewalFails = true
+        f.environment.localPages.put(localPage("page", PageState.Rejected, ReservationReason.ID_EXISTS))
+
+        f.open("page")
+        advanceUntilIdle()
+
+        assertEquals(1, f.host.renewalsFailed)
+        assertEquals(1, f.environment.localPages.calls.size, "it does not try for ever")
+        assertEquals(2, f.environment.documents.size)
+        assertTrue(f.session.editable.value)
+
+        f.environment.localPages.renewalFails = false
+        f.session.retryLocalPage()
+        assertEquals("retry page", f.environment.localPages.calls.last())
+    }
+
+    @Test
+    fun `a page that can not be written keeps its document instead of getting a new id`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.onCreated = {
+            it.hasUnsyncedChanges = true
+            it.storageFull = true
+        }
+        f.environment.localPages.put(localPage("page", PageState.Rejected, ReservationReason.ID_EXISTS))
+
+        f.open("page")
+        advanceUntilIdle()
+
+        assertEquals(1, f.host.renewalsFailed)
+        assertFalse(f.environment.documents.single().shutDown)
+        assertTrue(f.environment.localPages.calls.isEmpty())
+    }
+
+    @Test
+    fun `a page deleted on the server is noted, read only, and can be created again`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.open("page")
+        advanceUntilIdle()
+        assertTrue(f.session.editable.value)
+
+        f.environment.documents.single().listener.onDocumentDeleted()
+        advanceUntilIdle()
+
+        assertTrue(f.session.state.value.deletedOnServer)
+        assertFalse(f.session.editable.value)
+        val connects = f.environment.documents.single().connects
+        f.environment.networkChanges.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(connects, f.environment.documents.single().connects, "the server would only say the same again")
+
+        f.session.retryLocalPage()
+        advanceUntilIdle()
+        assertEquals(listOf("deleted page: my text", "create page again: my text", "renew page"), f.environment.localPages.calls)
+        assertEquals("page-new", f.session.documentId.value)
+        assertFalse(f.session.state.value.deletedOnServer)
+        assertTrue(f.session.editable.value)
+    }
+
+    @Test
+    fun `the screen asking for the id from before again keeps the open document`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.open("page")
+        f.environment.documents.single().listener.onDocumentDeleted()
+        f.session.retryLocalPage()
+        advanceUntilIdle()
+        assertEquals("page-new", f.session.documentId.value)
+
+        // after a rotation, or back from a screen on top
+        f.session.setDocument("page")
+        advanceUntilIdle()
+
+        assertEquals("page-new", f.session.documentId.value)
+        assertEquals(listOf("page", "page-new"), f.environment.documents.map { it.documentId })
+        assertFalse(f.environment.documents.last().shutDown)
+        assertTrue(f.session.editable.value)
+    }
+
+    @Test
+    fun `a page known as deleted does not connect, and does not promise to sync`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.onCreated = { it.hasUnsyncedChanges = true }
+        f.environment.localPages.put(localPage("page", PageState.Rejected, ReservationReason.PAGE_DELETED))
+
+        f.open("page")
+        advanceTimeBy(3_000)
+        f.session.reconnect()
+
+        assertEquals(0, f.environment.documents.single().connects)
+        assertEquals(ConnectionIndicator.NotConnected, f.session.connectionIndicator.value)
+        assertFalse(f.session.state.value.loading)
+    }
+
+    @Test
+    fun `a refused page does not promise to sync`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.onCreated = { it.hasUnsyncedChanges = true }
+        f.environment.localPages.put(localPage("page", PageState.Rejected, ReservationReason.BLOCKED))
+
+        f.open("page")
+        advanceTimeBy(3_000)
+
+        assertEquals(ConnectionIndicator.NotConnected, f.session.connectionIndicator.value)
+    }
+
+    @Test
+    fun `a page given up on another screen closes without leaving its copy`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.put(localPage("page", PageState.Rejected, ReservationReason.BLOCKED))
+        f.open("page")
+        advanceUntilIdle()
+        assertEquals(ReservationReason.BLOCKED, f.session.state.value.refusal?.reason)
+
+        f.environment.localPages.discard("page")
+        advanceUntilIdle()
+
+        assertTrue(f.environment.documents.single().shutDown)
+        assertEquals(1, f.host.discarded)
+        assertEquals("drop page", f.environment.localPages.calls.last())
+    }
+
+    @Test
+    fun `a page that can not be given up yet stays open`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.put(localPage("page"))
+        f.environment.localPages.discardOutcome = DiscardOutcome.NeedsConnection
+        f.open("page")
+        advanceUntilIdle()
+
+        assertEquals(DiscardOutcome.NeedsConnection, f.session.discardLocalPage())
+        advanceUntilIdle()
+
+        assertFalse(f.environment.documents.single().shutDown)
+        assertEquals(0, f.host.discarded)
+    }
+
+    @Test
+    fun `the record of a page the server took ends without closing the page`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.put(localPage("page"))
+        f.open("page")
+        advanceUntilIdle()
+
+        f.environment.localPages.put(localPage("page", PageState.Done))
+        advanceUntilIdle()
+        f.environment.localPages.pages.value = emptyMap()
+        advanceUntilIdle()
+
+        assertNull(f.session.state.value.localState)
+        assertEquals(0, f.host.discarded)
+        assertFalse(f.environment.documents.single().shutDown)
+    }
+
+    @Test
+    fun `a deleted page that registers again connects once the server has it`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.put(localPage("page", PageState.Rejected, ReservationReason.PAGE_DELETED))
+        f.open("page")
+        advanceUntilIdle()
+        assertTrue(f.state.deletedOnServer)
+        val before = f.document.connects
+
+        f.environment.localPages.put(localPage("page"))
+        advanceUntilIdle()
+        f.environment.localPages.put(localPage("page", PageState.Done))
+        advanceUntilIdle()
+
+        assertFalse(f.state.deletedOnServer)
+        assertTrue(f.session.editable.value)
+        assertTrue(f.document.connects > before)
+    }
+
+    @Test
+    fun `a record that is gone does not mean that the user gave the page up`() {
+        listOf(ReservationReason.PAGE_DELETED, ReservationReason.BLOCKED, null).forEach { reason ->
+            test { f ->
+                f.environment.localCopyText = "my text"
+                f.environment.localPages.put(localPage("page", if (reason == null) PageState.Staged else PageState.Rejected, reason))
+                f.open("page")
+                advanceUntilIdle()
+                val before = f.document.connects
+
+                // the server has it, and what came in between was missed
+                f.environment.localPages.pages.value = emptyMap()
+                advanceUntilIdle()
+
+                assertFalse(f.document.shutDown, "$reason")
+                assertFalse(f.state.deletedOnServer)
+                if (reason == ReservationReason.PAGE_DELETED) assertTrue(f.document.connects > before)
+                assertEquals(0, f.host.discarded)
+                assertTrue(f.environment.localPages.calls.none { it.startsWith("drop") })
+            }
+        }
+    }
+
+    @Test
+    fun `an open page tells that it goes on with an earlier text, until the user has seen it`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.put(localPage("page").copy(earlierTextNotice = true))
+        f.open("page")
+        advanceUntilIdle()
+        assertTrue(f.state.hasEarlierText)
+
+        f.session.onNoticeSeen()
+        advanceUntilIdle()
+        assertFalse(f.state.hasEarlierText)
+    }
+
+    @Test
+    fun `a page that waits for its registration is signed out when the server refuses the session of its wiki`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.put(localPage("page"))
+        f.open("page")
+        advanceUntilIdle()
+        assertFalse(f.session.isSignedOut.value)
+
+        f.environment.loginRequired.value = true
+        advanceUntilIdle()
+        assertTrue(f.session.isSignedOut.value)
+
+        f.environment.loginRequired.value = false
+        advanceUntilIdle()
+        assertFalse(f.session.isSignedOut.value)
+
+        // the connection of a page the server has says so itself
+        f.environment.localPages.put(localPage("page", PageState.Done))
+        f.environment.loginRequired.value = true
+        advanceUntilIdle()
+        assertFalse(f.session.isSignedOut.value)
+        f.document.listener.onConnectionStatusChanged(false, 401)
+        advanceUntilIdle()
+        assertTrue(f.session.isSignedOut.value)
+    }
+
+    @Test
+    fun `a copy that can't be read once is read again, and nothing takes its place`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.failingReads = 2
+        f.open()
+        advanceTimeBy(COPY_READ_TIME_MS)
+
+        assertEquals("my text", f.fieldText)
+        assertTrue(f.session.editable.value)
+        assertEquals(emptyList(), f.environment.localPages.calls)
+        assertFalse(f.state.copyNotReadable)
+    }
+
+    @Test
+    fun `a new page with a damaged copy shows its stored text, which can not be edited`() = test { f ->
+        f.environment.localPages.put(localPage("page"))
+        f.environment.cached = CachedDocument("minze", "stored text")
+        f.environment.failingReads = 3
+        f.environment.localPages.unreadable = {
+            f.environment.localPages.put(localPage("page", PageState.Rejected, LocalPages.REASON_UNREADABLE))
+            UnreadableCopy.StoredText
+        }
+        f.open()
+        advanceTimeBy(COPY_READ_TIME_MS)
+
+        assertEquals("stored text", f.fieldText)
+        assertFalse(f.session.editable.value)
+        assertFalse(f.state.loading)
+        assertEquals(LocalPageState.Refused, f.state.localState)
+        assertEquals(LocalPages.REASON_UNREADABLE, f.state.refusal?.reason)
+        assertEquals(emptyList(), f.environment.documents)
+
+        // it can be read again, and goes on as before
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.put(localPage("page"))
+        advanceTimeBy(COPY_READ_TIME_MS)
+        assertEquals("my text", f.fieldText)
+        assertTrue(f.session.editable.value)
+    }
+
+    @Test
+    fun `the stored text shows before the server is asked`() = test { f ->
+        f.environment.localPages.put(localPage("page", PageState.Rejected, LocalPages.REASON_UNREADABLE))
+        f.environment.cached = CachedDocument("minze", "stored text")
+        f.environment.loadAnswer = CompletableDeferred()
+        f.environment.failingReads = 3
+        f.environment.localPages.unreadable = { UnreadableCopy.StoredText }
+        f.open()
+        advanceTimeBy(1_000)
+        assertEquals("stored text", f.fieldText)
+        assertFalse(f.state.loading)
+    }
+
+    @Test
+    fun `a page of the server with a damaged copy loads from the server, and the user is told`() = test { f ->
+        f.environment.failingReads = 3
+        f.environment.localPages.unreadable = {
+            f.environment.kept["page"] = listOf(KeptText("page", "stored text", keptAt = 1, ofDamagedCopy = true))
+            UnreadableCopy.SetAside
+        }
+        f.open()
+        advanceTimeBy(COPY_READ_TIME_MS)
+        f.document.connected()
+        f.document.textArrived("server text")
+
+        assertEquals("server text", f.fieldText)
+        assertTrue(f.state.hasKeptText)
+        assertTrue(f.state.keptOfDamagedCopy)
+        assertEquals(0, f.host.copiesLost)
+    }
+
+    @Test
+    fun `the user is told about a damaged copy the device has no other text of`() = test { f ->
+        f.environment.failingReads = 3
+        f.environment.localPages.unreadable = { UnreadableCopy.SetAside }
+        f.open()
+        advanceTimeBy(COPY_READ_TIME_MS)
+        assertEquals(1, f.host.copiesLost)
+        assertEquals(1, f.document.connects)
+    }
+
+    @Test
+    fun `a copy that can't be read now stays, nothing is loaded over it, and the user tries again`() = test { f ->
+        f.environment.cached = CachedDocument("beet", "stored text")
+        for (unreadable in listOf({ UnreadableCopy.NotNow }, { throw java.io.IOException("disk full") })) {
+            f.environment.failingReads = 3
+            f.environment.localPages.unreadable = { unreadable() }
+            if (f.environment.documents.isEmpty()) f.open() else f.session.setDocument("other")
+            advanceTimeBy(COPY_READ_TIME_MS)
+
+            assertTrue(f.state.copyNotReadable)
+            assertEquals("stored text", f.fieldText)
+            assertFalse(f.session.editable.value)
+            val before = f.environment.documents.size
+
+            f.environment.localCopyText = "my text"
+            f.session.retry()
+            advanceTimeBy(COPY_READ_TIME_MS)
+
+            assertFalse(f.state.copyNotReadable)
+            assertEquals("my text", f.fieldText)
+            assertEquals(before + 1, f.environment.documents.size)
+        }
+    }
+
+    @Test
+    fun `an open page whose copy broke opens again, with what the editor showed stored`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.open()
+        f.type("my text, typed")
+        f.document.listener.onLocalCopyUnreadable()
+        advanceTimeBy(COPY_READ_TIME_MS)
+        assertEquals("page" to "my text, typed", f.environment.localPages.stored.first())
+        assertEquals(2, f.environment.documents.size)
+    }
+
+    @Test
+    fun `an unreadable page goes on with the text the editor shows`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.put(localPage("page", PageState.Rejected, LocalPages.REASON_UNREADABLE))
+        f.open()
+        f.environment.localPages.put(localPage("page", PageState.Rejected, ReservationReason.ID_EXISTS))
+        advanceUntilIdle()
+        assertEquals(listOf<String?>(null), f.environment.localPages.typed)
+        assertEquals(listOf<String?>("my text"), f.environment.localPages.shown)
+    }
+
+    @Test
+    fun `an open page the server has already, and whose copy is in the backups, opens again from there`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.onCreated = { it.isUnregistered = true }
+        f.environment.localPages.put(localPage("page", PageState.Rejected, LocalPages.REASON_UNREADABLE))
+        f.open()
+        f.environment.localCopyText = null
+        f.environment.onCreated = {}
+
+        f.environment.localPages.put(localPage("page", PageState.Done))
+        advanceUntilIdle()
+
+        assertEquals(2, f.environment.documents.size)
+        assertEquals(1, f.document.connects)
+    }
+
+    @Test
+    fun `typed text is stored besides the copy after a while, and at once when the editor stops or closes`() = test { f ->
+        val stored = f.environment.localPages.stored
+        f.environment.localCopyText = "my text"
+        f.open()
+        f.session.storeTyped()
+        advanceUntilIdle()
+        assertEquals(emptyList(), stored, "nothing was typed")
+
+        f.type("a")
+        f.type("ab")
+        advanceTimeBy(STORE_TEXT_DELAY_MS - 1)
+        assertEquals(emptyList(), stored)
+        advanceTimeBy(2)
+        assertEquals(listOf("page" to "ab"), stored)
+
+        f.type("abc")
+        f.session.storeTyped()
+        assertEquals("page" to "abc", stored.last())
+
+        f.type("abcd")
+        f.session.setDocument("other")
+        assertEquals("page" to "abcd", stored.last())
+
+        f.type("other text")
+        f.session.close()
+        advanceUntilIdle()
+        assertEquals("other" to "other text", stored.last())
+        assertEquals(4, stored.size)
+    }
+
+    @Test
+    fun `the text of a page the user gave up is not stored again`() = test { f ->
+        f.environment.localPages.put(localPage("page"))
+        f.environment.localCopyText = "my text"
+        f.open()
+        f.type("my text, typed")
+        f.session.discardLocalPage()
+        f.session.close()
+        advanceUntilIdle()
+        assertEquals(emptyList(), f.environment.localPages.stored)
+    }
+
+    private companion object {
+        /** longer than all tries to read a copy */
+        const val COPY_READ_TIME_MS = 2_000L
+
+        fun localPage(id: String, state: PageState = PageState.Staged, reason: String? = null) =
+            StagedPage(id, UploadOwner("wiki:443", "anna"), PageKind.Page, "garten/$id.md", state, reason)
     }
 }

@@ -26,6 +26,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import de.markusressel.mkdocseditor.feature.filebrowser.ui.LocalItem
+import de.markusressel.mkdocseditor.feature.uploads.domain.isMissingFolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
@@ -68,6 +70,7 @@ internal fun FileBrowserList(
     isLoading: Boolean = false,
     unsyncedDocumentIds: Set<String> = emptySet(),
     keptTextDocumentIds: Set<String> = emptySet(),
+    localItems: Map<String, LocalItem> = emptyMap(),
     ownFeedAudience: (SectionData) -> FeedAudience? = { null },
     ownPageFeedAudience: (DocumentData) -> FeedAudience? = { null },
     feedAccounts: List<FeedAuthorModel> = emptyList(),
@@ -120,6 +123,8 @@ internal fun FileBrowserList(
                         item = section,
                         onClick = onSectionClicked,
                         onLongClick = onSectionLongClicked,
+                        localState = localItems[section.id]?.state,
+                        isMissing = isMissingFolder(section.id),
                         feedAudience = ownFeedAudience(section)?.let { audience ->
                             { FeedAudienceIndicator(audience, feedAccounts, size = 20.dp) }
                         },
@@ -136,7 +141,9 @@ internal fun FileBrowserList(
                         item = document,
                         onClick = onDocumentClicked,
                         onLongClick = onDocumentLongClicked,
-                        hasUnsyncedChanges = document.id in unsyncedDocumentIds,
+                        // a page the server does not have is all unsynced
+                        hasUnsyncedChanges = document.id in unsyncedDocumentIds && document.id !in localItems,
+                        localState = localItems[document.id]?.state,
                         hasKeptText = document.id in keptTextDocumentIds,
                         feedAudience = ownPageFeedAudience(document)?.let { audience ->
                             { FeedAudienceIndicator(audience, feedAccounts, size = 20.dp) }

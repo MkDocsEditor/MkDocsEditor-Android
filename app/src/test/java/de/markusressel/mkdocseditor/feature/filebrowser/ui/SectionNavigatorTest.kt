@@ -34,7 +34,11 @@ class SectionNavigatorTest {
             tree.value[id]?.let { listOf(SectionItem(ROOT_SECTION_ID, "wiki")) + it }.orEmpty()
         },
         sectionChanges = { tree.map { } },
+        currentIdOf = { inPlace[it] ?: it },
     )
+
+    /** the folders at the path of others that are gone */
+    private val inPlace = mutableMapOf<String, String>()
 
     /** the latest path of a running navigator */
     private fun TestScope.observe(navigator: SectionNavigator): () -> List<SectionItem> {
@@ -109,6 +113,21 @@ class SectionNavigatorTest {
 
         assertEquals("b", navigator.currentSectionId.value)
         assertEquals(listOf(rootItem, section("a"), section("b")), path())
+    }
+
+    @Test
+    fun `an open folder is followed to the placeholder at its path, and back to a real one`() = runTest {
+        val navigator = navigator("c")
+        val path = observe(navigator)
+
+        inPlace["c"] = "missing:a/b/c"
+        tree.value = tree.value - "c" + ("missing:a/b/c" to listOf(section("a"), section("b"), section("missing:a/b/c", "c")))
+        assertEquals("missing:a/b/c", navigator.currentSectionId.value)
+        assertEquals(listOf("/", "a", "b", "c"), path().map { it.name })
+
+        inPlace["missing:a/b/c"] = "new"
+        tree.value = tree.value - "missing:a/b/c" + ("new" to listOf(section("a"), section("b"), section("new", "c")))
+        assertEquals("new", navigator.currentSectionId.value)
     }
 
     @Test

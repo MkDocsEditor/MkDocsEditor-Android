@@ -24,7 +24,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
+import de.markusressel.mkdocseditor.feature.editor.domain.EditorFiles
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
+import de.markusressel.mkdocseditor.feature.uploads.domain.DiscardOutcome
+import de.markusressel.mkdocseditor.feature.uploads.domain.OwnLocalPages
+import de.markusressel.mkdocseditor.feature.uploads.domain.needsAttention
+import de.markusressel.mkdocseditor.feature.uploads.domain.showsOnUploads
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.LocalPageAction
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.messageRes
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -74,7 +83,22 @@ internal class UploadsViewModel(
     private val actions: Actions,
     private val bytesOf: (StagedUpload) -> File,
     private val exporter: FileExporter,
+    localPages: Flow<List<StagedPage>> = flowOf(emptyList()),
+    private val pageActions: PageActions? = null,
 ) : ViewModel() {
+
+    /** what the screen can do with a page or folder only this device has; a seam for the tests */
+    internal interface PageActions {
+        suspend fun retry(id: String)
+        suspend fun discard(id: String): DiscardOutcome
+
+        /** @throws Exception when nothing could be shared */
+        suspend fun share(page: StagedPage)
+        suspend fun onNoticeSeen(id: String)
+
+        /** @return the id of the page the server had under the name of [page], null when it is gone */
+        suspend fun otherPageOf(page: StagedPage): String?
+    }
 
     /** what the screen can do with a file; a seam for the tests */
     internal interface Actions {
@@ -105,6 +129,8 @@ internal class UploadsViewModel(
         deleteActions: QueuedDeleteActions,
         noticeActions: ReplaceNoticeActions,
         loadNoticeDetails: LoadNoticeDetails,
+        localPages: OwnLocalPages,
+        editorFiles: EditorFiles,
     ) : this(
         own = files.files,
         others = otherAccounts.waiting,
@@ -125,7 +151,47 @@ internal class UploadsViewModel(
         },
         bytesOf = store::bytesOf,
         exporter = exporter,
+        localPages = localPages.pages,
+        pageActions = object : PageActions {
+            override suspend fun retry(id: String) = localPages.retry(id)
+            override suspend fun discard(id: String) = localPages.discard(id)
+            override suspend fun share(page: StagedPage) {
+                val texts = localPages.textsOf(page.id)
+                withContext(Dispatchers.IO) { editorFiles.shareTexts(page.name, texts) }
+            }
+            override suspend fun onNoticeSeen(id: String) = localPages.onNoticeSeen(id)
+            override suspend fun otherPageOf(page: StagedPage) = localPages.pageAt(page.path)
+        },
     )
+
+    /** the pages and folders that need the user first, then the others, each the oldest first */
+    val pages: StateFlow<List<StagedPage>> = localPages
+        .map { list -> list.filter { it.showsOnUploads }.sortedWith(compareBy<StagedPage> { !it.needsAttention }.thenBy { it.createdAt }) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _pagesToOpen = Channel<String>(Channel.BUFFERED)
+    val pagesToOpen: Flow<String> = _pagesToOpen.receiveAsFlow()
+
+    fun onPageAction(page: StagedPage, action: LocalPageAction) {
+        val actions = pageActions ?: return
+        viewModelScope.launch {
+            try {
+                when (action) {
+                    LocalPageAction.Open -> _pagesToOpen.send(page.id)
+                    LocalPageAction.OpenOther -> actions.otherPageOf(page)?.let { _pagesToOpen.send(it) } ?: send(R.string.local_page_other_gone)
+                    LocalPageAction.TryAgain, LocalPageAction.TryNow -> actions.retry(page.id)
+                    LocalPageAction.Share -> actions.share(page)
+                    LocalPageAction.Discard -> actions.discard(page.id).messageRes()?.let(::send)
+                    LocalPageAction.KeepBoth, LocalPageAction.NoticeSeen -> actions.onNoticeSeen(page.id)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.e(e) { "$action failed for ${page.path}" }
+                send(if (action == LocalPageAction.Share) R.string.local_page_share_failed else R.string.local_page_not_stored)
+            }
+        }
+    }
 
     /** the files that need the user first, then the others, each the oldest first; null until known */
     val uploads: StateFlow<List<StagedUpload>?> = own

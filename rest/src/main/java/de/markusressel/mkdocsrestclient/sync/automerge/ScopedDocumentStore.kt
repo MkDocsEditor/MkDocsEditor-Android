@@ -21,6 +21,11 @@ class ScopedDocumentStore(initial: LocalDocumentStore, scope: CoroutineScope) : 
         .stateIn(scope, SharingStarted.Eagerly, initial.unsyncedIds.value)
 
     @OptIn(ExperimentalCoroutinesApi::class)
+    override val unregisteredIds: StateFlow<Set<String>> = _current
+        .flatMapLatest { it.unregisteredIds }
+        .stateIn(scope, SharingStarted.Eagerly, initial.unregisteredIds.value)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     override val keptTextIds: StateFlow<Set<String>> = _current
         .flatMapLatest { it.keptTextIds }
         .stateIn(scope, SharingStarted.Eagerly, initial.keptTextIds.value)
@@ -33,9 +38,13 @@ class ScopedDocumentStore(initial: LocalDocumentStore, scope: CoroutineScope) : 
     override fun load(documentId: String) = current.load(documentId)
     override fun contains(documentId: String) = current.contains(documentId)
     override fun save(documentId: String, document: StoredDocument) = current.save(documentId, document)
+    override fun update(documentId: String, change: (StoredDocument?) -> StoredDocument) = current.update(documentId, change)
     override fun scanUnsynced() = current.scanUnsynced()
     override fun ids() = current.ids()
     override fun keepAside(documentId: String) = current.keepAside(documentId)
+    override fun create(documentId: String, text: String, origin: String?) = current.create(documentId, text, origin)
+    override fun adopt(documentId: String, adoption: PageAdoption) = current.adopt(documentId, adoption)
+    override fun discard(documentId: String) = current.discard(documentId)
     override fun keepText(text: KeptText) = current.keepText(text)
     override fun keptTexts(documentId: String) = current.keptTexts(documentId)
     override fun discardKeptTexts(documentId: String) = current.discardKeptTexts(documentId)

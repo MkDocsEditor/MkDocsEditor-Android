@@ -14,6 +14,7 @@ import de.markusressel.mkdocsrestclient.sync.automerge.DocumentVersion
 import de.markusressel.mkdocsrestclient.sync.automerge.EditableTextDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.RemotePeer
 import de.markusressel.mkdocsrestclient.sync.automerge.RemoteSelection
+import de.markusressel.mkdocsrestclient.sync.automerge.withLineFeeds
 import de.markusressel.mkdocsrestclient.sync.text.TextSplice
 import org.automerge.Document
 import org.automerge.ObjectId
@@ -73,6 +74,29 @@ class EditorTextControllerTest {
 
     private val table = "| a | b |\n|-|-|\n| x | y |\n\nafter"
     private val formattedTable = "| a   | b   |\n|-----|-----|\n| x   | y   |\n\nafter"
+
+    @Test
+    fun `text pasted with carriage returns shows like the document has it`() {
+        val automerge = TestDocument("ab")
+        // as a document session does it
+        val document = object : EditableTextDocument by automerge {
+            override val text get() = automerge.text
+            override val version get() = automerge.version
+            override fun applyLocalEdit(base: DocumentVersion, baseText: String, splices: List<TextSplice>) =
+                automerge.applyLocalEdit(base, baseText, splices.map { TextSplice(it.index, it.deleteCount, it.insert.withLineFeeds()) })
+        }
+        val controller = controller()
+        controller.bind(document)
+        controller.select(1, 1)
+        controller.editorState.replaceSelection("1\r\n2\r3")
+
+        assertEquals("a1\n2\n3b", automerge.text)
+        assertEquals("a1\n2\n3b", controller.text)
+        assertEquals(TextRange(6), controller.selection)
+        controller.editorState.replaceSelection("!")
+        assertEquals("a1\n2\n3!b", automerge.text)
+        assertEquals(automerge.text, controller.text)
+    }
 
     @Test
     fun `a table is formatted when the cursor leaves it, and the cursor stays where it is`() {

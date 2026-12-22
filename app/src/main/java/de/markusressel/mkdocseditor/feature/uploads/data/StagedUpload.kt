@@ -11,7 +11,10 @@ import de.markusressel.mkdocsrestclient.reservation.ReservationReason
  * @param account the username, empty on a server without accounts
  */
 @JsonClass(generateAdapter = true)
-internal data class UploadOwner(val origin: String, val account: String)
+internal data class UploadOwner(val origin: String, val account: String) {
+    /** what was made before the first sign-in, or on a server without accounts */
+    val isNobody: Boolean get() = account.isEmpty()
+}
 
 internal enum class StagedState(val value: String) {
     /** not registered yet, or changed since */

@@ -21,6 +21,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocsrestclient.reservation.ReservationApi
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
+import de.markusressel.mkdocsrestclient.sync.automerge.loadOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -131,7 +132,7 @@ internal class StageFilesUseCase(
             uploads = wiki.uploads,
             lineageOf = { documentId ->
                 // the copy the page syncs with: its actor is bound to this account on the server
-                wiki.documents.load(documentId)
+                wiki.documents.loadOrNull(documentId)
                     ?.takeUnless { it.isFromOtherServer(wiki.owner.origin) }
                     ?.let { CopyLineage(it.actorId, it.epoch) }
             },

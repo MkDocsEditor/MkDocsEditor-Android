@@ -5,6 +5,7 @@ import de.markusressel.mkdocsrestclient.moshi
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,14 +30,45 @@ class StoredDocument(
     val heads: List<String>? = null,
     /** the server this copy syncs with, null in old copies that were not written since */
     val origin: String? = null,
+    /**
+     * [serverHeads] can't be the base of a rebase: the heads the server adopted for a page created on this device are not
+     * in the copy (docs/offline-resources.md section 7 of the backend, "After the answer"). The next connection rebases
+     * onto the text of the server, so the result is exactly the local text.
+     */
+    val serverHeadsUnusable: Boolean = false,
 ) {
+    /** a page created on this device that the server did not register yet, see [PlaceholderEpoch] */
+    val isUnregistered: Boolean get() = PlaceholderEpoch.isPlaceholder(epoch)
+
     /** @return true if both servers are known and differ; an old copy without an origin counts as this server's */
     fun isFromOtherServer(server: String?): Boolean = origin != null && server != null && origin != server
 
     /** true when the copy holds changes the server is not known to have */
     val hasUnsyncedChanges: Boolean
-        get() = (heads ?: AutomergeTextDocument.load(documentState).headsHex).toSet() != serverHeads.toSet()
+        get() = serverHeadsUnusable ||
+            (heads ?: AutomergeTextDocument.load(documentState).headsHex).toSet() != serverHeads.toSet()
 }
+
+/**
+ * The epoch of the copy of a page created on this device, until the server registered the page and answered with a real
+ * one. It never reaches the server: such a page does not connect, its registration sends the text.
+ */
+object PlaceholderEpoch {
+    private const val PREFIX = "local:"
+
+    /** @param pageId the id of the page, which is its reservation id */
+    fun of(pageId: String): String = PREFIX + pageId
+
+    fun isPlaceholder(epoch: String): Boolean = epoch.startsWith(PREFIX)
+}
+
+/**
+ * What the server answered to the registration of a page created on this device
+ *
+ * @param epoch the lineage the server started for it
+ * @param heads the heads (hex) of the state the server adopted; later edits are not part of them
+ */
+data class PageAdoption(val epoch: String, val heads: List<String>)
 
 private val NO_UNSYNCED_IDS: StateFlow<Set<String>> = MutableStateFlow(emptySet())
 
@@ -45,16 +77,36 @@ private val NO_UNSYNCED_IDS: StateFlow<Set<String>> = MutableStateFlow(emptySet(
  * [LocalDocumentStore.keepText]
  *
  * @param keptAt when, in milliseconds since the epoch
+ * @param ofDamagedCopy the copy itself could not be read: this is what the device had stored of it elsewhere
  */
-class KeptText(val documentId: String, val text: String, val keptAt: Long, val origin: String? = null) {
+class KeptText(
+    val documentId: String,
+    val text: String,
+    val keptAt: Long,
+    val origin: String? = null,
+    val ofDamagedCopy: Boolean = false,
+) {
     // a whole page does not belong in a log
     override fun toString() = "KeptText($documentId, ${text.length} characters, $keptAt)"
 }
 
 /**
+ * There is a local copy of a document, but it can't be read
+ *
+ * @param damaged the stored bytes are no copy, so every try fails. False when they could not be read at all: that can work
+ * again in a moment, and nothing may take the place of the copy because of it.
+ */
+class UnreadableCopyException(documentId: String, val damaged: Boolean, cause: Throwable) :
+    IOException("The local copy of $documentId is ${if (damaged) "damaged" else "not readable now"}", cause)
+
+/**
  * Persists the local copies of documents.
  */
 interface LocalDocumentStore {
+    /**
+     * @return null when there is no copy
+     * @throws UnreadableCopyException when there is one that can't be read
+     */
     fun load(documentId: String): StoredDocument?
 
     /** true when a copy of the document is stored, without reading it */
@@ -62,8 +114,21 @@ interface LocalDocumentStore {
 
     fun save(documentId: String, document: StoredDocument)
 
+    /**
+     * Replaces a copy with what [change] makes of the stored one, null when there is none. Nobody else writes the copy in
+     * between, so [change] sees everything that was written before it, like the answer of the server in [adopt].
+     */
+    fun update(documentId: String, change: (StoredDocument?) -> StoredDocument) = save(documentId, change(load(documentId)))
+
     /** the ids of the copies with changes the server is not known to have, see [scanUnsynced] */
     val unsyncedIds: StateFlow<Set<String>>
+        get() = NO_UNSYNCED_IDS
+
+    /**
+     * those of [unsyncedIds] the server did not register yet: their text goes with the registration, not through a
+     * connection. See [StoredDocument.isUnregistered]
+     */
+    val unregisteredIds: StateFlow<Set<String>>
         get() = NO_UNSYNCED_IDS
 
     /** Reads all copies once to fill [unsyncedIds], so this is not called on the main thread */
@@ -83,6 +148,27 @@ interface LocalDocumentStore {
      */
     fun keepAside(documentId: String)
 
+    /** Stores a new page with [text] that the server does not know yet. The page has a new actor. */
+    fun create(documentId: String, text: String, origin: String?) = save(documentId, newStoredPage(documentId, text, origin))
+
+    /**
+     * Writes the answer of the server to the registration of a page into its copy. A copy that is registered already
+     * stays as it is. Parses the copy, so this is not called on the main thread.
+     *
+     * @return the copy as it is now, null when there is none
+     */
+    fun adopt(documentId: String, adoption: PageAdoption): StoredDocument? {
+        val copy = load(documentId) ?: return null
+        if (!copy.isUnregistered) return copy
+        return copy.adopted(adoption).also { save(documentId, it) }
+    }
+
+    /**
+     * Deletes the copy of a page created on this device. A session that still has the page open can't write it again:
+     * no other page ever gets this id.
+     */
+    fun discard(documentId: String)
+
     /**
      * Keeps the text of a copy that had to give way, for the user to look at, until [discardKeptTexts]. Each call adds
      * one, earlier ones stay. Kept texts never go by age: only the user knows whether one is still needed.
@@ -97,6 +183,60 @@ interface LocalDocumentStore {
     /** the ids of the documents with kept texts, see [keepText]. Filled by [scanUnsynced] too. */
     val keptTextIds: StateFlow<Set<String>>
         get() = NO_UNSYNCED_IDS
+}
+
+/** @return the copy, null when there is none or it can't be read. Only for what does not replace the copy. */
+fun LocalDocumentStore.loadOrNull(documentId: String): StoredDocument? = try {
+    load(documentId)
+} catch (e: Exception) {
+    Timber.e(e, "Unreadable local copy of $documentId")
+    null
+}
+
+/** @return the text of the copy, see [loadOrNull] */
+fun LocalDocumentStore.textOrNull(documentId: String): String? = try {
+    loadOrNull(documentId)?.let { AutomergeTextDocument.load(it.documentState).text }
+} catch (e: Exception) {
+    Timber.e(e, "Unreadable text in the local copy of $documentId")
+    null
+}
+
+/** @return this text with lines that end with `\n` only: the server takes no page with a `\r` */
+fun String.withLineFeeds(): String = if ('\r' in this) replace("\r\n", "\n").replace('\r', '\n') else this
+
+/** @return the copy of a page created on this device, see [LocalDocumentStore.create] */
+fun newStoredPage(documentId: String, text: String, origin: String?): StoredDocument {
+    val actorId = randomActorId(SecureRandom())
+    val document = AutomergeTextDocument.create(text.withLineFeeds(), actorId.hexToBytes())
+    return StoredDocument(
+        documentState = document.save(),
+        actorId = actorId,
+        epoch = PlaceholderEpoch.of(documentId),
+        serverHeads = emptyList(),
+        heads = document.headsHex,
+        origin = origin,
+    )
+}
+
+/** @return this copy of an unregistered page with the lineage the server started for it */
+fun StoredDocument.adopted(adoption: PageAdoption): StoredDocument {
+    val usable = AutomergeTextDocument.load(documentState).hasAdoptedHeads(adoption)
+    return StoredDocument(
+        documentState = documentState,
+        actorId = actorId,
+        epoch = adoption.epoch,
+        serverHeads = if (usable) adoption.heads else emptyList(),
+        heads = heads,
+        origin = origin,
+        serverHeadsUnusable = !usable,
+    )
+}
+
+/** whether the copy has the state the server adopted; it always should */
+internal fun AutomergeTextDocument.hasAdoptedHeads(adoption: PageAdoption): Boolean {
+    val usable = adoption.heads.isNotEmpty() && hasHeads(adoption.heads)
+    if (!usable) Timber.e("The copy of a new page lacks the heads the server adopted: ${adoption.heads}")
+    return usable
 }
 
 /**
@@ -116,6 +256,7 @@ class FileDocumentStore(
         val serverHeads: List<String>,
         val heads: List<String>? = null,
         val origin: String? = null,
+        val serverHeadsUnusable: Boolean = false,
     )
 
     @JsonClass(generateAdapter = true)
@@ -129,6 +270,7 @@ class FileDocumentStore(
         val text: String,
         val keptAt: Long,
         val origin: String? = null,
+        val ofDamagedCopy: Boolean = false,
     )
 
     private val keptAdapter = moshi.adapter(KeptTextsJson::class.java)
@@ -138,6 +280,12 @@ class FileDocumentStore(
 
     private val _unsyncedIds = MutableStateFlow<Set<String>>(emptySet())
     override val unsyncedIds: StateFlow<Set<String>> = _unsyncedIds.asStateFlow()
+
+    private val _unregisteredIds = MutableStateFlow<Set<String>>(emptySet())
+    override val unregisteredIds: StateFlow<Set<String>> = _unregisteredIds.asStateFlow()
+
+    /** see [discard] */
+    private val discardedIds = mutableSetOf<String>()
 
     private val adapter = moshi.adapter(StoredDocumentJson::class.java)
 
@@ -149,7 +297,20 @@ class FileDocumentStore(
         if (!file.exists()) {
             return null
         }
-        val json = adapter.fromJson(file.readText()) ?: return null
+        val content = try {
+            file.readText()
+        } catch (e: IOException) {
+            throw UnreadableCopyException(documentId, damaged = false, e)
+        }
+        return try {
+            parse(content)
+        } catch (e: Exception) {
+            throw UnreadableCopyException(documentId, damaged = true, e)
+        }
+    }
+
+    private fun parse(content: String): StoredDocument {
+        val json = adapter.fromJson(content) ?: throw IOException("The copy is empty")
         return StoredDocument(
             documentState = Base64.getDecoder().decode(json.documentState),
             actorId = json.actorId,
@@ -157,12 +318,21 @@ class FileDocumentStore(
             serverHeads = json.serverHeads,
             heads = json.heads,
             origin = json.origin,
+            serverHeadsUnusable = json.serverHeadsUnusable,
         )
     }
 
     @Synchronized
     override fun scanUnsynced() {
-        _unsyncedIds.value = ids().filterTo(mutableSetOf()) { id -> load(id)?.let { isUnsynced(id, it) } == true }
+        val unregistered = mutableSetOf<String>()
+        val unsynced = ids().filterTo(mutableSetOf()) { id ->
+            val copy = loadOrNull(id) ?: return@filterTo false
+            if (copy.isUnregistered) unregistered += id
+            isUnsynced(id, copy)
+        }
+        // first, so an unregistered page never passes as one to upload
+        _unregisteredIds.value = unregistered
+        _unsyncedIds.value = unsynced
         _keptTextIds.value = keptFiles().mapNotNullTo(mutableSetOf()) { readKept(it)?.documentId }
         pruneBackups()
     }
@@ -170,7 +340,7 @@ class FileDocumentStore(
     @Synchronized
     override fun keepText(text: KeptText) {
         val earlier = readKept(keptFileFor(text.documentId))?.texts.orEmpty()
-        writeKept(KeptTextsJson(text.documentId, earlier + KeptTextJson(text.text, text.keptAt, text.origin)))
+        writeKept(KeptTextsJson(text.documentId, earlier + KeptTextJson(text.text, text.keptAt, text.origin, text.ofDamagedCopy)))
         Timber.w("Kept the text of the local copy of ${text.documentId}")
     }
 
@@ -188,7 +358,7 @@ class FileDocumentStore(
 
     @Synchronized
     override fun keptTexts(documentId: String): List<KeptText> =
-        readKept(keptFileFor(documentId))?.texts.orEmpty().map { KeptText(documentId, it.text, it.keptAt, it.origin) }
+        readKept(keptFileFor(documentId))?.texts.orEmpty().map { KeptText(documentId, it.text, it.keptAt, it.origin, it.ofDamagedCopy) }
 
     @Synchronized
     override fun discardKeptTexts(documentId: String) {
@@ -225,12 +395,19 @@ class FileDocumentStore(
         false
     }
 
-    private fun trackUnsynced(documentId: String, unsynced: Boolean) {
+    private fun trackUnsynced(documentId: String, unsynced: Boolean, unregistered: Boolean = false) {
+        // in this order an unregistered page never passes as one to upload
+        if (unregistered) _unregisteredIds.update { it + documentId }
         _unsyncedIds.update { ids -> if (unsynced) ids + documentId else ids - documentId }
+        if (!unregistered) _unregisteredIds.update { it - documentId }
     }
 
     @Synchronized
     override fun save(documentId: String, document: StoredDocument) {
+        if (documentId in discardedIds) {
+            Timber.i("Not storing the discarded page $documentId")
+            return
+        }
         directory.mkdirs()
         val json = StoredDocumentJson(
             documentId = documentId,
@@ -240,6 +417,7 @@ class FileDocumentStore(
             serverHeads = document.serverHeads,
             heads = document.heads,
             origin = document.origin,
+            serverHeadsUnusable = document.serverHeadsUnusable,
         )
         val target = fileFor(documentId)
         val temp = File(directory, target.name + ".tmp")
@@ -248,7 +426,34 @@ class FileDocumentStore(
             temp.delete()
             throw IOException("Could not write $target")
         }
-        trackUnsynced(documentId, isUnsynced(documentId, document))
+        trackUnsynced(documentId, isUnsynced(documentId, document), document.isUnregistered)
+    }
+
+    /** A damaged copy goes to the backups first: whoever writes has the text, which must not get lost because of it */
+    @Synchronized
+    override fun update(documentId: String, change: (StoredDocument?) -> StoredDocument) {
+        val stored = try {
+            load(documentId)
+        } catch (e: UnreadableCopyException) {
+            if (!e.damaged) throw e
+            Timber.e(e, "Replacing the damaged copy of $documentId")
+            keepAside(documentId)
+            null
+        }
+        save(documentId, change(stored))
+    }
+
+    /** under the lock, so no save comes between reading and writing the copy */
+    @Synchronized
+    override fun adopt(documentId: String, adoption: PageAdoption): StoredDocument? = super.adopt(documentId, adoption)
+
+    @Synchronized
+    override fun discard(documentId: String) {
+        discardedIds += documentId
+        val file = fileFor(documentId)
+        if (file.exists() && !file.delete()) throw IOException("Could not delete $file")
+        trackUnsynced(documentId, false)
+        discardKeptTexts(documentId)
     }
 
     @Synchronized
@@ -286,7 +491,7 @@ class FileDocumentStore(
     /** @param origin only look at copies of this server, null for all copies. @return the ids with unsynced changes */
     @Synchronized
     fun unsyncedOf(origin: String?): List<String> = ids().filter { id ->
-        load(id)?.let { (origin == null || it.origin == origin) && isUnsynced(id, it) } == true
+        loadOrNull(id)?.let { (origin == null || it.origin == origin) && isUnsynced(id, it) } == true
     }
 
     /**
@@ -304,7 +509,7 @@ class FileDocumentStore(
     /** Deletes the copies of a removed server. Copies of other servers and old ones without an origin stay. */
     @Synchronized
     fun deleteCopiesOf(origin: String) {
-        ids().filter { load(it)?.origin == origin }.forEach { id ->
+        ids().filter { loadOrNull(it)?.origin == origin }.forEach { id ->
             fileFor(id).delete()
             trackUnsynced(id, false)
         }

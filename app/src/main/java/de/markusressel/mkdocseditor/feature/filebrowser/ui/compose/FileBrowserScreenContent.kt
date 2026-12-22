@@ -189,6 +189,7 @@ internal fun FileBrowserScreenContent(
                                 isLoading = uiState.isLoading,
                                 unsyncedDocumentIds = uiState.unsyncedDocumentIds,
                                 keptTextDocumentIds = uiState.keptTextDocumentIds,
+                                localItems = uiState.localItems,
                                 ownFeedAudience = { uiState.ownFeedAudience(it) },
                                 ownPageFeedAudience = { uiState.ownFeedAudience(it) },
                                 feedAccounts = uiState.feedAudiences?.accounts.orEmpty(),

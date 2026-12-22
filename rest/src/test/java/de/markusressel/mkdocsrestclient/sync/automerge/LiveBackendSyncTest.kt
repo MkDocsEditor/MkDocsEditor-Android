@@ -5,12 +5,17 @@ import de.markusressel.mkdocsrestclient.sync.text.applySplices
 import de.markusressel.mkdocsrestclient.sync.websocket.WebsocketConnectionHandler
 import de.markusressel.mkdocsrestclient.sync.websocket.WebsocketConnectionListener
 import de.markusressel.mkdocsrestclient.reference.MoveResultModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationResponseModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationResultModel
+import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import de.markusressel.mkdocsrestclient.toEntity
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.util.Base64
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.createTempDirectory
@@ -362,6 +367,54 @@ class LiveBackendSyncTest {
             }
             assertEquals(listOf(documentId), store.ids())
             alice2.close()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun registerPage(id: String, path: String, copy: StoredDocument, auth: TestUser): ReservationResultModel {
+        val state = Base64.getEncoder().encodeToString(copy.documentState)
+        val item = """{"reservationId":"$id","type":"document","path":"$path","documentState":"$state"}"""
+        return send("POST", "/reservations/", auth, """{"device":"test","items":[$item]}""").toEntity<ReservationResponseModel>().results.single()
+    }
+
+    /**
+     * Alice creates a page offline and types on after the server took it, before she knows. The first answer gets lost, so
+     * she registers the page once more. Nothing is lost and nothing is there twice.
+     */
+    @Test
+    fun `a page created on the device goes on with its text`() {
+        if (baseUrl == null || users == null) return
+        val (aliceAuth, bobAuth) = users
+        val dir: File = createTempDirectory("live-create").toFile()
+        val suffix = System.currentTimeMillis().toString(36)
+        val id = UUID.randomUUID().toString()
+
+        try {
+            val store = FileDocumentStore(File(dir, "alice"))
+            store.create(id, "created\n", origin = null)
+            val alice = LiveClient(aliceAuth, id, store)
+            assertTrue(alice.read { isUnregistered })
+            assertEquals(ReservationState.DONE, registerPage(id, "new-$suffix.md", store.load(id)!!, aliceAuth).state)
+
+            alice.type("created\ntyped later\n")
+            alice.read { persist() }
+            val result = registerPage(id, "new-$suffix.md", store.load(id)!!, aliceAuth)
+            assertEquals(ReservationState.DONE, result.state)
+            assertEquals(id, result.id)
+            alice.read { adopt(PageAdoption(result.epoch!!, result.heads.orEmpty())) }
+            assertTrue(alice.read { hasUnsyncedChanges })
+
+            val bob = LiveClient(bobAuth, id, FileDocumentStore(File(dir, "bob")))
+            bob.connect()
+            alice.connect()
+            bob.waitFor("bob has all of it") { bob.session.text == "created\ntyped later\n" }
+            alice.waitFor("the server confirmed it") { !alice.session.hasUnsyncedChanges }
+            bob.type("bob\ncreated\ntyped later\n")
+            alice.waitFor("alice has the edit of bob") { alice.editorText == "bob\ncreated\ntyped later\n" }
+            assertEquals(emptyList(), alice.read { store.keptTexts(id) })
+            alice.close()
+            bob.close()
         } finally {
             dir.deleteRecursively()
         }

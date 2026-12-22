@@ -7,6 +7,7 @@ import com.github.kittinunf.result.map
 import com.squareup.moshi.Moshi
 import de.markusressel.mkdocseditor.data.persistence.QueuedDeletePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.ReplaceNoticePersistenceManager
+import de.markusressel.mkdocseditor.data.persistence.StagedPagePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
@@ -20,6 +21,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxReplaceNoticeS
 import de.markusressel.mkdocseditor.feature.uploads.data.ObjectBoxStagedUploadStore
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteStore
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedPageStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
@@ -33,12 +35,13 @@ import de.markusressel.mkdocsrestclient.reservation.ReservationApi
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import io.objectbox.BoxStore
 import java.io.File
-import java.util.Date
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.Serializable
+import java.util.Date
 import javax.inject.Inject
 import javax.inject.Provider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 
 /**
  * The staged files of one server and account, with the client that talks to that server as that account
@@ -52,7 +55,12 @@ internal class UploadTarget(
     val api: ReservationApi,
     val completion: UploadCompletion,
     val isSelected: () -> Boolean = { true },
+    /** the pages and folders created on this device, which register before the files; null only in tests */
+    val pages: LocalPages? = null,
 ) {
+    /** a page the file is linked from is not on the server yet: the file registers after it */
+    fun waitsForPage(upload: StagedUpload): Boolean = pages?.holdsBack(upload) == true
+
     /** the staged versions that go in the place of this file, see [replacesOf] */
     suspend fun replacesOf(resourceId: String): List<StagedUpload> = withContext(Dispatchers.IO) { store.ofOwner(owner).replacesOf(resourceId) }
 
@@ -117,6 +125,10 @@ internal class BoundWiki(
     val uploads: UploadTarget,
     val deletes: DeleteTarget,
     val replaces: ReplaceWiki,
+    /** what the database keeps of single pages */
+    val pages: PageStore,
+    /** the pages and folders the server does not have */
+    val localPages: LocalPages,
     private val selection: WikiSelection,
 ) {
     val backendId: Long get() = backend.id
@@ -128,9 +140,6 @@ internal class BoundWiki(
 
     /** whether the app still shows this server and account */
     val isSelected: () -> Boolean get() = uploads.isSelected
-
-    /** what the database keeps of single pages */
-    val pages = PageStore(database)
 }
 
 /** @return the file of this version kept on the device, null if it is not */
@@ -145,6 +154,9 @@ internal class BoundWikis @Inject constructor(
     /** later: it downloads files itself, with a wiki from here */
     private val previewFileCache: Provider<PreviewFileCache>,
 ) {
+    /** changes when another server or account is selected */
+    val selection: StateFlow<WikiSelection> get() = wikiScope.selection
+
     /** @return the selected server and account, null without one */
     suspend fun current(): BoundWiki? = withContext(Dispatchers.IO) { read() }
 
@@ -187,6 +199,14 @@ internal class BoundWikis @Inject constructor(
             reservations = client,
             keptFile = files::keptOriginal,
         )
+        val pages = PageStore(selected.database)
+        val localPages = LocalPages(
+            owner = current.owner,
+            records = StagedPageStore(StagedPagePersistenceManager(database), Moshi.Builder().build()),
+            pages = pages,
+            copies = selected.documents,
+            uploads = store,
+        )
         return BoundWiki(
             selection = selected.selection,
             backend = selected.backend,
@@ -203,9 +223,12 @@ internal class BoundWikis @Inject constructor(
                 api = client,
                 completion = CompleteStagedUpload(store, files, previewFileCache.get(), ReplaceOutcomes(replaces)),
                 isSelected = selected.isSelected,
+                pages = localPages,
             ),
             deletes = deletes,
             replaces = replaces,
+            pages = pages,
+            localPages = localPages,
         )
     }
 }

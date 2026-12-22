@@ -47,9 +47,13 @@ server that doesn't answer. `RequestKind` in `RequestManager` holds the timeouts
 |---|---|---|
 | Quick | Reads a screen shows or that run in the background: tree, page, dashboard, pins, feed, server info, lookups | 3 s for the connection, 10 s for the answer |
 | Blocking | The one read a screen waits for although the device has another source: the text of a page to print, which can also come from the stored copy | 3 s for the connection, 3 s for the answer |
-| Long action | Anything that changes the wiki: move and its dry run, rename, delete, create, pin | 3 s for the connection, 10 minutes for the answer |
+| Long action | Anything that changes the wiki: move and its dry run, rename, delete, pin | 3 s for the connection, 10 minutes for the answer |
 | Transfer | Uploads and downloads | 3 s for the connection, 60 s without data |
 
+- Creating a page or folder never waits for the server: it is stored on the device and goes to the server in the
+  background. Only what the server refuses for good, or what the device could not store, reaches the user: as a banner in
+  the page, a mark in the file browser and an entry on the uploads screen. Discarding always works, unless the server may
+  have the page already and can't be asked.
 - A real error fails at once with every kind: an HTTP error, a refused or reset connection, no network, a server that
   doesn't take the connection.
 - A quick read that times out counts as an unreachable server. The stored copy stays, and the next try comes later. The

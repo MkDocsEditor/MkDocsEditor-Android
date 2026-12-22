@@ -1,6 +1,9 @@
 package de.markusressel.mkdocseditor.feature.filebrowser.ui
 
 import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
@@ -24,7 +27,9 @@ import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.MoveOutco
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.BacklinksDialog
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.ItemActionsDialog
 import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.MoveDialog
+import de.markusressel.mkdocseditor.feature.filebrowser.ui.compose.dialog.LocalItemActionsDialog
 import de.markusressel.mkdocseditor.feature.theme.MkDocsEditorTheme
+import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
 import de.markusressel.mkdocsrestclient.reference.BacklinkModel
 import de.markusressel.mkdocsrestclient.reference.ItemRefModel
 import de.markusressel.mkdocsrestclient.reference.LineEditModel
@@ -59,6 +64,24 @@ class MoveDialogsTest {
     private val previews = mutableListOf<Pair<String?, String?>>()
     private var applied = 0
     private var back = 0
+
+    @Test
+    fun `the text of a refused page can be shared, a folder has none`() {
+        var item: WikiItem by mutableStateOf(setup)
+        var shared = 0
+        composeRule.setContent {
+            MkDocsEditorTheme {
+                LocalItemActionsDialog(
+                    item, LocalPageState.Refused, contents = 0, onRetry = {}, onShare = { shared++ }, onDiscard = {}, onDismissRequest = {},
+                )
+            }
+        }
+        composeRule.onNodeWithTag("action-share").performClick()
+        assertEquals(1, shared)
+
+        item = WikiItem.Section(guide)
+        composeRule.onNodeWithTag("action-share").assertDoesNotExist()
+    }
 
     private fun moveDialog(state: DialogState.Move) = composeRule.setContent {
         MkDocsEditorTheme {

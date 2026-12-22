@@ -17,6 +17,7 @@ import java.util.Date
  * @param metaTitle the title of the front matter only; [title] can also come from a heading or the file name
  * @param tags the tags of the front matter
  * @param searchExclude the page asks not to be found by its text in search
+ * @param local not from the tree of the server but from a [StagedPageEntity]: replaced whenever one changes
  */
 @Entity
 data class DocumentEntity(
@@ -33,6 +34,7 @@ data class DocumentEntity(
     val status: String? = null,
     val tags: List<String>? = null,
     val searchExclude: Boolean = false,
+    val local: Boolean = false,
 ) {
 
     lateinit var parentSection: ToOne<SectionEntity>

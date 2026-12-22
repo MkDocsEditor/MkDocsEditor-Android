@@ -36,6 +36,7 @@ internal object UploadsScreen : Screen {
         val otherAccounts by viewModel.otherAccounts.collectAsState()
         val deletes by viewModel.deletes.collectAsState()
         val notices by viewModel.notices.collectAsState()
+        val pages by viewModel.pages.collectAsState()
         // "Next try at" and "Try now" go away once the time has passed
         val now by produceState(System.currentTimeMillis()) {
             while (true) {
@@ -46,6 +47,10 @@ internal object UploadsScreen : Screen {
 
         LaunchedEffect(viewModel) {
             viewModel.messages.collect { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+        }
+
+        LaunchedEffect(viewModel) {
+            viewModel.pagesToOpen.collect { navigator.push(CodeEditorScreen(documentId = it)) }
         }
 
         // the file the system's save dialog is open for; it survives the activity being recreated meanwhile
@@ -74,6 +79,8 @@ internal object UploadsScreen : Screen {
             onDeleteAnyway = viewModel::deleteAnyway,
             onKeep = viewModel::keep,
             notices = notices,
+            pages = pages,
+            onPageAction = viewModel::onPageAction,
             onNoticeChoice = { notice, choice ->
                 when (choice) {
                     NoticeChoice.UseMine -> viewModel.useMine(notice)

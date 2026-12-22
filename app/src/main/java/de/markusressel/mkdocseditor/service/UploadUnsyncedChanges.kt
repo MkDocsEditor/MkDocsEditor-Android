@@ -6,7 +6,9 @@ import de.markusressel.mkdocseditor.feature.editor.domain.SyncedDocumentFactory
 import de.markusressel.mkdocseditor.feature.editor.domain.TooLargeCopies
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
+import de.markusressel.mkdocsrestclient.sync.automerge.UnreadableCopyException
 import de.markusressel.mkdocsrestclient.sync.automerge.UnsyncedUploadWatcher
+import de.markusressel.mkdocsrestclient.sync.automerge.loadOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -42,12 +44,18 @@ internal class UploadUnsyncedChanges(
         suspend fun upload(documentId: String): Outcome
 
         fun onTooLarge(documentId: String)
+
+        /** the server does not have the page any more */
+        suspend fun onDeleted(documentId: String)
     }
 
     enum class Outcome {
         Done,
         Unreachable,
         SignedOut,
+
+        /** the server does not have the page any more */
+        Deleted,
 
         /** the server refused the changes as too large, another try would send them again */
         TooLarge,
@@ -72,11 +80,22 @@ internal class UploadUnsyncedChanges(
             val documentId = source.pending().firstOrNull { it !in attempted } ?: return Result.Finished
             attempted += documentId
             if (source.originOf(documentId) != source.origin) continue
-            when (source.upload(documentId)) {
+            val outcome = try {
+                source.upload(documentId)
+            } catch (e: UnreadableCopyException) {
+                // it must not keep the others from the server, and opening the page deals with it
+                Timber.e(e) { "Could not upload the changes of $documentId" }
+                continue
+            }
+            when (outcome) {
                 Outcome.Done -> Unit
                 Outcome.TooLarge -> {
                     Timber.w { "The server refused the changes of $documentId as too large" }
                     source.onTooLarge(documentId)
+                }
+                Outcome.Deleted -> {
+                    Timber.w { "The server no longer has $documentId, its changes stay on this device" }
+                    source.onDeleted(documentId)
                 }
                 Outcome.SignedOut -> return Result.Finished
                 // the next documents would only wait for the same server
@@ -96,13 +115,16 @@ internal class UploadUnsyncedChanges(
 
         override val isSelected get() = wiki.isSelected()
 
-        override fun pending() = pendingUploads.of(wiki.documents)
+        // the text of a page the server deleted has nowhere to go until the user decides
+        override fun pending() = pendingUploads.of(wiki.documents) - wiki.localPages.rejectedIds()
 
         override suspend fun scan() = withContext(Dispatchers.IO) { wiki.documents.scanUnsynced() }
 
-        override fun originOf(documentId: String) = wiki.documents.load(documentId)?.origin
+        override fun originOf(documentId: String) = wiki.documents.loadOrNull(documentId)?.origin
 
         override fun onTooLarge(documentId: String) = tooLargeCopies.set(CopyOfPage(wiki.documents, documentId), true)
+
+        override suspend fun onDeleted(documentId: String) = withContext(Dispatchers.IO) { wiki.localPages.onDeletedOnServer(documentId) }
 
         override suspend fun upload(documentId: String): Outcome {
             val watcher = UnsyncedUploadWatcher()
@@ -116,6 +138,7 @@ internal class UploadUnsyncedChanges(
                     null -> Outcome.Unreachable
                     UnsyncedUploadWatcher.Result.SignedOut -> Outcome.SignedOut
                     UnsyncedUploadWatcher.Result.TooLarge -> Outcome.TooLarge
+                    UnsyncedUploadWatcher.Result.Deleted -> Outcome.Deleted
                     UnsyncedUploadWatcher.Result.Uploaded, UnsyncedUploadWatcher.Result.Refused -> Outcome.Done
                 }
             } finally {

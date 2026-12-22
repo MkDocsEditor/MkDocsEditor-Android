@@ -5,10 +5,13 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.MainThread
 import androidx.annotation.VisibleForTesting
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import de.markusressel.mkdocsrestclient.AuthorizationProvider
@@ -38,6 +41,17 @@ class AutomergeDocumentSyncManager(
     instanceId: String? = null,
     /** awaited before every connect of the websocket, reconnects included */
     gate: ConnectGate = ConnectGate.OPEN,
+    /**
+     * waits for the answer of the server to the registration of this page, for a page created on this device. Until then
+     * the page does not connect, and every edit stays in its copy
+     */
+    registration: suspend () -> PageAdoption = { awaitCancellation() },
+    /**
+     * asks the server whether it has no such page, after it refused the websocket with a 404 or closed it with 4004. That
+     * 404 is the same for a proxy in front of a server that restarts, and 4004 is also the answer for a page that is not
+     * UTF-8, so neither proves anything. False when the server can't say.
+     */
+    private val isGone: suspend () -> Boolean = { false },
     /** the websocket; replaced in tests */
     private val connection: WebsocketConnectionHandler = WebsocketConnectionHandler(authorizationProvider),
     /** when the server takes the documents again after a close with [CloseCode.RATE_LIMITED], shared by all managers */
@@ -70,6 +84,9 @@ class AutomergeDocumentSyncManager(
                 initialContentFailures = 0
                 listener.onServerAnswered()
             }
+
+            // the only final word: the connection closes next
+            override fun onDocumentDeleted() = onGone()
         },
         origin = origin,
         instanceId = instanceId,
@@ -81,7 +98,20 @@ class AutomergeDocumentSyncManager(
 
     private val gateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private val gatedConnector = GatedConnector(gateScope, gate)
+    private val gatedConnector = GatedConnector(gateScope) {
+        try {
+            gate.awaitOpen()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.e(e, "The connect gate failed")
+        }
+        // not part of what may fail: a page the server does not know has nothing to connect to
+        if (session.isUnregistered) {
+            val adoption = registration()
+            recovering({}) { session.adopt(adoption) }
+        }
+    }
 
     /** for the work of the session that would block the main thread, see [runInBackground] */
     private val backgroundScope = CoroutineScope(SupervisorJob() + backgroundDispatcher)
@@ -99,6 +129,8 @@ class AutomergeDocumentSyncManager(
     private var initialContentFailures = 0
     /** true after a 4003 close was answered with one reconnect (a changed role, docs/auth.md) */
     private var forbiddenRetried = false
+    /** asks [isGone] */
+    private var goneCheck: Job? = null
     private var lastSentAt = 0L
     private var lastReceivedAt = 0L
 
@@ -149,6 +181,9 @@ class AutomergeDocumentSyncManager(
 
     override val lineage: CopyLineage?
         get() = session.lineage
+
+    override val isUnregistered: Boolean
+        get() = session.isUnregistered
 
     val isSyncing: Boolean
         get() = session.isSyncing
@@ -315,7 +350,9 @@ class AutomergeDocumentSyncManager(
             return
         }
         gatedConnector.connect {
-            if (wantConnection) {
+            if (session.isUnregistered) {
+                Timber.e("Not connecting ${session.documentId}, the server did not register it")
+            } else if (wantConnection) {
                 nextConnectionGeneration()
                 // the messages of the old socket must not keep the hello of the new one waiting
                 clearBacklog()
@@ -427,10 +464,11 @@ class AutomergeDocumentSyncManager(
             wantConnection = false
             return
         }
+        // neither says that the page is deleted, see [isGone]: the tries go on until the server does
+        if (code == CloseCode.NOT_FOUND || (code == null && httpStatus == 404)) checkGone()
         when (code) {
             // not recoverable by reconnecting
-            CloseCode.NORMAL, CloseCode.UNAUTHORIZED,
-            CloseCode.NOT_FOUND, CloseCode.PROTOCOL_ERROR -> wantConnection = false
+            CloseCode.NORMAL, CloseCode.UNAUTHORIZED, CloseCode.PROTOCOL_ERROR -> wantConnection = false
 
             // the changes stay in the copy, and another connection would send them again: only
             // the user tries again, see [connect]
@@ -456,6 +494,29 @@ class AutomergeDocumentSyncManager(
         }
     }
 
+    private fun checkGone() {
+        if (goneCheck?.isActive == true) return
+        goneCheck = gateScope.launch {
+            val gone = try {
+                isGone()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "Could not ask whether ${session.documentId} still exists")
+                false
+            }
+            if (gone && wantConnection && !connection.isConnected) onGone()
+        }
+    }
+
+    /** the server does not have the page any more: another try would only get the same answer */
+    private fun onGone() {
+        wantConnection = false
+        handler.removeCallbacks(reconnectRunnable)
+        gatedConnector.cancel()
+        listener.onDocumentDeleted()
+    }
+
     /**
      * Runs [block] on the session. A panic of Automerge breaks the copy in memory for good (every later call panics
      * too), so instead of ending the app the copy is loaded again from the store and the connection starts over.
@@ -474,7 +535,14 @@ class AutomergeDocumentSyncManager(
         Timber.e(panic, "Automerge panicked, loading the local copy of ${session.documentId} again")
         handler.removeCallbacks(syncRunnable)
         handler.removeCallbacks(persistRunnable)
-        session.reloadAfterPanic()
+        try {
+            session.reloadAfterPanic()
+        } catch (e: UnreadableCopyException) {
+            Timber.e(e, "The stored copy of ${session.documentId} can't be read either")
+            disconnect(reason = "No readable copy")
+            listener.onLocalCopyUnreadable()
+            return
+        }
         if (connection.isConnected) {
             dropConnection(CloseCode.GOING_AWAY, "Reloading the document")
             // reconnects like after a failure, with a new sync state for the new copy

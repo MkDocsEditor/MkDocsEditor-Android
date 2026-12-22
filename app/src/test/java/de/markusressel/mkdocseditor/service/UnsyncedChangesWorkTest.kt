@@ -14,6 +14,11 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import de.markusressel.mkdocseditor.feature.editor.domain.CopyOfPage
 import de.markusressel.mkdocseditor.feature.editor.domain.OpenDocuments
 import de.markusressel.mkdocseditor.feature.editor.domain.TooLargeCopies
+import de.markusressel.mkdocseditor.feature.uploads.data.PageKind
+import de.markusressel.mkdocseditor.feature.uploads.data.PageState
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
+import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import de.markusressel.mkdocsrestclient.sync.automerge.KeptText
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import de.markusressel.mkdocsrestclient.sync.automerge.StoredDocument
@@ -112,13 +117,41 @@ class UnsyncedChangesWorkTest {
         assertEquals(1, runs().size)
     }
 
+    @Test
+    fun `text of a deleted page is sent once the server has the page again`() = runBlocking {
+        val copies = Copies()
+        fun page(state: PageState, reason: String? = null) =
+            StagedPage("rose", UploadOwner("wiki:443", "anna"), PageKind.Page, "rose.md", state, reason)
+        val records = MutableStateFlow(listOf(page(PageState.Rejected, ReservationReason.PAGE_DELETED)))
+        val scheduler = UnsyncedChangesScheduler(copies, PendingUploads(copies, OpenDocuments(), TooLargeCopies()), work, pagesBack(records))
+        val job = CoroutineScope(Dispatchers.Default + Job())
+        try {
+            copies.unsyncedIds.value = setOf("rose")
+            scheduler.start(job)
+            withTimeout(10_000) { while (runs().isEmpty() || records.subscriptionCount.value == 0) delay(10) }
+            // the page is deleted, so the run has nothing to do
+            val before = runs().single().id
+            outcome.complete(UploadUnsyncedChanges.Result.Finished)
+            WorkManagerTestInitHelper.getTestDriver(ApplicationProvider.getApplicationContext())!!.setAllConstraintsMet(before)
+            await(before, WorkInfo.State.SUCCEEDED)
+
+            records.value = listOf(page(PageState.Done))
+
+            withTimeout(10_000) { while (runs().none { it.id != before }) delay(10) }
+        } finally {
+            job.cancel()
+        }
+    }
+
     /** the copies of the selected wiki, only [unsyncedIds] matters */
     private class Copies : LocalDocumentStore {
         override val unsyncedIds = MutableStateFlow(emptySet<String>())
+        override val unregisteredIds = MutableStateFlow(emptySet<String>())
         override fun load(documentId: String): StoredDocument? = null
         override fun save(documentId: String, document: StoredDocument) = Unit
         override fun ids() = emptyList<String>()
         override fun keepAside(documentId: String) = Unit
+        override fun discard(documentId: String) = Unit
         override fun keepText(text: KeptText) = Unit
         override fun keptTexts(documentId: String) = emptyList<KeptText>()
         override fun discardKeptTexts(documentId: String) = Unit
@@ -168,5 +201,15 @@ class UnsyncedChangesWorkTest {
 
         assertEquals(setOf("index"), pending.current())
         assertEquals(emptySet<String>(), pending.of(before))
+    }
+
+    @Test
+    fun `the text of a page the server does not know goes with its registration, not through a connection`() {
+        val copies = Copies().also {
+            it.unsyncedIds.value = setOf("index", "new")
+            it.unregisteredIds.value = setOf("new")
+        }
+
+        assertEquals(setOf("index"), PendingUploads(copies, OpenDocuments(), TooLargeCopies()).of(copies))
     }
 }

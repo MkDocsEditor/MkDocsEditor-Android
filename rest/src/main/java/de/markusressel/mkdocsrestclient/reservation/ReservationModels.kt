@@ -25,7 +25,8 @@ data class ReservationRequestModel(
  * @param sha256 files only: of the bytes as they are sent, lowercase hex
  * @param mode files only: `create`, or `replace` with a base
  * @param base with `replace`: the version the client replaced (docs/offline-resources.md section 14)
- * @param documents files: the pages this client inserted links to the file into
+ * @param documentState pages only: the Automerge document as saved, Base64
+ * @param documents files and pages: the pages this client inserted links to the item into
  */
 @JsonClass(generateAdapter = true)
 data class ReservationItemModel(
@@ -38,10 +39,13 @@ data class ReservationItemModel(
     val mimeType: String? = null,
     val mode: String? = null,
     val base: ReservationBaseModel? = null,
+    val documentState: String? = null,
     val documents: List<ReservationDocumentModel>? = null,
 ) {
     companion object {
         const val TYPE_RESOURCE = "resource"
+        const val TYPE_DOCUMENT = "document"
+        const val TYPE_SECTION = "section"
         const val MODE_CREATE = "create"
         const val MODE_REPLACE = "replace"
     }
@@ -98,6 +102,8 @@ data class ReservationResponseModel(
  * @param renamed whether the server changed the name, because the requested one was taken
  * @param received files in state `registered`: the bytes the server already has
  * @param resource files in state `done`: the file on the server
+ * @param epoch pages in state `done`: the lineage the server started for the page
+ * @param heads pages in state `done`: the heads (hex) of the state the server adopted
  * @param reason why the item was rejected, see [ReservationReason]
  * @param field with the reason [ReservationReason.INVALID]: the field of the item that is wrong (`size`, `path`,
  * `documents[2].actorId`, ...)
@@ -113,6 +119,8 @@ data class ReservationResultModel(
     val renamed: Boolean = false,
     val received: Long? = null,
     val resource: ResourceModel? = null,
+    val epoch: String? = null,
+    val heads: List<String>? = null,
     val reason: String? = null,
     val message: String? = null,
     val field: String? = null,
@@ -176,6 +184,9 @@ object ReservationReason {
     const val PARENT_IS_FILE = "parent-is-file"
     const val PAGE_REJECTED = "page-rejected"
     const val FOREIGN_ACTOR = "foreign-actor"
+
+    /** a page whose document the server can't take, or a link from a page whose id is none */
+    const val INVALID_DOCUMENT = "invalid-document"
     const val HASH_MISMATCH = "hash-mismatch"
 
     /** the reservation id is the id of another item the server has or had. The file needs a new reservation id */
