@@ -2,6 +2,7 @@ package de.markusressel.mkdocseditor.feature.editor.ui
 
 import de.markusressel.mkdocsrestclient.sync.automerge.AgentReveal
 import com.github.ajalt.timberkt.Timber
+import de.markusressel.mkdocseditor.feature.editor.domain.PageInsertion
 import de.markusressel.mkdocseditor.feature.editor.domain.OpenDocuments
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
@@ -194,8 +195,8 @@ internal interface DocumentWiki {
     /** the texts the device kept for the document, see [LocalDocumentStore.keepText]. Reads files. */
     fun keptTexts(documentId: String): List<KeptText>
 
-    /** Deletes the texts kept for the document. Writes files. */
-    fun discardKeptTexts(documentId: String)
+    /** Deletes these of the texts kept for the document. Writes files. */
+    fun discardKeptTexts(documentId: String, texts: List<KeptText>)
 
     /**
      * @param onCached called with what the database knows, before the server is asked
@@ -259,7 +260,7 @@ internal class DocumentSession(
          * The device keeps texts of this page that had to give way to the server's (its version of the page from
          * before the server started it anew), until the user discards them. See [LocalDocumentStore.keepText].
          */
-        val keptTextCount: Int = 0,
+        val hasKeptText: Boolean = false,
         /** [hasKeptText] is about a copy that could not be read, see [KeptText.ofDamagedCopy] */
         val keptOfDamagedCopy: Boolean = false,
         /** [hasKeptText] is about edits that got lost before they reached the server, see [KeptText.typedAt] */
@@ -275,8 +276,6 @@ internal class DocumentSession(
         /** see [StagedPage.earlierTextNotice] */
         val hasEarlierText: Boolean = false,
     ) {
-        val hasKeptText: Boolean get() = keptTextCount > 0
-
         /** the kept text of a damaged copy says so already */
         val tellsOfEarlierText: Boolean get() = hasEarlierText && !(hasKeptText && keptOfDamagedCopy)
 
@@ -338,6 +337,10 @@ internal class DocumentSession(
      */
     val waitsForDocument: StateFlow<Boolean> get() = _waitsForDocument
     private val _waitsForDocument = MutableStateFlow(false)
+
+    /** whether this editor has the document and it takes edits */
+    val canInsert: Boolean
+        get() = syncedDocument != null && !letGo && !_waitsForDocument.value && !readOnly.value && !_state.value.deletedOnServer
 
     /** Whether the document can be edited as soon as this editor has it, see [waitsForDocument] */
     val opensEditable: StateFlow<Boolean> = combine(
@@ -454,6 +457,13 @@ internal class DocumentSession(
             // it replaces the copy, and the next one must not read the old one: nothing stores what is typed there
             renewal?.join()
             letGoOfDocument()
+        }
+
+        override fun insert(insertion: PageInsertion): CopyLineage? {
+            val document = syncedDocument
+            if (document == null || !canInsert || !text.insert(insertion)) return null
+            document.persistNow()
+            return document.lineage
         }
 
         override fun onFree() {
@@ -588,7 +598,7 @@ internal class DocumentSession(
                 deletedOnServer = deleted,
                 noOfflineVersion = false,
                 tooLargeForServer = false,
-                keptTextCount = 0,
+                hasKeptText = false,
                 keptOfDamagedCopy = false,
                 keptTypedAt = null,
                 copyNotReadable = false,
@@ -1066,7 +1076,7 @@ internal class DocumentSession(
         if (_documentId.value == documentId) _state.update { old ->
             val newest = kept.lastOrNull()
             old.copy(
-                keptTextCount = kept.size,
+                hasKeptText = newest != null,
                 keptOfDamagedCopy = newest?.ofDamagedCopy == true,
                 keptTypedAt = newest?.typedAt?.let { kept.mapNotNull { text -> text.typedAt }.max() },
             )
@@ -1080,14 +1090,14 @@ internal class DocumentSession(
         return withContext(environment.ioDispatcher) { wiki.keptTexts(documentId) }.sortedByDescending { it.writtenAt }
     }
 
-    /** Deletes the texts the device kept for the open document, see [State.hasKeptText] */
-    suspend fun discardKeptTexts() {
+    /** Deletes these [texts] of the open document, see [keptTexts]. One that was found meanwhile stays, and shows. */
+    suspend fun discardKeptTexts(texts: List<KeptText>) {
         val documentId = _documentId.value ?: return
         val wiki = wiki ?: return
-        withContext(environment.ioDispatcher) { wiki.discardKeptTexts(documentId) }
+        withContext(environment.ioDispatcher) { wiki.discardKeptTexts(documentId, texts) }
         // it was about the same, so it would show up only now, see [State.tellsOfEarlierText]
         if (_state.value.run { hasEarlierText && !tellsOfEarlierText }) onNoticeSeen()
-        _state.update { old -> old.copy(keptTextCount = 0) }
+        loadKeptTexts(documentId)
     }
 
     /** Asks the server again for a document that is not on this device, or for changes it refused as too large */

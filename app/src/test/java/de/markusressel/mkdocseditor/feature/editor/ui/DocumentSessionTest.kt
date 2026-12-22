@@ -198,8 +198,9 @@ class DocumentSessionTest {
 
         override fun keptTexts(documentId: String) = kept[documentId].orEmpty()
 
-        override fun discardKeptTexts(documentId: String) {
-            kept.remove(documentId)
+        override fun discardKeptTexts(documentId: String, texts: List<KeptText>) {
+            val remaining = keptTexts(documentId) - texts.toSet()
+            if (remaining.isEmpty()) kept.remove(documentId) else kept[documentId] = remaining
         }
 
         override suspend fun loadDocument(documentId: String, onCached: (CachedDocument?) -> Unit): DocumentLoad {
@@ -848,7 +849,7 @@ class DocumentSessionTest {
         assertTrue(f.state.hasKeptText)
         assertEquals(listOf("kept before"), f.session.keptTexts().map { it.text })
 
-        f.session.discardKeptTexts()
+        f.session.discardKeptTexts(f.session.keptTexts())
         assertFalse(f.state.hasKeptText)
         assertTrue(f.environment.kept.isEmpty())
 
@@ -1246,11 +1247,25 @@ class DocumentSessionTest {
         advanceUntilIdle()
         assertTrue(f.state.hasKeptText)
         assertEquals(5L, f.state.keptTypedAt, "the newest of them")
-        assertEquals(2, f.state.keptTextCount)
 
         f.environment.kept["page"] = listOf(3L, 5, 4).map { KeptText("page", "typed at $it", keptAt = 9, typedAt = it) } +
             KeptText("page", "kept at 6", keptAt = 6)
         assertEquals(listOf("kept at 6", "typed at 5", "typed at 4", "typed at 3"), f.session.keptTexts().map { it.text })
+    }
+
+    @Test
+    fun `a text found while the user was asked about the others stays, and the banner is about it`() = test { f ->
+        val known = KeptText("page", "known", keptAt = 9, typedAt = 5)
+        f.environment.kept["page"] = listOf(known)
+        f.open()
+        val asked = f.session.keptTexts()
+
+        f.environment.kept["page"] = listOf(known, KeptText("page", "found meanwhile", keptAt = 9, typedAt = 3))
+        f.session.discardKeptTexts(asked)
+
+        assertEquals(listOf("found meanwhile"), f.session.keptTexts().map { it.text })
+        assertTrue(f.state.hasKeptText)
+        assertEquals(3L, f.state.keptTypedAt)
     }
 
     @Test
@@ -1263,7 +1278,7 @@ class DocumentSessionTest {
         assertTrue(f.state.hasKeptText)
         assertFalse(f.state.tellsOfEarlierText)
 
-        f.session.discardKeptTexts()
+        f.session.discardKeptTexts(f.session.keptTexts())
         advanceUntilIdle()
 
         assertFalse(f.state.hasKeptText)

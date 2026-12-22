@@ -47,5 +47,5 @@ class ScopedDocumentStore(initial: LocalDocumentStore, scope: CoroutineScope) : 
     override fun discard(documentId: String) = current.discard(documentId)
     override fun keepText(text: KeptText) = current.keepText(text)
     override fun keptTexts(documentId: String) = current.keptTexts(documentId)
-    override fun discardKeptTexts(documentId: String) = current.discardKeptTexts(documentId)
+    override fun discardKeptTexts(documentId: String, only: List<KeptText>?) = current.discardKeptTexts(documentId, only)
 }

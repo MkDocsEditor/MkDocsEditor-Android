@@ -201,7 +201,8 @@ interface LocalDocumentStore {
     /** @return the texts kept for a document, oldest first */
     fun keptTexts(documentId: String): List<KeptText>
 
-    fun discardKeptTexts(documentId: String)
+    /** @param only the texts that go, null for all of the document */
+    fun discardKeptTexts(documentId: String, only: List<KeptText>? = null)
 
     /** the ids of the documents with kept texts, see [keepText]. Filled by [scanUnsynced] too. */
     val keptTextIds: StateFlow<Set<String>>
@@ -542,7 +543,13 @@ class FileDocumentStore(
         }
 
     @Synchronized
-    override fun discardKeptTexts(documentId: String) {
+    override fun discardKeptTexts(documentId: String, only: List<KeptText>?) {
+        if (only != null) {
+            val given = only.map { it.text to it.keptAt }.toSet()
+            val kept = readKept(keptFileFor(documentId)) ?: return
+            val remaining = kept.texts.filter { (it.text to it.keptAt) !in given }
+            if (remaining.isNotEmpty()) return writeKept(KeptTextsJson(documentId, remaining))
+        }
         keptFileFor(documentId).delete()
         _keptTextIds.update { it - documentId }
     }

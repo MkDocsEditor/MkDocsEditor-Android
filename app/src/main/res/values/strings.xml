@@ -168,6 +168,7 @@
     <string name="append_images">Add images at the end</string>
     <string name="append_images_offline">This page is not in the stored list of pages yet. Try again when connected.</string>
     <string name="upload_no_server">No server is selected.</string>
+    <string name="upload_links_not_added">The files are uploaded, but the page can not be edited now, so it has no links to them.</string>
     <string name="upload_empty_file">The file is empty.</string>
     <string name="upload_too_large">The file is too large for the server.</string>
     <string name="upload_rejected_title">%1$s couldn\'t be uploaded</string>

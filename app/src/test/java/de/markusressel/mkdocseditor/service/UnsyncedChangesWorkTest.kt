@@ -154,7 +154,7 @@ class UnsyncedChangesWorkTest {
         override fun discard(documentId: String) = Unit
         override fun keepText(text: KeptText) = Unit
         override fun keptTexts(documentId: String) = emptyList<KeptText>()
-        override fun discardKeptTexts(documentId: String) = Unit
+        override fun discardKeptTexts(documentId: String, only: List<KeptText>?) = Unit
     }
 
     @Test

@@ -18,16 +18,22 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceKind
 import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
 import de.markusressel.mkdocseditor.feature.uploads.data.PendingBlob
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
+import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocsrestclient.reservation.ReservationApi
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
 import de.markusressel.mkdocsrestclient.sync.automerge.loadOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
+import javax.inject.Singleton
 
 private class EmptyFileException : Exception("The file is empty")
 
@@ -69,7 +75,10 @@ internal data class StageResult(
  * that are free, and creates the Markdown for them. Online and offline alike, the files go to the server in the
  * background afterwards (docs/offline-resources.md section 4 in the backend). A file stays on the device until the
  * server confirms it.
+ *
+ * One for the whole app: adds that run at the same time have to know the names of each other, see [FolderNames].
  */
+@Singleton
 internal class StageFilesUseCase(
     private val source: UploadSource,
     /** the paths others are uploading, null when the server can't be asked */
@@ -112,6 +121,8 @@ internal class StageFilesUseCase(
     class Wiki(
         val uploads: UploadTarget,
         val lineageOf: (documentId: String) -> CopyLineage? = { null },
+        /** see [LocalPages.currentIdOf] */
+        val currentIdOf: (documentId: String) -> String = { it },
         val maxUploadBytes: suspend () -> Long? = { null },
     )
 
@@ -136,13 +147,16 @@ internal class StageFilesUseCase(
                     ?.takeUnless { it.isFromOtherServer(wiki.owner.origin) }
                     ?.let { CopyLineage(it.actorId, it.epoch) }
             },
+            currentIdOf = wiki.localPages::currentIdOf,
             maxUploadBytes = { maxUploadBytes(wiki) },
         ),
         target, uris, altText, maxWidth, onProgress,
     )
 
     /**
-     * Cancelling the coroutine ends staging, and nothing is inserted
+     * The files are added all at once, after the last one is copied: the links to them follow right away, so there is no time
+     * in which files are on their way to the server and the links to them can get lost. Cancelling the coroutine before that
+     * ends it, and no file is added; after that it changes nothing any more.
      *
      * @param altText the text of the link, only for a single file
      * @param maxWidth the width limit of the images, null for their original size, see [imageWidthAttribute]
@@ -155,6 +169,38 @@ internal class StageFilesUseCase(
         altText: String = "",
         maxWidth: Int? = null,
         onProgress: (TransferProgress) -> Unit = {},
+    ): StageResult {
+        val folder = wiki.uploads.owner to target.folderPath
+        // before the store is read: from then on, the names other adds put there are missing in what this one read
+        val names = synchronized(running) { running.getOrPut(folder) { FolderNames() }.also { it.adds++ } }
+        try {
+            return stage(wiki, target, uris, altText, maxWidth, names.names, onProgress)
+        } finally {
+            synchronized(running) { if (--names.adds == 0) running -= folder }
+        }
+    }
+
+    /**
+     * The names files get in a folder. They are in the store only after the last file of an add is copied, so another one that
+     * runs meanwhile finds them here. They stay until none runs any more: each reads the store only once.
+     */
+    private class FolderNames {
+        var adds = 0
+        val names = mutableSetOf<String>()
+    }
+
+    /** by the wiki and the path of the folder, guarded by itself */
+    private val running = mutableMapOf<Pair<UploadOwner, String>, FolderNames>()
+
+    /** @param running the names other adds chose in this folder, guarded by itself */
+    private suspend fun stage(
+        wiki: Wiki,
+        target: StageTarget,
+        uris: List<Uri>,
+        altText: String,
+        maxWidth: Int?,
+        running: MutableSet<String>,
+        onProgress: (TransferProgress) -> Unit,
     ): StageResult {
         val uploads = wiki.uploads
         val owner = uploads.owner
@@ -172,6 +218,7 @@ internal class StageFilesUseCase(
         staged.flatMap { listOfNotNull(it.path, it.finalPath) }.filter { parentOf(it) == target.folderPath }.mapTo(taken) { nameOf(it) }
         reserved?.filter { parentOf(it) == target.folderPath }?.mapTo(taken) { nameOf(it) }
 
+        val copied = mutableListOf<CopiedFile>()
         val created = mutableListOf<StagedUpload>()
         val widths = mutableMapOf<String, Int?>()
         var failure: Int? = null
@@ -179,7 +226,10 @@ internal class StageFilesUseCase(
             uris.forEach { uri ->
                 val reservationId = newReservationId()
                 val displayName = withContext(Dispatchers.IO) { source.name(uri) }
-                val name = chooseName(PickerMarkdown.sanitizeFileName(displayName), reservationId, offline = reserved == null, taken)
+                val name = synchronized(running) {
+                    chooseName(PickerMarkdown.sanitizeFileName(displayName), reservationId, offline = reserved == null, taken + running)
+                        .also { running += it }
+                }
                 val progress = TransferProgress.start(name, upload = true)
                 onProgress(progress)
                 val image = ResourceKind.ofName(name) == ResourceKind.IMAGE
@@ -205,7 +255,7 @@ internal class StageFilesUseCase(
                 // dropped unless the file is added, also when staging is cancelled meanwhile (bytes a cancel loses
                 // before this point are swept at the next start)
                 var unused: PendingBlob? = bytes
-                val upload = try {
+                try {
                     if (bytes.blob.size == 0L) throw EmptyFileException() // the server takes no empty files
                     if (limit != null && bytes.blob.size > limit) throw TooLargeException(bytes.blob.size, limit)
                     val path = if (target.folderPath.isEmpty()) name else "${target.folderPath}/$name"
@@ -219,18 +269,15 @@ internal class StageFilesUseCase(
                         documents = linkingPages(target.page, lineages, path),
                         createdAt = clock(),
                     )
-                    withContext(Dispatchers.IO) { store.add(upload, bytes) }
+                    copied += CopiedFile(uri, upload, bytes)
                     unused = null
-                    upload
                 } finally {
                     unused?.discard()
                 }
-                taken += name
-                created += upload
-                withContext(Dispatchers.IO) { source.onStaged(uri) }
-                onProgress(progress.copy(doneBytes = upload.size, totalBytes = upload.size))
+                onProgress(progress.copy(doneBytes = bytes.blob.size, totalBytes = bytes.blob.size))
             }
         } catch (ex: CancellationException) {
+            copied.forEach { it.bytes.discard() }
             throw ex
         } catch (ex: EmptyFileException) {
             failure = R.string.upload_empty_file
@@ -240,8 +287,22 @@ internal class StageFilesUseCase(
         } catch (ex: Exception) {
             Timber.e(ex) { "Could not stage a file" }
             failure = ex.userMessage()
-        } finally {
-            if (created.isNotEmpty()) onStaged()
+        }
+        if (!currentCoroutineContext().isActive) copied.forEach { it.bytes.discard() }
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) {
+            try {
+                add(wiki, copied, created)
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Timber.e(ex) { "Could not add a file" }
+                failure = ex.userMessage()
+            } finally {
+                // those that were not added
+                copied.drop(created.size).forEach { it.bytes.discard() }
+                if (created.isNotEmpty()) onStaged()
+            }
         }
 
         val snippets = created.map { upload ->
@@ -255,6 +316,19 @@ internal class StageFilesUseCase(
             if (image) "![$label]($destination)" + imageWidthAttribute(maxWidth, widths[name]) else "[$label]($destination)"
         }
         return StageResult(snippets, failure)
+    }
+
+    private class CopiedFile(val uri: Uri, val upload: StagedUpload, val bytes: PendingBlob)
+
+    /** @param added gets each file that was added */
+    private suspend fun add(wiki: Wiki, files: List<CopiedFile>, added: MutableList<StagedUpload>) = withContext(Dispatchers.IO) {
+        files.forEach { file ->
+            // the page can have got another id while the files were copied
+            val upload = file.upload.copy(documents = file.upload.documents.map { it.copy(id = wiki.currentIdOf(it.id)) })
+            wiki.uploads.store.add(upload, file.bytes)
+            added += upload
+            source.onStaged(file.uri)
+        }
     }
 
     private fun linkingPages(page: LinkSource?, lineages: List<CopyLineage>, path: String): List<LinkingPage> {

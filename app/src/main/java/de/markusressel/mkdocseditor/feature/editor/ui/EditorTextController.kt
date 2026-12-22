@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.editor.ui
 
+import de.markusressel.mkdocseditor.feature.editor.domain.PageInsertion
 import de.markusressel.mkdocseditor.feature.editor.domain.AuthorRuns
 import de.markusressel.mkdocseditor.feature.editor.domain.toAuthorRuns
 import de.markusressel.mkdocsrestclient.reference.AuthorshipModel
@@ -63,6 +64,9 @@ internal class EditorTextController(
     val editorState = KodeEditorState()
 
     private var document: EditableTextDocument = NoDocument
+
+    /** counts what [onEditRefused] reports */
+    private var refusedEdits = 0
 
     /**
      * The text of the current version of the document, which is the text of the editor before
@@ -480,6 +484,25 @@ internal class EditorTextController(
         replaceKeepingSelection(start, end, inserted)
     }
 
+    /** the cursor or the selection, for links that come later, see [PageInsertion] */
+    fun place(): PageInsertion.Place {
+        val selection = selection
+        return PageInsertion.Place(text, selection.min, selection.max)
+    }
+
+    /** Puts [insertion] into the text, the selection stays where it is. @return whether the document took it */
+    fun insert(insertion: PageInsertion): Boolean {
+        if (document.version == null) return false
+        return isTaken { changeTo(insertion.insertInto(text)) }
+    }
+
+    /** @return whether the document took what [edit] changes */
+    fun isTaken(edit: () -> Unit): Boolean {
+        val before = refusedEdits
+        edit()
+        return refusedEdits == before
+    }
+
     /** replaces a range of [text], the selection stays where it is in the text around it */
     private fun replaceKeepingSelection(start: Int, end: Int, inserted: String) {
         fun moved(position: Int) = when {
@@ -519,6 +542,7 @@ internal class EditorTextController(
             if (splice.removedLength > 0 && !applyingAction) linkPastedUrl(before, splice)
         } else {
             onTextReplaced()
+            refusedEdits++
             onEditRefused()
         }
     }

@@ -289,6 +289,12 @@ internal class CodeEditorScreen(
                 onDismiss = { viewModel.onUiEvent(CodeEditorViewModel.UiEvent.DismissDialog) },
             )
 
+            is CodeEditorViewModel.DialogState.DiscardKeptTexts -> DiscardKeptTextsDialog(
+                count = dialogState.texts.size,
+                onConfirm = { viewModel.onUiEvent(CodeEditorViewModel.UiEvent.DiscardKeptTextConfirmed(dialogState.texts)) },
+                onDismiss = { viewModel.onUiEvent(CodeEditorViewModel.UiEvent.DismissDialog) },
+            )
+
             is CodeEditorViewModel.DialogState.PageReferencesPanel -> if (tree != null && documentId != null) {
                 PageReferencesDialog(
                     tree = tree!!,

@@ -3,7 +3,6 @@ package de.markusressel.mkdocseditor.feature.editor.ui.compose
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FloatingActionButton
 import de.markusressel.kodeeditor.library.compose.layout.KodeEditorLayout
 import de.markusressel.kodeeditor.library.compose.reveal.KodeEditorReveal
@@ -64,7 +63,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.colorResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -790,7 +788,7 @@ private fun EditorBanners(uiState: CodeEditorViewModel.UiState, onUiEvent: (Code
             onAction = { onUiEvent(CodeEditorViewModel.UiEvent.RetryOpeningClicked) },
         )
     }
-    if (uiState.keptTextCount > 0) KeptTextBanner(uiState.keptTextCount, uiState.isKeptOfDamagedCopy, uiState.keptTypedAt, onUiEvent)
+    if (uiState.hasKeptText) KeptTextBanner(uiState.isKeptOfDamagedCopy, uiState.keptTypedAt, onUiEvent)
 }
 
 /** the server refused the page or deleted it, so the user decides what happens to the text */
@@ -826,8 +824,7 @@ private fun LocalPageBanner(uiState: CodeEditorViewModel.UiState, onUiEvent: (Co
 
 /** the device keeps a text of the user that had to give way to the one of the server, see [DocumentSession.State.hasKeptText] */
 @Composable
-private fun KeptTextBanner(count: Int, ofDamagedCopy: Boolean, typedAt: Long?, onUiEvent: (CodeEditorViewModel.UiEvent) -> Unit) {
-    var confirmDiscard by remember { mutableStateOf(false) }
+private fun KeptTextBanner(ofDamagedCopy: Boolean, typedAt: Long?, onUiEvent: (CodeEditorViewModel.UiEvent) -> Unit) {
     EditorBanner(
         text = when {
             typedAt != null -> stringResource(
@@ -840,23 +837,8 @@ private fun KeptTextBanner(count: Int, ofDamagedCopy: Boolean, typedAt: Long?, o
         action = stringResource(R.string.kept_text_show),
         onAction = { onUiEvent(CodeEditorViewModel.UiEvent.ShowKeptTextClicked) },
         secondAction = stringResource(R.string.kept_text_discard),
-        onSecondAction = { confirmDiscard = true },
+        onSecondAction = { onUiEvent(CodeEditorViewModel.UiEvent.DiscardKeptTextClicked) },
     )
-    if (confirmDiscard) {
-        AlertDialog(
-            onDismissRequest = { confirmDiscard = false },
-            text = { Text(pluralStringResource(R.plurals.kept_text_discard_question, count, count)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDiscard = false
-                    onUiEvent(CodeEditorViewModel.UiEvent.DiscardKeptTextConfirmed)
-                }) { Text(stringResource(R.string.kept_text_discard)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDiscard = false }) { Text(stringResource(android.R.string.cancel)) }
-            },
-        )
-    }
 }
 
 /**
