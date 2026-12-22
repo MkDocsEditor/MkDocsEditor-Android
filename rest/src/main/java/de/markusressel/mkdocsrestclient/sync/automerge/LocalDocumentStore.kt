@@ -210,8 +210,11 @@ fun LocalDocumentStore.textOrNull(documentId: String): String? = try {
 /** @return this text with lines that end with `\n` only: the server takes no page with a `\r` */
 fun String.withLineFeeds(): String = if ('\r' in this) replace("\r\n", "\n").replace('\r', '\n') else this
 
-/** @return the copy of a page created on this device, see [LocalDocumentStore.create] */
-fun newStoredPage(documentId: String, text: String, origin: String?): StoredDocument {
+/**
+ * @param lastEditAt when the user wrote [text], see [StoredDocument.lastEditAt]
+ * @return the copy of a page created on this device, see [LocalDocumentStore.create]
+ */
+fun newStoredPage(documentId: String, text: String, origin: String?, lastEditAt: Long? = null): StoredDocument {
     val actorId = randomActorId(SecureRandom())
     return AutomergeTextDocument.create(text.withLineFeeds(), actorId.hexToBytes()).use { document ->
         StoredDocument(
@@ -221,6 +224,7 @@ fun newStoredPage(documentId: String, text: String, origin: String?): StoredDocu
             serverHeads = emptyList(),
             heads = document.headsHex,
             origin = origin,
+            lastEditAt = lastEditAt,
         )
     }
 }

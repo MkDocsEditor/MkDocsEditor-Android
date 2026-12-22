@@ -37,6 +37,7 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.isMissingFolder
 import de.markusressel.mkdocseditor.feature.uploads.domain.localState
 import de.markusressel.mkdocseditor.feature.uploads.domain.needsAttention
 import de.markusressel.mkdocseditor.feature.uploads.domain.showsOnUploads
+import de.markusressel.mkdocsrestclient.reservation.ReservationItemModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import de.markusressel.mkdocsrestclient.reservation.ReservationResultModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
@@ -1123,6 +1124,102 @@ class LocalPagesTest {
         assertEquals(listOf(again to actor), linksSent().map { it.first to it.second })
         assertEquals("photo", api.registrations.last().single().reservationId)
         assertFalse(local.hasWaiting())
+    }
+
+    /** the photo is done under another name while "beet", which links to it, waits for the user */
+    private fun photoIsDoneWhileBeetWaits() {
+        writeUnsent("beet", "![mint](minze.jpg)")
+        stagePhoto()
+        rebased("beet", "![mint](minze.jpg)")
+        now += 1_000
+        local.storeTree(tree(folder = null), requestedAt = now)
+        api.register = { if (it.type == ReservationItemModel.TYPE_RESOURCE) fileDone(it.reservationId, "garten/minze-2.jpg") else done(it.reservationId, it.path) }
+        registerFiles()
+        assertEquals(listOf("beet"), sentItems.ofOwner(anna).single().waiting.map { it.id })
+        api.registrations.clear()
+        now += 1_000
+    }
+
+    private fun photoLinksSent() = api.registrations.flatten().filter { it.reservationId == "photo" }.flatMap { it.documents.orEmpty() }.map { it.id }
+
+    @Test
+    fun `a link typed after the file was done is left alone when the page gets a new id`() {
+        photoIsDoneWhileBeetWaits()
+        type("beet", "![mint](minze.jpg) ![of Ben, typed later](minze.jpg)")
+
+        local.retry("beet")
+        local.renew("beet")
+        registerFiles()
+        registerFiles()
+
+        assertEquals(emptyList(), photoLinksSent())
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `a link typed after the page got its new id is left alone too`() {
+        photoIsDoneWhileBeetWaits()
+        local.retry("beet")
+        val again = local.renew("beet")
+        type(again, "![mint](minze.jpg) ![of Ben, typed later](minze.jpg)")
+
+        registerFiles()
+        registerFiles()
+
+        assertEquals(emptyList(), photoLinksSent())
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `a link typed after the file was done is left alone when someone restores the page`() {
+        photoIsDoneWhileBeetWaits()
+        type("beet", "![mint](minze.jpg) ![of Ben, typed later](minze.jpg)")
+
+        now += 1_000
+        local.storeTree(tree(), requestedAt = now)
+        registerFiles()
+
+        assertEquals(emptyList(), photoLinksSent())
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `a page that someone restores sends its links when nothing was typed since`() {
+        photoIsDoneWhileBeetWaits()
+
+        now += 1_000
+        local.storeTree(tree(), requestedAt = now)
+        registerFiles()
+
+        assertEquals(listOf("beet"), photoLinksSent())
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `after the clock was set back, the links that waited are left alone`() {
+        photoIsDoneWhileBeetWaits()
+        local.storeTree(tree(), requestedAt = now)
+        now = 500
+        type("beet", "![mint](minze.jpg) ![of Ben, typed later](minze.jpg)")
+
+        registerFiles()
+
+        assertEquals(emptyList(), photoLinksSent())
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `when the server refuses the links of one page, those of another still wait`() {
+        photoIsDoneWhileBeetWaits()
+        writeUnsent("home", "![mint](garten/minze.jpg)")
+        sentItems.update("photo") { it.copy(doneAt = now) }
+        rebased("home", "![mint](garten/minze.jpg)")
+        api.register = { rejected(it.reservationId, ReservationReason.FORBIDDEN) }
+
+        registerFiles()
+
+        assertEquals(listOf("home"), photoLinksSent())
+        assertEquals(listOf("beet"), sentItems.ofOwner(anna).single().waiting.map { it.id })
     }
 
     @Test
