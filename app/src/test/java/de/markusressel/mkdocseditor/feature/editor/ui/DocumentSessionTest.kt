@@ -221,6 +221,7 @@ class DocumentSessionTest {
         override fun observe(id: String) = pages.map { it[id] }.distinctUntilChanged()
 
         val typed = mutableListOf<String?>()
+        val shown = mutableListOf<String?>()
         var unreadable: (String) -> UnreadableCopy = { UnreadableCopy.Readable }
 
         /** the texts stored besides the copies */
@@ -235,8 +236,9 @@ class DocumentSessionTest {
             stored += id to text
         }
 
-        override suspend fun renew(id: String, typed: String?): String {
+        override suspend fun renew(id: String, typed: String?, shown: String?): String {
             calls += "renew $id"
+            this.shown += shown
             this.typed += typed
             current[id]?.let { return it }
             if (renewalFails) throw java.io.IOException("disk full")
@@ -1010,6 +1012,7 @@ class DocumentSessionTest {
         assertTrue(before.shutDown)
         assertEquals("page-new", f.session.documentId.value)
         assertEquals(listOf<String?>("my text, typed"), f.environment.localPages.typed)
+        assertEquals(listOf<String?>("my text, typed"), f.environment.localPages.shown)
         assertEquals(0, f.host.discarded)
     }
 
@@ -1363,6 +1366,17 @@ class DocumentSessionTest {
         advanceTimeBy(COPY_READ_TIME_MS)
         assertEquals("page" to "my text, typed", f.environment.localPages.stored.first())
         assertEquals(2, f.environment.documents.size)
+    }
+
+    @Test
+    fun `an unreadable page goes on with the text the editor shows`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.put(localPage("page", PageState.Rejected, LocalPages.REASON_UNREADABLE))
+        f.open()
+        f.environment.localPages.put(localPage("page", PageState.Rejected, ReservationReason.ID_EXISTS))
+        advanceUntilIdle()
+        assertEquals(listOf<String?>(null), f.environment.localPages.typed)
+        assertEquals(listOf<String?>("my text"), f.environment.localPages.shown)
     }
 
     @Test

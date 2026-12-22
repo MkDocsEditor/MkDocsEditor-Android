@@ -706,12 +706,13 @@ internal class DocumentSession(
     private fun renew(documentId: String, wiki: DocumentWiki) {
         if (leavingDocument || renewalFailedOf == documentId) return
         if (!persist()) return onRenewalFailed(documentId)
-        val typed = text.text.takeIf { localCopyAvailable.value && it != openedText }
+        val shown = text.text.takeIf { localCopyAvailable.value }
+        val typed = shown?.takeIf { it != openedText }
         leaveDocument()
         // not in [localPageJob]: opening the new id ends that one
         scope.launch {
             try {
-                _documentId.value = wiki.localPages.renew(documentId, typed)
+                _documentId.value = wiki.localPages.renew(documentId, typed, shown)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

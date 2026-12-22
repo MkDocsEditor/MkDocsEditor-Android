@@ -1359,6 +1359,21 @@ class LocalPagesTest {
     }
 
     @Test
+    fun `an unreadable page goes on with the text its editor shows, and there is nothing to tell`() {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        records.update(page) { it.copy(sent = true) }
+        damage(page)
+        local.onUnreadable(page)
+        local.retry(page)
+
+        val renewed = local.renew(page, typed = null, shown = "what the\r\neditor shows")
+
+        assertEquals("what the\neditor shows", textOf(renewed))
+        assertFalse(local.get(renewed)!!.earlierTextNotice)
+        assertEquals(1, files.backups().size)
+    }
+
+    @Test
     fun `the text of a page that is gone or has another id is not stored again`() {
         val page = local.create(PageKind.Page, "minze", "s-garten")
         local.reject(page, ReservationReason.ID_EXISTS, null)

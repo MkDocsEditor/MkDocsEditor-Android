@@ -66,9 +66,10 @@ internal interface LocalPageRecords {
 
     /**
      * @param typed what the editor showed when it closed the copy, see [LocalPages.renew]
+     * @param shown the text of the copy the editor had, see [LocalPages.renew]
      * @return the new id
      */
-    suspend fun renew(id: String, typed: String?): String
+    suspend fun renew(id: String, typed: String?, shown: String?): String
 
     /** The copy of the page could not be read, see [LocalPages.onUnreadable] */
     suspend fun onUnreadable(id: String): UnreadableCopy
@@ -144,8 +145,8 @@ internal class OwnLocalPages @Inject constructor(
 
         override fun observe(id: String) = local.observe(id).flowOn(Dispatchers.IO)
 
-        override suspend fun renew(id: String, typed: String?): String {
-            val newId = withContext(NonCancellable + Dispatchers.IO) { local.renew(id, typed) }
+        override suspend fun renew(id: String, typed: String?, shown: String?): String {
+            val newId = withContext(NonCancellable + Dispatchers.IO) { local.renew(id, typed, shown) }
             scheduler.sendNow()
             return newId
         }

@@ -678,10 +678,11 @@ internal class LocalPages(
      *
      * @param typed the text of an editor that has the page open. When the page got its new id while it opened, the text
      * goes there: a copy under the old id is not stored any more.
+     * @param shown the text of the copy that an editor had in memory, for a copy that can't be read any more
      * @return the new id, also when it got one already
      * @throws Exception when it could not be stored, or the copy can't be read now
      */
-    fun renew(id: String, typed: String? = null): String {
+    fun renew(id: String, typed: String? = null, shown: String? = null): String {
         synchronized(lock) {
             val old = get(id)?.takeIf { it.needsNewId }
                 ?: return currentIdOf(id).also { if (it != id && typed != null) takeText(it, typed) }
@@ -697,7 +698,7 @@ internal class LocalPages(
                 }
                 return id2
             }
-            val readable = readableTextForNewId(old)
+            val readable = readableTextForNewId(old, mayFail = shown != null) ?: shown?.withLineFeeds()
             val text = readable ?: storedTextOf(old).withLineFeeds()
             val copy = newStoredPage(id2, text, owner.origin)
             records.inTransaction {
@@ -716,14 +717,17 @@ internal class LocalPages(
         }
     }
 
-    /** @return null when there is no copy, or one that stays unreadable: then the stored text has to do */
-    private fun readableTextForNewId(page: StagedPage): String? {
+    /**
+     * @param mayFail there is another text that is as good
+     * @return null when there is no copy, or one that stays unreadable: then the stored text has to do
+     */
+    private fun readableTextForNewId(page: StagedPage, mayFail: Boolean): String? {
         if (!copies.contains(page.id)) return null
         return try {
             textOf(readCopy(page.id)).withLineFeeds()
         } catch (e: Exception) {
-            if (!countUnreadable(page.id)) throw e
-            Timber.e(e) { "The copy of ${page.path} stays unreadable, it goes on with the stored text" }
+            if (!mayFail && !countUnreadable(page.id)) throw e
+            Timber.e(e) { "The copy of ${page.path} can't be read, it goes on with another text" }
             null
         }
     }
