@@ -3,6 +3,7 @@ package de.markusressel.mkdocseditor.feature.main
 import android.app.Application
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -16,6 +17,7 @@ import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.navigator.CurrentScreen
 import cafe.adriel.voyager.navigator.Navigator
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WikiSelection
+import de.markusressel.mkdocseditor.feature.editor.ui.compose.CodeEditorScreen
 import de.markusressel.mkdocseditor.feature.main.data.CloseLeftPages
 import de.markusressel.mkdocseditor.feature.main.data.WikiPage
 import de.markusressel.mkdocseditor.feature.main.data.WikiPages
@@ -191,6 +193,96 @@ class CloseLeftPagesTest {
         assertEquals(listOf<String?>(ROOT, "one"), stack())
     }
 
+    private fun editor(wiki: WikiRef = wiki()) = CodeEditorScreen(INDEX).also { it.wiki = wiki }
+
+    private fun keep(editor: CodeEditorScreen) = pages.opened(editor.key, editor.wiki!!, object : WikiPages.Unsaved {
+        override val title = INDEX
+        override fun leave() = false
+    })
+
+    /**
+     * real editors; what is on top shows the wiki it is of, as an editor needs Hilt to be shown
+     *
+     * @param linked the page of a link that waits for the tab
+     */
+    @Composable
+    private fun Editors(vararg editors: CodeEditorScreen, linked: CodeEditorScreen? = null) {
+        Navigator(listOf(TestScreen(ROOT)) + editors) {
+            navigator = it
+            LaunchedEffect(linked) { linked?.let(it::push) }
+            CloseLeftPages(it, pages) { ShownWiki(it) }
+        }
+    }
+
+    @Composable
+    private fun ShownWiki(navigator: Navigator) = Text("wiki " + (navigator.lastItem as? CodeEditorScreen)?.wiki?.scope)
+
+    private fun assertStack(vararg editors: CodeEditorScreen) =
+        assertEquals(editors.map { it.key }, composeRule.runOnIdle { navigator.items.drop(1).map { it.key } })
+
+    /** a link to a page of [scope] with the same id as the one that is open */
+    private fun openLinkTo(scope: String) = composeRule.runOnIdle {
+        selected.value = WikiSelection(scope, selected.value.switches + 1)
+        editor().also { navigator.push(it) }
+    }
+
+    /** Regression: the ids come from the path, so the start page of each wiki has the same one, and both closed */
+    @Test
+    fun `a link to the page with the same id in another wiki shows that page`() {
+        composeRule.setContent { Editors(editor()) }
+        composeRule.onNodeWithText("wiki a").assertIsDisplayed()
+
+        val linked = openLinkTo("b")
+
+        assertStack(linked)
+        composeRule.onNodeWithText("wiki b").assertIsDisplayed()
+    }
+
+    @Test
+    fun `a link to the page with the same id in another wiki shows that page once its tab is shown`() {
+        var visible by mutableStateOf(true)
+        var linked by mutableStateOf<CodeEditorScreen?>(null)
+        composeRule.setContent {
+            val tabs = rememberSaveableStateHolder()
+            if (visible) tabs.SaveableStateProvider("tab") { Editors(editor(), linked = linked) }
+        }
+        composeRule.onNodeWithText("wiki a").assertIsDisplayed()
+        composeRule.runOnIdle { visible = false }
+        select("b")
+        composeRule.runOnIdle {
+            linked = editor()
+            visible = true
+        }
+
+        assertStack(linked!!)
+        composeRule.onNodeWithText("wiki b").assertIsDisplayed()
+    }
+
+    /** Regression: the text that could not be written was lost with the other editor of its page */
+    @Test
+    fun `of two editors of the same page, the one whose text can't be written stays`() {
+        val kept = editor()
+        keep(kept)
+        composeRule.setContent { Editors(kept, editor()) }
+
+        select("b")
+
+        assertStack(kept)
+    }
+
+    @Test
+    fun `a link shows its page on top of an editor of the same id that had to stay`() {
+        val kept = editor()
+        keep(kept)
+        composeRule.setContent { Editors(kept) }
+        composeRule.onNodeWithText("wiki a").assertIsDisplayed()
+
+        val linked = openLinkTo("b")
+
+        assertStack(kept, linked)
+        composeRule.onNodeWithText("wiki b").assertIsDisplayed()
+    }
+
     private data class TestScreen(val name: String) : Screen {
         @Composable
         override fun Content() = Text(name)
@@ -209,6 +301,7 @@ class CloseLeftPagesTest {
 
     private companion object {
         const val ROOT = "root"
+        const val INDEX = "index"
         val shownPages = mutableListOf<String>()
     }
 }

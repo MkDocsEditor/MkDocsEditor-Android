@@ -456,7 +456,7 @@ internal class CodeEditorViewModel @Inject constructor(
         launch {
             combine(pendingQrKey.request, session.documentId) { request, documentId ->
                 request?.takeIf { it.documentId == documentId }
-            }.filterNotNull().collect { if (pendingQrKey.take(it)) showQrCodes(suggested = it.key) }
+            }.filterNotNull().collect { if (!uiState.value.keptOfOtherWiki && pendingQrKey.take(it)) showQrCodes(suggested = it.key) }
         }
 
         launch {
@@ -1146,7 +1146,17 @@ internal class CodeEditorViewModel @Inject constructor(
     internal suspend fun onShown(key: ScreenKey): WikiRef? {
         val wiki = session.awaitWiki().bound?.ref ?: return null
         wikiPages.opened(key, wiki, this)
+        // the screen comes back each time its tab is shown
+        if (keptWatch == null) keptWatch = launch { wikiPages.keptOfOther(key, wiki).collect(::onKeptOfOtherWiki) }
         return wiki
+    }
+
+    private var keptWatch: Job? = null
+
+    /** what is open already goes too, see [UiState.keptOfOtherWiki] */
+    private fun onKeptOfOtherWiki(keptOfOther: Boolean) = _uiState.update { old ->
+        if (!keptOfOther) old.copy(keptOfOtherWiki = false)
+        else old.copy(keptOfOtherWiki = true, itemDialog = null, currentDialogState = old.currentDialogState.takeIf { it !is DialogState.QrCodes })
     }
 
     override val title: String get() = uiState.value.shownTitle
@@ -1739,6 +1749,12 @@ internal class CodeEditorViewModel @Inject constructor(
         val hasKeptText: Boolean = false,
         /** see [DocumentSession.State.notLoadable] */
         val isNotLoadable: Boolean = false,
+
+        /**
+         * The page is of a wiki the user left, and only open because its text could not be written. What acts on the
+         * selected wiki, or shows links of it, is not offered: another page there can have the same id.
+         */
+        val keptOfOtherWiki: Boolean = false,
 
         /** whether the server has QR codes, see [QrCodesSupport] */
         val qrCodesAvailable: Boolean = false,

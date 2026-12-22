@@ -23,6 +23,8 @@ import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.ServerEv
 import de.markusressel.mkdocseditor.feature.common.ui.compose.topbar.TopAppBarAction
 import de.markusressel.mkdocseditor.feature.auth.common.domain.ObserveProfileBadgeUseCase
 import de.markusressel.mkdocseditor.feature.avatar.data.ProfileBadge
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WikiScope
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WikiSelection
 import de.markusressel.mkdocseditor.feature.dashboard.data.DashboardStore
 import de.markusressel.mkdocseditor.feature.dashboard.data.FeedFilterStore
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FamilyPinPermission
@@ -71,6 +73,7 @@ import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.util.Date
 import javax.inject.Inject
+import kotlinx.coroutines.flow.combine
 
 /**
  * The start page: the home page of the wiki, the pinned pages and what changed lately. It shows what is stored at once
@@ -91,6 +94,7 @@ internal class DashboardViewModel @Inject constructor(
     private val familyPinPermission: FamilyPinPermission,
     private val wikiTreeHolder: WikiTreeHolder,
     private val boundWikis: BoundWikis,
+    private val wikiScope: WikiScope,
     private val externalLinkOpener: ExternalLinkOpener,
     private val mainNavigationRequests: MainNavigationRequests,
     private val notificationPermission: NotificationPermission,
@@ -127,16 +131,21 @@ internal class DashboardViewModel @Inject constructor(
             }
         }
         launch {
-            getCurrentBackendConfigFlowUseCase().distinctUntilChanged { old, new -> old?.id == new?.id }.collect { config ->
+            // another account on the same server is another wiki too: it may not see all of what the one before saw. The
+            // server is there for the first one that is set up, and for one that is removed.
+            val servers = getCurrentBackendConfigFlowUseCase().map { it?.id }
+            combine(servers, wikiScope.selection, ::Pair).distinctUntilChanged().collectLatest {
                 olderFeed?.cancel()
+                wikiTreeHolder.clear()
                 _uiState.value = UiState(
-                    lastSync = config?.let { syncStatusStore.lastSync(it.id) },
                     feedFilters = uiState.value.feedFilters,
                     // have their own flows, which follow the backend too
                     profileBadge = uiState.value.profileBadge,
                     uploads = uiState.value.uploads,
                 )
-                config ?: return@collect
+                // not the server of the flow, which can come after the selection
+                val config = boundWikis.current()?.backend ?: return@collectLatest
+                _uiState.update { it.copy(lastSync = syncStatusStore.lastSync(config.id)) }
                 showStored(config)
                 refreshAll()
             }
@@ -198,6 +207,11 @@ internal class DashboardViewModel @Inject constructor(
         refreshes.collect { refresh -> refresh() }
     }
 
+    /** an answer for the wiki the user left meanwhile changes nothing: the dashboard started over for the selected one */
+    private fun updateFor(wiki: WikiSelection, change: (UiState) -> UiState) {
+        if (wikiScope.selection.value == wiki) _uiState.update(change)
+    }
+
     private suspend fun showStored(config: BackendConfig) {
         val snapshot = withContext(Dispatchers.IO) { dashboardStore.load(config.id, username(config)) }
         snapshot?.let { show(it.pins, it.feed.entries, it.feed.next) }
@@ -206,13 +220,14 @@ internal class DashboardViewModel @Inject constructor(
     }
 
     private suspend fun showStoredHomePage(tree: WikiTree) {
+        val selected = wikiScope.selection.value
         val page = tree.homePage()
         if (page == null) {
-            _uiState.update { it.copy(homePage = HomePageState.Missing) }
+            updateFor(selected) { it.copy(homePage = HomePageState.Missing) }
             return
         }
         val text = loadHomePageUseCase.stored(page)
-        _uiState.update { old ->
+        updateFor(selected) { old ->
             // a newer text from the server stays
             if (old.homePage is HomePageState.Shown && old.homePage.documentId == page.id && old.homePage.fresh) old
             else old.copy(homePage = text?.let { HomePageState.Shown(page.id, it, fresh = false) } ?: HomePageState.Unavailable(page.id))
@@ -223,7 +238,7 @@ internal class DashboardViewModel @Inject constructor(
         _uiState.update { it.copy(loading = userAsked) }
         coroutineScope {
             // once per connection, not with every change of the pins
-            launch { showFamilyPinPermission(familyPinPermission.refresh()) }
+            launch { refreshFamilyPinPermission() }
             refreshDashboard()
             refreshHomePage()
         }
@@ -240,6 +255,7 @@ internal class DashboardViewModel @Inject constructor(
     }
 
     private suspend fun refreshDashboard() {
+        val selected = wikiScope.selection.value
         // the answer is stored for the server and account that were asked, see [BoundWiki]
         val wiki = boundWikis.current() ?: return
         val config = wiki.backend
@@ -251,10 +267,10 @@ internal class DashboardViewModel @Inject constructor(
             throw e
         } catch (e: Exception) {
             Timber.w(e, "Could not load the dashboard")
-            _uiState.update { it.copy(lastSyncFailed = true) }
+            updateFor(selected) { it.copy(lastSyncFailed = true) }
             return
         }
-        if (!wiki.isSelected() || username(config) != account) return
+        if (wikiScope.selection.value != selected || !wiki.isSelected() || username(config) != account) return
         // the user changed the filters meanwhile, and the refresh for them shows its answer
         if (uiState.value.feedFilters != filters) return
         olderFeed?.cancel()
@@ -275,18 +291,20 @@ internal class DashboardViewModel @Inject constructor(
     }
 
     private suspend fun refreshHomePage() {
+        val selected = wikiScope.selection.value
         val tree = wikiTreeHolder.refresh() ?: return
         val page = tree.homePage()
         if (page == null) {
-            _uiState.update { it.copy(homePage = HomePageState.Missing) }
+            updateFor(selected) { it.copy(homePage = HomePageState.Missing) }
             return
         }
         val text = loadHomePageUseCase.fresh(page)
         if (text == null) {
-            showStoredHomePage(tree)
+            // the one selected now loads its own
+            if (wikiScope.selection.value == selected) showStoredHomePage(tree)
             return
         }
-        _uiState.update { it.copy(homePage = HomePageState.Shown(page.id, text, fresh = true)) }
+        updateFor(selected) { it.copy(homePage = HomePageState.Shown(page.id, text, fresh = true)) }
     }
 
     private fun show(pins: PinsModel, feed: List<FeedEntryModel>, next: String?) = _uiState.update {
@@ -339,6 +357,7 @@ internal class DashboardViewModel @Inject constructor(
     }
 
     private suspend fun unpin(scope: PinScope, pin: PinModel) {
+        val selected = wikiScope.selection.value
         val outcome = try {
             setPinUseCase(scope, pin.documentId, pinned = false)
         } catch (e: CancellationException) {
@@ -349,13 +368,19 @@ internal class DashboardViewModel @Inject constructor(
             return
         }
         when (outcome) {
-            is PinOutcome.Changed -> _uiState.update { it.copy(familyPins = outcome.pins.family, personalPins = outcome.pins.personal) }
+            is PinOutcome.Changed -> updateFor(selected) { it.copy(familyPins = outcome.pins.family, personalPins = outcome.pins.personal) }
             PinOutcome.Forbidden -> {
                 _events.send(DashboardEvent.Toast(context.getString(R.string.pin_for_everyone_forbidden)))
                 // the role changed since it was stored, or was not known
-                showFamilyPinPermission(familyPinPermission.refresh())
+                refreshFamilyPinPermission()
             }
         }
+    }
+
+    private suspend fun refreshFamilyPinPermission() {
+        val selected = wikiScope.selection.value
+        val allowed = familyPinPermission.refresh()
+        if (wikiScope.selection.value == selected) showFamilyPinPermission(allowed)
     }
 
     /** an unknown role keeps the buttons, and the server decides */

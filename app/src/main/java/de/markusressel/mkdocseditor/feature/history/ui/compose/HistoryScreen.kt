@@ -20,6 +20,7 @@ import de.markusressel.mkdocseditor.feature.main.data.MainNavigationRequests
 import de.markusressel.mkdocseditor.feature.main.data.WikiPage
 import de.markusressel.mkdocseditor.feature.main.data.editorOf
 import de.markusressel.mkdocseditor.feature.main.data.rememberMainNavigationRequests
+import de.markusressel.mkdocseditor.feature.main.data.rememberWikiPages
 import de.markusressel.mkdocseditor.feature.uploads.domain.WikiRef
 
 /**
@@ -45,6 +46,7 @@ data class HistoryScreen(
         val navigator = LocalNavigator.currentOrThrow
         val context = LocalContext.current
         val requests = rememberMainNavigationRequests()
+        val wikiPages = rememberWikiPages()
         val viewModel = getViewModel<HistoryViewModel>()
         val uiState by viewModel.uiState.collectAsState()
 
@@ -57,7 +59,7 @@ data class HistoryScreen(
                 when (event) {
                     is HistoryEvent.OpenInEditor -> {
                         // the history usually opens from the editor of the document, which takes the change
-                        val open = navigator.items.editorOf(documentId, wiki?.backendId)
+                        val open = navigator.items.editorOf(documentId, wikiPages)
                         if (open != null) {
                             navigator.popUntil { it === open }
                             requests.handChange(MainNavigationRequests.EditorChange(open.key, event.change))

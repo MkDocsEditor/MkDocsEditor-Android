@@ -34,12 +34,17 @@ internal fun CloseLeftPages(navigator: Navigator, pages: WikiPages = rememberWik
         // some may stay now
         val left = navigator.items.leftPages(pages, otherWiki = shownScope != selected.scope)
         shownScope = selected.scope
-        if (left.isNotEmpty()) navigator.replaceAll(navigator.items - left.toSet())
+        if (left.isNotEmpty()) navigator.replaceAll(navigator.items.filter { screen -> left.none { it === screen } })
     }
-    if (navigator.lastItem !in leaving) content()
+    val shown = navigator.lastItem
+    if (leaving.none { it === shown }) content()
 }
 
-/** @param otherWiki whether the screens were opened in another wiki than the selected one */
+/**
+ * Compare the result by identity: wikis share the ids of pages, and a page can be open twice.
+ *
+ * @param otherWiki whether the screens were opened in another wiki than the selected one
+ */
 private fun List<Screen>.leftPages(pages: WikiPages, otherWiki: Boolean): List<Screen> {
     var aboveLeftPage = false
     return filter { screen ->

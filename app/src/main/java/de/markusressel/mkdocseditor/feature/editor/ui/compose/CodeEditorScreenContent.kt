@@ -493,6 +493,8 @@ internal fun editorTopBarActions(
     widthDp: Int,
 ): List<TopAppBarAction.CodeEditor> {
     val wide = widthDp >= WIDE_TOP_BAR_DP
+    val ofSelectedWiki = !uiState.keptOfOtherWiki
+    val pageFeedAudience = uiState.pageFeedAudience.takeIf { ofSelectedWiki }
     val editorShown = uiState.editorShown
     val connection = uiState.connectionIndicator?.let { TopAppBarAction.CodeEditor.ConnectionAction(it) }
     val users = (uiState.remotePeers + uiState.ghosts.map { it.asPeer() }).takeIf { it.isNotEmpty() }
@@ -503,29 +505,29 @@ internal fun editorTopBarActions(
     // the settings change only the editor
     val viewSettings = TopAppBarAction.CodeEditor.ViewSettingsAction.takeIf { editorShown }
     // the menu button and the view settings come along
-    val actionsWithView = listOfNotNull(connection, uiState.pageFeedAudience, users, references, mode).size + 2
+    val actionsWithView = listOfNotNull(connection, pageFeedAudience, users, references, mode).size + 2
     val viewInBar = wide || widthDp - TOP_BAR_RESERVED_DP - actionsWithView * TOP_BAR_ACTION_DP >= MIN_TITLE_DP
 
     val menu = withoutStrayDividers(
         listOfNotNull(
             viewSettings.takeIf { !viewInBar },
             TopAppBarAction.CodeEditor.PageReferencesAction.takeIf { !wide },
-            TopAppBarAction.CodeEditor.HistoryAction.takeIf { uiState.historyAvailable },
+            TopAppBarAction.CodeEditor.HistoryAction.takeIf { uiState.historyAvailable && ofSelectedWiki },
             TopAppBarAction.CodeEditor.UploadsAction.takeIf { uiState.uploads != null },
             TopAppBarAction.CodeEditor.MenuDivider,
-            TopAppBarAction.CodeEditor.ShareLinkAction,
+            TopAppBarAction.CodeEditor.ShareLinkAction.takeIf { ofSelectedWiki },
             // works offline, from the copy on the device
             TopAppBarAction.CodeEditor.PrintAction.takeIf { !uiState.isNoOfflineVersionVisible },
-            TopAppBarAction.CodeEditor.QrCodesAction.takeIf { uiState.qrCodesAvailable },
+            TopAppBarAction.CodeEditor.QrCodesAction.takeIf { uiState.qrCodesAvailable && ofSelectedWiki },
             TopAppBarAction.CodeEditor.MenuDivider,
-            TopAppBarAction.CodeEditor.RenameAction,
-            TopAppBarAction.CodeEditor.MoveAction,
-            TopAppBarAction.CodeEditor.PinAction,
-            TopAppBarAction.CodeEditor.FeedAudienceAction.takeIf { uiState.feedAudienceAvailable },
-            TopAppBarAction.CodeEditor.DeleteAction,
+            TopAppBarAction.CodeEditor.RenameAction.takeIf { ofSelectedWiki },
+            TopAppBarAction.CodeEditor.MoveAction.takeIf { ofSelectedWiki },
+            TopAppBarAction.CodeEditor.PinAction.takeIf { ofSelectedWiki },
+            TopAppBarAction.CodeEditor.FeedAudienceAction.takeIf { uiState.feedAudienceAvailable && ofSelectedWiki },
+            TopAppBarAction.CodeEditor.DeleteAction.takeIf { ofSelectedWiki },
         )
     )
-    val audience = uiState.pageFeedAudience?.let { TopAppBarAction.CodeEditor.FeedAudienceIndicatorAction(it, uiState.feedAccounts) }
+    val audience = pageFeedAudience?.let { TopAppBarAction.CodeEditor.FeedAudienceIndicatorAction(it, uiState.feedAccounts) }
     return listOfNotNull(
         connection,
         audience,

@@ -49,7 +49,11 @@ import de.markusressel.mkdocseditor.feature.qr.ui.compose.PageQrCodesDialog
 import de.markusressel.mkdocseditor.feature.uploads.domain.WikiRef
 import de.markusressel.mkdocseditor.feature.uploads.ui.compose.UploadsScreen
 
-internal data class CodeEditorScreen(
+/**
+ * Not a data class, like the page of a file: two editors with the same id are two screens, as wikis share ids and a page
+ * can be open twice. The navigator would go on showing the first one.
+ */
+internal class CodeEditorScreen(
     val documentId: String,
     /** opened through a join link, see [CodeEditorViewModel.onOpenedByJoinLink] */
     private val joinLink: Boolean = false,

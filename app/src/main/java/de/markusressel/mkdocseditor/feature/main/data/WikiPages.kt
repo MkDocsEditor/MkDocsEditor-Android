@@ -16,6 +16,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /** A screen with something of one wiki: it closes when the user selects another one, see [CloseLeftPages] */
 internal interface WikiPage {
@@ -107,6 +110,18 @@ internal class WikiPages(
 
     /** whether the screen [key] with a page of [wiki] has to go; null for a page that was not shown yet */
     fun closes(key: ScreenKey, wiki: WikiRef?): Boolean = wiki != null && key !in kept.value && isLeft(wiki)
+
+    /**
+     * Whether something of the selected wiki can go to the screen [key] with a page of [wiki]. Not to a page that is about
+     * to close, and not to one that only stays open because its text could not be written. A screen that does not know its
+     * wiki yet was not shown yet, and opens in the selected one.
+     */
+    fun belongsToSelected(key: ScreenKey, wiki: WikiRef?): Boolean =
+        wiki == null || (wiki.scope == selected.value.scope && !closes(key, wiki))
+
+    /** whether the screen [key] with a page of [wiki] stays open while another wiki is selected, see [kept] */
+    fun keptOfOther(key: ScreenKey, wiki: WikiRef): Flow<Boolean> =
+        combine(kept, selected) { kept, selected -> key in kept && wiki.scope != selected.scope }.distinctUntilChanged()
 
     private fun isLeft(wiki: WikiRef): Boolean = wiki.isLeft(selected.value)
 }

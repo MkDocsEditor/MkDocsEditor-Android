@@ -13,6 +13,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class WikiPagesTest {
@@ -111,6 +112,19 @@ class WikiPagesTest {
 
         assertEquals(0, page.left)
         assertFalse(pages.closes("1", wiki))
+    }
+
+    @Test
+    fun `a page is only one of another wiki while it stays open there`() = test {
+        val wiki = selectedWiki()
+        Page("Garden", storable = false).also { pages.opened("1", wiki, it) }
+        val states = mutableListOf<Boolean>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { pages.keptOfOther("1", wiki).collect { states += it } }
+
+        select("b")
+        select("a")
+
+        assertEquals(listOf(false, true, false), states)
     }
 
     @Test

@@ -14,7 +14,6 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
-import de.markusressel.mkdocseditor.feature.auth.common.data.AuthBackends
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.CodeEditorScreen
 import de.markusressel.mkdocseditor.feature.history.ui.compose.HistoryScreen
 import de.markusressel.mkdocseditor.feature.resource.ui.compose.ResourceScreen
@@ -158,7 +157,6 @@ class MainNavigationRequests @Inject constructor() {
         fun mainNavigationRequests(): MainNavigationRequests
         fun pendingJoin(): PendingJoin
         fun editorJoins(): EditorJoins
-        fun authBackends(): AuthBackends
         fun wikiPages(): WikiPages
     }
 }
@@ -172,7 +170,7 @@ internal fun OpenJoinedDocument(navigator: Navigator) {
     LaunchedEffect(target) {
         target?.let {
             pendingJoin.opened()
-            val open = navigator.items.editorOf(it.documentId, accessor.authBackends().selected()?.id)
+            val open = navigator.items.editorOf(it.documentId, accessor.wikiPages())
             if (open != null) {
                 navigator.popUntil { screen -> screen === open }
                 accessor.editorJoins().hand(EditorJoin(open.key, it.from, it.instance))
@@ -192,7 +190,7 @@ internal fun OpenRequestedDocument(navigator: Navigator) {
     LaunchedEffect(request) {
         request?.let {
             requests.documentOpened(it)
-            val open = navigator.items.editorOf(it.documentId, accessor.authBackends().selected()?.id)
+            val open = navigator.items.editorOf(it.documentId, accessor.wikiPages())
             if (open != null) {
                 navigator.popUntil { screen -> screen === open }
                 it.change?.let { change -> requests.handChange(MainNavigationRequests.EditorChange(open.key, change)) }
@@ -212,7 +210,7 @@ internal fun OpenRequestedResource(navigator: Navigator) {
     LaunchedEffect(request) {
         request?.let {
             requests.resourceOpened(it)
-            val open = navigator.items.resourcePageOf(it.resourceId, accessor.authBackends().selected()?.id)
+            val open = navigator.items.resourcePageOf(it.resourceId, accessor.wikiPages())
             if (open != null) navigator.popUntil { screen -> screen === open } else navigator.push(ResourceScreen(it.resourceId))
         }
     }
@@ -250,16 +248,16 @@ internal fun Navigator.upToFolder(requests: MainNavigationRequests, folderId: St
 internal fun Screen.isWikiPage(): Boolean = this is CodeEditorScreen || this is ResourceScreen || this is HistoryScreen
 
 /**
- * @param backendId the server of the page: another one can have a page with the same id open. A screen that does not know
- * its server yet was not shown yet, and opens in the selected one.
+ * @param pages tells which screens show the selected wiki: a page of another one can have the same id, and those of the
+ * wiki the user left can still be on the stack
  * @return the editor of [documentId] nearest to the top, null if there is none
  */
-internal fun List<Screen>.editorOf(documentId: String, backendId: Long?): CodeEditorScreen? =
-    filterIsInstance<CodeEditorScreen>().lastOrNull { it.documentId == documentId && (it.wiki?.backendId ?: backendId) == backendId }
+internal fun List<Screen>.editorOf(documentId: String, pages: WikiPages): CodeEditorScreen? =
+    filterIsInstance<CodeEditorScreen>().lastOrNull { it.documentId == documentId && pages.belongsToSelected(it.key, it.wiki) }
 
 /** see [editorOf], for the page of a file */
-internal fun List<Screen>.resourcePageOf(resourceId: String, backendId: Long?): ResourceScreen? =
-    filterIsInstance<ResourceScreen>().lastOrNull { it.resourceId == resourceId && (it.wiki?.backendId ?: backendId) == backendId }
+internal fun List<Screen>.resourcePageOf(resourceId: String, pages: WikiPages): ResourceScreen? =
+    filterIsInstance<ResourceScreen>().lastOrNull { it.resourceId == resourceId && pages.belongsToSelected(it.key, it.wiki) }
 
 @Composable
 private fun rememberMainNavigationAccessor(): MainNavigationRequests.Accessor {

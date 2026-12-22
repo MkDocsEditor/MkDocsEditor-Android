@@ -36,9 +36,12 @@ import timber.log.Timber
  * The page of a file of the wiki, like the one of the web client: preview, facts, what uses it, and what can be done with
  * it
  */
-data class ResourceScreen(val resourceId: String) : Screen, WikiPage {
+class ResourceScreen(val resourceId: String) : Screen, WikiPage {
 
-    /** the key scopes the view model: the pages of two files, or of the same id in two wikis, are on the stack together */
+    /**
+     * the key scopes the view model: the pages of two files, or of the same id in two wikis, are on the stack together.
+     * For the same reason this is no data class.
+     */
     override val key: ScreenKey = uniqueScreenKey
 
     override var wiki: WikiRef? = null
