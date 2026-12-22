@@ -48,6 +48,13 @@ internal data class LinkingPage(
     val destination: String,
 )
 
+/** the server takes no more pages per item */
+private const val MAX_LINKS = 100
+
+/** The server takes the first link of each page and actor, and looks for the others itself */
+internal fun List<LinkingPage>.withinLimit(): List<LinkingPage> =
+    (distinctBy { it.id to it.actorId } + this).distinct().take(MAX_LINKS)
+
 /**
  * A replace: a new version of an existing file (docs/offline-resources.md section 14 in the backend)
  *
@@ -95,6 +102,9 @@ internal data class Superseded(
  *
  * @param path the intended path relative to the docs folder
  * @param sha256 of the bytes as they are sent, lowercase hex
+ * @param documents the pages it was staged with: the server refuses the file when one of them is gone
+ * @param addedLinks links to it that other pages have since they got a new actor. They never keep the file from the
+ * server: it gets them once it has the file, see [SentItem.waiting].
  * @param finalPath where the server put it, final until a move changes it
  * @param received the bytes the server has
  * @param failures how often in a row the server answered this file with an error
@@ -113,6 +123,7 @@ internal data class StagedUpload(
     val size: Long,
     val mimeType: String,
     val documents: List<LinkingPage> = emptyList(),
+    val addedLinks: List<LinkingPage> = emptyList(),
     val state: StagedState = StagedState.Staged,
     val reason: String? = null,
     val message: String? = null,
@@ -167,8 +178,7 @@ internal data class StagedUpload(
     /** the server answered with an error: the file waits longer each time, and the others go first meanwhile */
     fun failed(now: Long): StagedUpload {
         val count = failures + 1
-        val delay = (FIRST_RETRY_DELAY_MS shl minOf(count - 1, 6)).coerceAtMost(MAX_RETRY_DELAY_MS)
-        return copy(failures = count, retryAt = now + delay)
+        return copy(failures = count, retryAt = now + retryDelay(count))
     }
 
     /** the server took a part of it: earlier errors do not count any more */
@@ -177,6 +187,9 @@ internal data class StagedUpload(
     companion object {
         const val FIRST_RETRY_DELAY_MS = 60_000L
         const val MAX_RETRY_DELAY_MS = 60 * 60_000L
+
+        /** how long something waits after this many errors in a row */
+        fun retryDelay(failures: Int): Long = (FIRST_RETRY_DELAY_MS shl minOf(failures - 1, 6)).coerceAtMost(MAX_RETRY_DELAY_MS)
     }
 }
 

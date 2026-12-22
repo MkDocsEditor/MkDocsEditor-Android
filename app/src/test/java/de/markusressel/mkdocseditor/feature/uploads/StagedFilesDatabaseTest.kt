@@ -2,6 +2,7 @@ package de.markusressel.mkdocseditor.feature.uploads
 
 import com.squareup.moshi.Moshi
 import de.markusressel.mkdocseditor.data.persistence.ReplaceNoticePersistenceManager
+import de.markusressel.mkdocseditor.data.persistence.SentItemPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
 import de.markusressel.mkdocseditor.data.persistence.entity.MyObjectBox
@@ -17,6 +18,8 @@ import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceNotice
 import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceNoticeKind
 import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceTarget
 import de.markusressel.mkdocseditor.feature.uploads.data.ServerVersion
+import de.markusressel.mkdocseditor.feature.uploads.data.SentItem
+import de.markusressel.mkdocseditor.feature.uploads.data.SentItemStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedBlobStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
@@ -254,6 +257,26 @@ class StagedFilesDatabaseTest {
     }
 
     @Test
+    fun `the links of other pages are stored apart, and wait with the file once it is done`() {
+        val own = LinkingPage("page", "actor-1", "index.md", "a.png")
+        stage("a", documents = listOf(own))
+        // as an earlier version of the app wrote it
+        assertNull(boxStore.boxFor<StagedUploadEntity>().all.single().addedLinksJson)
+        val other = LinkingPage("other", "actor-2", "other.md", "a.png")
+        store.update("a") { it.copy(addedLinks = listOf(other)) }
+
+        val again = ObjectBoxStagedUploadStore(StagedUploadPersistenceManager(WikiDatabase(boxStore)), StagedBlobStore(staging), Moshi.Builder().build())
+        assertEquals(listOf(own), again.get("a")!!.documents)
+        assertEquals(listOf(other), again.get("a")!!.addedLinks)
+
+        val sent = SentItemStore(SentItemPersistenceManager(WikiDatabase(boxStore)), Moshi.Builder().build())
+        sent.add(SentItem.of(again.get("a")!!.copy(state = StagedState.Registered), now = 1))
+        val third = other.copy(id = "third")
+        sent.add(SentItem.of(again.get("a")!!.copy(state = StagedState.Registered, addedLinks = listOf(third)), now = 1))
+        assertEquals(listOf(other, third), sent.ofOwner(anna).single().waiting)
+    }
+
+    @Test
     fun `the files linked from a page are those of the owner only`() {
         val page = LinkingPage("page", "actor-1", "index.md", "a.png")
         stage("mine", documents = listOf(page))
@@ -363,6 +386,30 @@ class StagedFilesDatabaseTest {
         assertEquals(listOf("c"), boxStore.boxFor<StagedUploadEntity>().all.map { it.reservationId })
         assertTrue(store.bytesOf(other).isFile, "the other server's file has the same bytes")
         assertEquals(1, staging.listFiles().orEmpty().size)
+    }
+
+    @Test
+    fun `what a server has already is forgotten with the server, the account, and at the first sign-in`() {
+        val sent = SentItemStore(SentItemPersistenceManager(WikiDatabase(boxStore)), Moshi.Builder().build())
+        fun sentTo(origin: String, account: String) = UploadOwner(origin, account).also {
+            sent.put(SentItem(reservationId = "$origin/$account", owner = it, type = "resource", path = "a.png", doneAt = 1))
+        }
+        val nobody = sentTo("wiki:443", "")
+        val bob = sentTo("wiki:443", "bob")
+        val other = sentTo("other:443", "bob")
+        sentTo("wiki:443", "anna")
+
+        // the server refuses it as another account's from now on
+        ScopeStagedFiles.adopt(boxStore, "wiki:443", "anna")
+        assertEquals(setOf("bob", "anna"), sent.ofOwner(nobody).mapTo(HashSet()) { it.owner.account })
+        ScopeStagedFiles.forgetAccount(boxStore, staging, "wiki:443", "bob")
+        assertTrue(sent.ofOwner(bob).isEmpty())
+        assertEquals(1, sent.ofOwner(anna).size)
+        ScopeStagedFiles.forgetServer(boxStore, staging, "wiki:443")
+        assertTrue(sent.ofOwner(anna).isEmpty())
+        assertEquals(1, sent.ofOwner(other).size)
+        ScopeStagedFiles.forgetAll(boxStore, staging)
+        assertTrue(sent.ofOwner(other).isEmpty())
     }
 
     @Test

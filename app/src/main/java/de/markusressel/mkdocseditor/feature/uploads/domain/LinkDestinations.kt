@@ -10,15 +10,26 @@ internal object LinkDestinations {
     /** `](destination` of a link or image, and `[label]: destination` */
     private val DESTINATION = Regex("\\]\\([ \\t]*($ANGLE|$BARE)|^ {0,3}\\[[^\\]\\n]+\\]:[ \\t]*($ANGLE|\\S+)", RegexOption.MULTILINE)
 
+    /** a link as it is written in a page that is at [pagePath], or was when the link was written */
+    data class Written(val pagePath: String, val destination: String)
+
     /**
-     * @param pagePath of the page with [text]
-     * @param targetPath the path the links lead to, both relative to the docs folder
-     * @return the destinations as they are written, each once
+     * @param pagePaths where the page with [text] is and was, relative to the docs folder
+     * @return the links by the path they lead to, each destination once per path of the page
      */
-    fun to(targetPath: String, pagePath: String, text: String): List<String> = DESTINATION.findAll(text)
-        .map { match -> match.groupValues[1].ifEmpty { match.groupValues[2] } }
-        .map { it.removeSurrounding("<", ">") }
-        .filter { it.isNotEmpty() && LinkPaths.resolvePath(pagePath, it) == targetPath }
-        .distinct()
-        .toList()
+    fun byTarget(pagePaths: List<String>, text: String): Map<String, List<Written>> {
+        val destinations = DESTINATION.findAll(text)
+            .map { match -> match.groupValues[1].ifEmpty { match.groupValues[2] } }
+            .map { it.removeSurrounding("<", ">") }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toList()
+        val targets = mutableMapOf<String, MutableList<Written>>()
+        pagePaths.forEach { from ->
+            destinations.forEach { destination ->
+                LinkPaths.resolvePath(from, destination)?.let { targets.getOrPut(it) { mutableListOf() } += Written(from, destination) }
+            }
+        }
+        return targets
+    }
 }

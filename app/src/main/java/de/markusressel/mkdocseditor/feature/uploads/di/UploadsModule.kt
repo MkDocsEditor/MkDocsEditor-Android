@@ -41,7 +41,9 @@ import de.markusressel.mkdocseditor.service.UnsyncedChangesWork
 import de.markusressel.mkdocseditor.service.UploadWork
 import de.markusressel.mkdocseditor.service.WorkManagerUnsyncedChangesWork
 import de.markusressel.mkdocseditor.service.WorkManagerUploadWork
+import de.markusressel.mkdocseditor.data.persistence.SentItemPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedPagePersistenceManager
+import de.markusressel.mkdocseditor.feature.uploads.data.SentItemStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPageStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -64,6 +66,10 @@ internal object UploadsModule {
     @Provides
     @Singleton
     fun provideStagedPageStore(persistence: StagedPagePersistenceManager): StagedPageStore = StagedPageStore(persistence, Moshi.Builder().build())
+
+    @Provides
+    @Singleton
+    fun provideSentItemStore(persistence: SentItemPersistenceManager): SentItemStore = SentItemStore(persistence, Moshi.Builder().build())
 
     /** one gate for the whole app, so every document session and both uploads wait for the same registration */
     @Provides
@@ -98,6 +104,7 @@ internal object UploadsModule {
     fun provideStagedFilesScheduler(
         store: StagedUploadStore,
         pages: StagedPageStore,
+        sent: SentItemStore,
         owners: UploadOwners,
         work: UploadWork,
         registrations: PendingRegistrations,
@@ -114,8 +121,10 @@ internal object UploadsModule {
         // the same list the screens show: one request for both
         reservationsChanged = reservations.changes,
         listReservations = { reservations.read().result },
-        pageChanges = pages.changes.map { },
-        hasWaitingPages = { owner -> withContext(Dispatchers.IO) { pages.ofOwner(owner) }.any { it.waitsForServer } },
+        pageChanges = merge(pages.changes, sent.changes).map { },
+        hasWaitingPages = { owner ->
+            withContext(Dispatchers.IO) { pages.ofOwner(owner).any { it.waitsForServer } || sent.ofOwner(owner).any { it.isWaiting } }
+        },
     )
 
     @Provides
