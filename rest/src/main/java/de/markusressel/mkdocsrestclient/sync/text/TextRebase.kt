@@ -13,7 +13,7 @@ import timber.log.Timber
  * inserted into a range the local edit replaced stays, behind the local insert. So a
  * replaced range never takes the edits of other people with it. Three exceptions:
  *
- * - an edit both made the same way is applied once, see [toComparable];
+ * - an edit both made the same way is applied once, and so is the part of an insert that both have, see [withoutKnown];
  * - where both replaced the same words, whole words of both versions stay, the local one first, see [replacedByBoth]
  *   and [separatorBetween];
  * - a small server insert (a word or less) inside text a local deletion removed on both sides of it goes with that
@@ -41,10 +41,10 @@ fun rebaseSplices(
         return emptyList()
     }
     val allServerHunks = (serverDiff ?: TextDiff.diffForMerge(base, server, deadline) ?: return null).toBaseHunks()
-    val missing = allLocalHunks.missingOn(allServerHunks, base)
-    val words = replacedByBoth(base, missing, allServerHunks)
-    val localHunks = missing.withWhole(words, base)
-    val serverHunks = allServerHunks.withWhole(words, base)
+    val unknown = withoutKnown(base, allLocalHunks, allServerHunks)
+    val words = replacedByBoth(unknown.base, unknown.local, unknown.server)
+    val localHunks = unknown.local.withWhole(words, unknown.base)
+    val serverHunks = unknown.server.withWhole(words, unknown.base)
     // shift[i]: how far the server hunks in front of hunk i moved the text
     val shift = IntArray(serverHunks.size + 1)
     serverHunks.forEachIndexed { i, hunk -> shift[i + 1] = shift[i] + hunk.insert.length - (hunk.end - hunk.start) }
@@ -177,8 +177,8 @@ private fun replacedByBoth(base: String, local: List<BaseHunk>, server: List<Bas
 }
 
 /**
- * The part of each of [words] that [hunks] replace, by the index of the word. Words that only got something inserted
- * are not in it, and those that are gone only [withGone].
+ * The part of each of [words] that [hunks] replace, by the index of the word. Words that only got something inserted at one
+ * place are not in it, and those that are gone only [withGone].
  */
 private fun replacedParts(base: String, words: List<Span>, hunks: List<BaseHunk>, withGone: Boolean): Map<Int, Span> {
     val parts = LinkedHashMap<Int, Span>()
@@ -209,8 +209,8 @@ private fun replacedParts(base: String, words: List<Span>, hunks: List<BaseHunk>
                 }
             }
         }
-        // nothing of the word was deleted
-        if (from >= to) return@forEachIndexed
+        // no hunk touches the word
+        if (i == first) return@forEachIndexed
         version.append(base, position, word.to)
         // as a whole, so it does not depend on what a diff kept in the word
         val part = if (within) BaseHunk(word.from, word.to, version.toString()).changedPart(base) else Span(from, to)
@@ -299,16 +299,119 @@ private fun BaseHunk.toComparable(base: String): ComparableEdit {
 /** a limit for texts of one repeated character: an edit that could move further may not be recognized as the same */
 private const val MAX_MOVE = 10_000
 
-/** @return those of these hunks that [server] lacks. Each edit of the server is the same as one of these at most. */
-private fun List<BaseHunk>.missingOn(server: List<BaseHunk>, base: String): List<BaseHunk> {
-    val there = HashMap<ComparableEdit, Int>()
-    server.forEach { there.merge(it.toComparable(base), 1, Int::plus) }
-    return filter { hunk ->
-        val edit = hunk.toComparable(base)
-        val count = there[edit] ?: 0
-        if (count > 0) there[edit] = count - 1
-        count == 0
+/** What [withoutKnown] leaves of a rebase */
+private class Unknown(val base: String, val local: List<BaseHunk>, val server: List<BaseHunk>)
+
+/**
+ * Counts what both sides have in common as a part of the base text: an edit that is in both, and an insert that is a part of
+ * the insert of the other side in the same place. The server got one part of the text before the connection broke, so only
+ * what is around it is new. Everything the server has stays, and what someone deleted from its part meanwhile comes back.
+ * The web client does the same (`withoutKnown` in rebase.ts), with the same test cases (`rebaseCases.json`).
+ */
+private fun withoutKnown(base: String, local: List<BaseHunk>, server: List<BaseHunk>): Unknown {
+    val same = sameEdits(base, local, server)
+    val known = same.filterTo(HashSet()) { it >= 0 }
+    val missing = local.filterIndexed { index, _ -> same[index] < 0 }
+    if (missing.isEmpty()) return Unknown(base, missing, server)
+    val theirs = server.toInserts(base)
+
+    val newBase = StringBuilder()
+    val newLocal = ArrayList<BaseHunk>()
+    val newServer = ArrayList<BaseHunk>()
+    var position = 0
+    var shift = 0
+    // the first hunk of the server that is not in newServer yet
+    var next = 0
+    // the first one that is not in front of all that follows
+    var first = 0
+    fun BaseHunk.shifted() = if (shift == 0) this else BaseHunk(start + shift, end + shift, insert)
+
+    missing.toInserts(base).forEachIndexed { index, insert ->
+        if (insert == null) {
+            newLocal += missing[index].shifted()
+            return@forEachIndexed
+        }
+        while (first < server.size && server[first].end < insert.from && (theirs[first]?.to ?: 0) < insert.from) first++
+        for (i in maxOf(first, next) until server.size) {
+            if ((theirs[i]?.from ?: server[i].start) > insert.to) break
+            val common = theirs[i]?.takeIf { i !in known }?.let { commonInsert(base, insert, it) } ?: continue
+            if (common.all) {
+                // each insert of the server counts for one of the local ones
+                first = i + 1
+                return@forEachIndexed
+            }
+            for (before in next until i) newServer += server[before].shifted()
+            next = i + 1
+            newBase.append(base, position, common.at).append(common.part)
+            position = common.at
+            val start = common.at + shift
+            val end = start + common.part.length
+            if (common.before.isNotEmpty()) newLocal += BaseHunk(start, start, common.before)
+            if (common.after.isNotEmpty()) newLocal += BaseHunk(end, end, common.after)
+            shift += common.part.length
+            return@forEachIndexed
+        }
+        newLocal += missing[index].shifted()
     }
+    for (index in next until server.size) newServer += server[index].shifted()
+    return Unknown(newBase.append(base, position, base.length).toString(), newLocal, newServer)
+}
+
+/**
+ * @return for each of the [local] hunks the index of the one of the [server] with the same effect, or -1. Each hunk of the
+ * server is the same as one of the local ones at most.
+ */
+private fun sameEdits(base: String, local: List<BaseHunk>, server: List<BaseHunk>): List<Int> {
+    val there = HashMap<ComparableEdit, ArrayDeque<Int>>()
+    server.forEachIndexed { index, hunk -> there.getOrPut(hunk.toComparable(base)) { ArrayDeque() } += index }
+    return local.map { hunk -> there[hunk.toComparable(base)]?.removeFirstOrNull() ?: -1 }
+}
+
+/** An [insert] at [from], which could as well be, moved along equal text, anywhere up to [to] */
+private class Insert(val from: Int, val to: Int, val insert: String) {
+    /** @return what is inserted when it is moved to [at] */
+    fun movedTo(at: Int): String {
+        val turned = (at - from) % insert.length
+        return insert.substring(turned) + insert.substring(0, turned)
+    }
+}
+
+/** @return for each hunk that only inserts something where it can be: up to its neighbours, not past them. Null for the others. */
+private fun List<BaseHunk>.toInserts(base: String): List<Insert?> = mapIndexed { index, hunk ->
+    val edit = hunk.toComparable(base)
+    if (edit.deleted > 0 || edit.insert.isEmpty()) return@mapIndexed null
+    var last = edit.start
+    while (last < base.length && last - edit.start < 2 * MAX_MOVE && base[last] == edit.insert[(last - edit.start) % edit.insert.length]) last++
+    val from = maxOf(edit.start, getOrNull(index - 1)?.end ?: 0)
+    val to = minOf(last, getOrNull(index + 1)?.start ?: base.length)
+    Insert(from, to, Insert(edit.start, last, edit.insert).movedTo(from))
+}
+
+/**
+ * What a local insert and one of the server have in common
+ *
+ * @param before what only the local one has, in front of [part]
+ * @param after the same behind it
+ * @param all the local one is a part of the other one
+ */
+private class CommonInsert(val at: Int, val part: String, val before: String, val after: String, val all: Boolean)
+
+/**
+ * Compares two inserts in all places where both can be, and takes the first where one is a part of the other. Not inside an
+ * emoji: there, both have halves of others at their ends, which can be equal by chance.
+ */
+private fun commonInsert(base: String, local: Insert, server: Insert): CommonInsert? {
+    // white space alone does not tell that it is the same text
+    if (minOf(local.insert, server.insert, compareBy { it.length }).isBlank()) return null
+    for (at in maxOf(local.from, server.from)..minOf(local.to, server.to)) {
+        if (at in 1 until base.length && base[at - 1].isHighSurrogate() && base[at].isLowSurrogate()) continue
+        val own = local.movedTo(at)
+        val part = server.movedTo(at)
+        if (own in part) return CommonInsert(at, part, before = "", after = "", all = true)
+        val start = own.indexOf(part)
+        if (start >= 0) return CommonInsert(at, part, own.substring(0, start), own.substring(start + part.length), all = false)
+    }
+    return null
 }
 
 /** @receiver splices applied in order, ascending and not overlapping, as [TextDiff.diff] returns them */

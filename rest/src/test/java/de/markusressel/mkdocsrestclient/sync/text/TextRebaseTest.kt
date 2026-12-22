@@ -1,5 +1,7 @@
 package de.markusressel.mkdocsrestclient.sync.text
 
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
 import java.time.Duration
 import kotlin.random.Random
 import kotlin.test.Test
@@ -106,6 +108,33 @@ class TextRebaseTest {
         // the same text at another place is another edit
         assertEquals(inBoth, rebase(base, inThird, inSecond))
         assertEquals(inBoth, rebase(base, inBoth, inSecond))
+    }
+
+    /** `rebaseCases.json` is that of the web client, unchanged */
+    @Test
+    fun `the cases of the web client give the same texts`() {
+        val row = Types.newParameterizedType(Map::class.java, String::class.java, String::class.java)
+        val adapter = Moshi.Builder().build().adapter<List<Map<String, String>>>(Types.newParameterizedType(List::class.java, row))
+        val cases = adapter.fromJson(javaClass.classLoader!!.getResource("rebaseCases.json")!!.readText())!!
+        assertTrue(cases.size >= 91)
+        // The diffs of the two clients cut the edits of the server in different places here: this one joins two that have less
+        // unchanged text between them than each of them is long. No typed text is lost, and each device only rebases its own.
+        // One that gives the text of the web client now does not belong here any more.
+        val otherCut = mapOf(
+            "part: fits at several places, others go on after it" to "a ha ha ha b!",
+            "both: others added text around an insert" to "aabb aa  abbb",
+            "random: letters outside of the BMP, moved punctuation" to "\uD835\uDCB3 .b",
+        )
+        val names = cases.map { it.getValue("name") }
+        assertEquals(names.distinct(), names)
+        assertEquals(emptySet(), otherCut.keys - names.toSet())
+        val different = cases.mapNotNull { case ->
+            val name = case.getValue("name")
+            assertTrue(otherCut[name] != case.getValue("result"), name)
+            val result = rebase(case.getValue("base"), case.getValue("mine"), case.getValue("server"))
+            if (result == (otherCut[name] ?: case.getValue("result"))) null else "$case\n    but was $result"
+        }
+        assertTrue(different.isEmpty(), "${different.size} of ${cases.size}:\n" + different.joinToString("\n"))
     }
 
     @Test
