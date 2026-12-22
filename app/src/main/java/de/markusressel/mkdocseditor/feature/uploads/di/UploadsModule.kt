@@ -44,6 +44,7 @@ import de.markusressel.mkdocseditor.service.WorkManagerUploadWork
 import de.markusressel.mkdocseditor.data.persistence.SentItemPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedPagePersistenceManager
 import de.markusressel.mkdocseditor.feature.uploads.data.SentItemStore
+import de.markusressel.mkdocseditor.feature.uploads.data.notOnServer
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPageStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -123,7 +124,10 @@ internal object UploadsModule {
         listReservations = { reservations.read().result },
         pageChanges = merge(pages.changes, sent.changes).map { },
         hasWaitingPages = { owner ->
-            withContext(Dispatchers.IO) { pages.ofOwner(owner).any { it.waitsForServer } || sent.ofOwner(owner).any { it.isWaiting } }
+            withContext(Dispatchers.IO) {
+                val local = pages.ofOwner(owner)
+                local.any { it.waitsForServer } || local.notOnServer().let { ids -> sent.ofOwner(owner).any { it.hasLinksToSend(ids) } }
+            }
         },
     )
 

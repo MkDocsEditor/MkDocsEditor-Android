@@ -16,10 +16,13 @@ import de.markusressel.mkdocsrestclient.reservation.ReservationReason
  */
 internal fun rejectionText(resources: Resources, upload: StagedUpload): String {
     val field = upload.message
-    return if (upload.reason == ReservationReason.INVALID && !field.isNullOrBlank()) {
-        resources.getString(R.string.upload_reason_invalid_field, field)
-    } else {
-        resources.getString(rejectionTextRes(upload.reason))
+    return when {
+        upload.reason == ReservationReason.INVALID && !field.isNullOrBlank() ->
+            resources.getString(R.string.upload_reason_invalid_field, field)
+        // trying again sends it for those pages
+        upload.reason == ReservationReason.PAGE_DELETED && upload.addedLinks.isNotEmpty() ->
+            resources.getString(R.string.upload_reason_own_page_deleted)
+        else -> resources.getString(rejectionTextRes(upload.reason))
     }
 }
 

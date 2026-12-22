@@ -290,14 +290,15 @@ private fun UploadCard(
                 )
             }
             landingText(upload)?.let { Text(text = it, style = MaterialTheme.typography.bodySmall) }
+            val linkedFrom = (upload.documents + upload.addedLinks).distinctBy { it.id }
             if (upload.replace != null) {
                 // the pages that link to the file are the server's to know
-            } else if (upload.documents.isEmpty()) {
+            } else if (linkedFrom.isEmpty()) {
                 Text(text = stringResource(R.string.uploads_used_nowhere), style = MaterialTheme.typography.bodySmall)
             } else {
                 Text(text = stringResource(R.string.uploads_used_on), style = MaterialTheme.typography.labelMedium)
                 FlowRow {
-                    upload.documents.distinctBy { it.id }.forEach { page ->
+                    linkedFrom.forEach { page ->
                         TextButton(onClick = { onOpenPage(page.id) }) {
                             Text(stringResource(R.string.uploads_open_page, page.path.removeSuffix(".md")))
                         }

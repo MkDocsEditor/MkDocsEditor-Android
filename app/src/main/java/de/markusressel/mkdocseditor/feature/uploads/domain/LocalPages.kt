@@ -13,6 +13,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPageStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
+import de.markusressel.mkdocseditor.feature.uploads.data.notOnServer
 import de.markusressel.mkdocseditor.feature.uploads.data.withinLimit
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocsrestclient.reservation.ReservationDocumentModel
@@ -503,7 +504,17 @@ internal class LocalPages(
     }
 
     /** whether something still goes to the server on its own */
-    fun hasWaiting(): Boolean = all().any { it.waitsForServer } || sentItems.ofOwner(owner).any { it.isWaiting }
+    fun hasWaiting(): Boolean {
+        val local = all()
+        val unregistered = local.notOnServer()
+        return local.any { it.waitsForServer } || sentItems.ofOwner(owner).any { it.hasLinksToSend(unregistered) }
+    }
+
+    /** whether the server has the page, as far as this device knows */
+    fun isOnServer(id: String): Boolean = get(id)?.let { it.state == PageState.Done } ?: (pages.documents.findById(id) != null)
+
+    /** whether neither the server nor this device has the page any more */
+    fun isGone(id: String): Boolean = get(id) == null && pages.documents.findById(id) == null
 
     /** whether [repair] has something to do that no registration waits for */
     fun needsRepair(): Boolean = records.discarded(owner.origin).isNotEmpty() ||
@@ -653,7 +664,8 @@ internal class LocalPages(
     /** what the server has and has to know new links to, see [onLineageChanged] */
     fun dueSent(): List<SentItem> {
         val now = clock()
-        return sentItems.ofOwner(owner).filter { it.isDue(now) }
+        val unregistered = all().notOnServer()
+        return sentItems.ofOwner(owner).filter { it.isDue(now) && it.hasLinksToSend(unregistered) }
     }
 
     /**
@@ -662,12 +674,11 @@ internal class LocalPages(
      * @return the item with the links that go along, null when none is left
      */
     fun prepareSent(item: SentItem): Pair<SentItem, ReservationItemModel>? {
-        // one page the server does not have would keep the others out
-        val links = item.waiting.filter { link -> get(link.id)?.let { it.state == PageState.Done } ?: (pages.documents.findById(link.id) != null) }
-        if (links.isEmpty()) {
-            sentItems.update(item.reservationId) { it.without(item.waiting) }
-            return null
-        }
+        val gone = item.waiting.filter { isGone(it.id) }
+        if (gone.isNotEmpty()) sentItems.update(item.reservationId) { it.without(gone) }
+        // one page the server does not have would keep the others out; its links wait until it has the page
+        val links = item.waiting.filter { isOnServer(it.id) }
+        if (links.isEmpty()) return null
         val model = ReservationItemModel(
             reservationId = item.reservationId,
             type = item.type,
@@ -677,7 +688,7 @@ internal class LocalPages(
             mimeType = item.mimeType,
             documents = links.withinLimit().map { it.toModel() },
         )
-        return item to model
+        return item.copy(waiting = links) to model
     }
 
     private fun SentItem.without(links: List<LinkingPage>) = copy(waiting = waiting - links.toSet(), failures = 0, retryAt = 0)
@@ -927,13 +938,18 @@ internal class LocalPages(
         times >= MAX_READS
     }
 
-    /** the files linked from a page follow it to its new id */
-    private fun relink(from: String, to: String, actorId: String) = uploads.allWithLinkFrom(ownerNow, from).forEach { upload ->
-        uploads.update(upload.reservationId) { current ->
-            fun List<LinkingPage>.renewed() = map { if (it.id == from) it.copy(id = to, actorId = actorId) else it }
-            val relinked = current.copy(documents = current.documents.renewed(), addedLinks = current.addedLinks.renewed())
-            // the registration does not name the added links
-            if (relinked.documents == current.documents) relinked else relinked.restaged()
+    /** what is linked from a page follows it to its new id */
+    private fun relink(from: String, to: String, actorId: String) {
+        fun List<LinkingPage>.renewed() = map { if (it.id == from) it.copy(id = to, actorId = actorId) else it }
+        uploads.allWithLinkFrom(ownerNow, from).forEach { upload ->
+            uploads.update(upload.reservationId) { current ->
+                val relinked = current.copy(documents = current.documents.renewed(), addedLinks = current.addedLinks.renewed())
+                // the registration does not name the added links
+                if (relinked.documents == current.documents) relinked else relinked.restaged()
+            }
+        }
+        sentItems.ofOwner(ownerNow).filter { item -> item.waiting.any { it.id == from } }.forEach { item ->
+            sentItems.update(item.reservationId) { it.copy(waiting = it.waiting.renewed()) }
         }
     }
 
