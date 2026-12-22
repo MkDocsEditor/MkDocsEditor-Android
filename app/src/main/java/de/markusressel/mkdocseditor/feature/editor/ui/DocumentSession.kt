@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -258,9 +259,11 @@ internal class DocumentSession(
          * The device keeps texts of this page that had to give way to the server's (its version of the page from
          * before the server started it anew), until the user discards them. See [LocalDocumentStore.keepText].
          */
-        val hasKeptText: Boolean = false,
+        val keptTextCount: Int = 0,
         /** [hasKeptText] is about a copy that could not be read, see [KeptText.ofDamagedCopy] */
         val keptOfDamagedCopy: Boolean = false,
+        /** [hasKeptText] is about edits that got lost before they reached the server, see [KeptText.typedAt] */
+        val keptTypedAt: Long? = null,
         /** the copy of the page can't be read now, so nothing is loaded over it, see [retry] */
         val copyNotReadable: Boolean = false,
         /** the document of the server could not be loaded several times, and the session stopped trying */
@@ -272,6 +275,8 @@ internal class DocumentSession(
         /** see [StagedPage.earlierTextNotice] */
         val hasEarlierText: Boolean = false,
     ) {
+        val hasKeptText: Boolean get() = keptTextCount > 0
+
         /** the kept text of a damaged copy says so already */
         val tellsOfEarlierText: Boolean get() = hasEarlierText && !(hasKeptText && keptOfDamagedCopy)
 
@@ -583,8 +588,9 @@ internal class DocumentSession(
                 deletedOnServer = deleted,
                 noOfflineVersion = false,
                 tooLargeForServer = false,
-                hasKeptText = false,
+                keptTextCount = 0,
                 keptOfDamagedCopy = false,
+                keptTypedAt = null,
                 copyNotReadable = false,
                 notLoadable = false,
                 localState = null,
@@ -839,7 +845,9 @@ internal class DocumentSession(
     // --- a page the server does not have
 
     /** @param opened the record the document opened with */
-    private suspend fun followLocalPage(documentId: String, wiki: DocumentWiki, opened: StagedPage?) {
+    private suspend fun followLocalPage(documentId: String, wiki: DocumentWiki, opened: StagedPage?) = coroutineScope {
+        // the look through the backups can find a text after the page was opened
+        launch { wiki.bound?.documents?.keptTextIds?.collect { loadKeptTexts(documentId) } }
         var before = opened
         wiki.localPages.observe(documentId).collect { page ->
             val last = before
@@ -1056,15 +1064,20 @@ internal class DocumentSession(
         val wiki = wiki ?: return
         val kept = withContext(environment.ioDispatcher) { wiki.keptTexts(documentId) }
         if (_documentId.value == documentId) _state.update { old ->
-            old.copy(hasKeptText = kept.isNotEmpty(), keptOfDamagedCopy = kept.lastOrNull()?.ofDamagedCopy == true)
+            val newest = kept.lastOrNull()
+            old.copy(
+                keptTextCount = kept.size,
+                keptOfDamagedCopy = newest?.ofDamagedCopy == true,
+                keptTypedAt = newest?.typedAt?.let { kept.mapNotNull { text -> text.typedAt }.max() },
+            )
         }
     }
 
-    /** @return the texts the device kept for the open document, see [State.hasKeptText] */
+    /** @return the texts the device kept for the open document, the newest first, see [State.hasKeptText] */
     suspend fun keptTexts(): List<KeptText> {
         val documentId = _documentId.value ?: return emptyList()
         val wiki = wiki ?: return emptyList()
-        return withContext(environment.ioDispatcher) { wiki.keptTexts(documentId) }
+        return withContext(environment.ioDispatcher) { wiki.keptTexts(documentId) }.sortedByDescending { it.writtenAt }
     }
 
     /** Deletes the texts the device kept for the open document, see [State.hasKeptText] */
@@ -1074,7 +1087,7 @@ internal class DocumentSession(
         withContext(environment.ioDispatcher) { wiki.discardKeptTexts(documentId) }
         // it was about the same, so it would show up only now, see [State.tellsOfEarlierText]
         if (_state.value.run { hasEarlierText && !tellsOfEarlierText }) onNoticeSeen()
-        _state.update { old -> old.copy(hasKeptText = false) }
+        _state.update { old -> old.copy(keptTextCount = 0) }
     }
 
     /** Asks the server again for a document that is not on this device, or for changes it refused as too large */

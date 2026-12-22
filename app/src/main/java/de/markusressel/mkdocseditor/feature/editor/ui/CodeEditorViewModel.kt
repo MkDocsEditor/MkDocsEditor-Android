@@ -53,10 +53,13 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.drop
 import de.markusressel.mkdocseditor.feature.editor.data.EditorModeMemory
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.EditorSettings
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.widget.Toast
 import de.markusressel.mkdocseditor.feature.editor.domain.TextPositions
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.DEFAULT_SPLIT_RATIO
 import de.markusressel.mkdocseditor.feature.editor.ui.compose.MAX_SPLIT_RATIO
@@ -430,8 +433,9 @@ internal class CodeEditorViewModel @Inject constructor(
                         isDocumentDeletedOnServer = state.deletedOnServer,
                         isNoOfflineVersionVisible = state.noOfflineVersion,
                         isTooLargeForServer = state.tooLargeForServer,
-                        hasKeptText = state.hasKeptText,
+                        keptTextCount = state.keptTextCount,
                         isKeptOfDamagedCopy = state.keptOfDamagedCopy,
+                        keptTypedAt = state.keptTypedAt,
                         isCopyNotReadable = state.copyNotReadable,
                         isNotLoadable = state.notLoadable,
                         localState = state.localState,
@@ -830,6 +834,8 @@ internal class CodeEditorViewModel @Inject constructor(
                     showMessage(context.getString(R.string.local_page_not_stored))
                 }
                 is UiEvent.ShowKeptTextClicked -> showKeptTexts()
+                is UiEvent.CopyKeptTextClicked -> copyKeptText(event.text)
+                is UiEvent.ShareKeptTextsClicked -> shareTexts(session.keptTexts(), R.string.kept_text_share_failed)
                 is UiEvent.DiscardKeptTextConfirmed -> session.discardKeptTexts()
                 // the view sheet stays open, the editor behind it shows each change
                 is UiEvent.CursorColorChosen -> localCursorColor.set(event.color)
@@ -1163,7 +1169,17 @@ internal class CodeEditorViewModel @Inject constructor(
     private suspend fun showKeptTexts() {
         val texts = session.keptTexts()
         if (texts.isEmpty()) return
-        shareTexts(texts, R.string.kept_text_share_failed)
+        showDialog(DialogState.KeptTexts(texts))
+    }
+
+    private fun copyKeptText(text: KeptText) = try {
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(null, text.text))
+        Toast.makeText(context, R.string.kept_text_copied, Toast.LENGTH_SHORT).show()
+    } catch (e: RuntimeException) {
+        // Android takes no more than about 1 MB
+        Timber.e(e) { "Could not copy a kept text of ${text.text.length} characters" }
+        dismissCurrentDialog()
+        showMessage(context.getString(R.string.kept_text_copy_failed))
     }
 
     /** the text the editor shows, of a page that will not get to the server like this, and what was kept of it */
@@ -1179,6 +1195,8 @@ internal class CodeEditorViewModel @Inject constructor(
             withContext(Dispatchers.IO) { editorFiles.shareTexts(name, texts) }
         } catch (e: Exception) {
             Timber.e(e) { "Could not share the kept texts" }
+            // it would cover the message
+            dismissCurrentDialog()
             showMessage(context.getString(failure))
         }
     }
@@ -1793,9 +1811,11 @@ internal class CodeEditorViewModel @Inject constructor(
         /** the server does not take the changes of the local copy, see [DocumentSession.State.tooLargeForServer] */
         val isTooLargeForServer: Boolean = false,
         /** see [DocumentSession.State.hasKeptText] */
-        val hasKeptText: Boolean = false,
+        val keptTextCount: Int = 0,
         /** see [DocumentSession.State.keptOfDamagedCopy] */
         val isKeptOfDamagedCopy: Boolean = false,
+        /** see [DocumentSession.State.keptTypedAt] */
+        val keptTypedAt: Long? = null,
         /** see [DocumentSession.State.copyNotReadable] */
         val isCopyNotReadable: Boolean = false,
         /** see [DocumentSession.State.notLoadable] */
@@ -1903,6 +1923,8 @@ internal class CodeEditorViewModel @Inject constructor(
         data object LocalPageNoticeSeen : UiEvent()
         data object DiscardLocalPageConfirmed : UiEvent()
         data object ShowKeptTextClicked : UiEvent()
+        data class CopyKeptTextClicked(val text: KeptText) : UiEvent()
+        data object ShareKeptTextsClicked : UiEvent()
         data object DiscardKeptTextConfirmed : UiEvent()
 
         /** @param color `#rrggbb`, null for the color of the account */
@@ -2031,6 +2053,9 @@ internal class CodeEditorViewModel @Inject constructor(
 
         /** what changed since the last visit, hunk by hunk */
         data class ChangesSinceSeen(val changes: DocumentChangesModel) : DialogState
+
+        /** @param texts what the device kept for the page, the newest first */
+        data class KeptTexts(val texts: List<KeptText>) : DialogState
 
         /** who last changed a block of lines, and when */
         data class LineAuthor(val block: BlameBlockModel) : DialogState

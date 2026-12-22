@@ -282,6 +282,13 @@ internal class CodeEditorScreen(
                 onDismiss = { viewModel.onUiEvent(CodeEditorViewModel.UiEvent.DismissDialog) },
             )
 
+            is CodeEditorViewModel.DialogState.KeptTexts -> KeptTextsSheet(
+                texts = dialogState.texts,
+                onCopy = { viewModel.onUiEvent(CodeEditorViewModel.UiEvent.CopyKeptTextClicked(it)) },
+                onShare = { viewModel.onUiEvent(CodeEditorViewModel.UiEvent.ShareKeptTextsClicked) },
+                onDismiss = { viewModel.onUiEvent(CodeEditorViewModel.UiEvent.DismissDialog) },
+            )
+
             is CodeEditorViewModel.DialogState.PageReferencesPanel -> if (tree != null && documentId != null) {
                 PageReferencesDialog(
                     tree = tree!!,

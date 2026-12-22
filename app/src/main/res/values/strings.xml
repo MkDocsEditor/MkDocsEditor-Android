@@ -441,12 +441,26 @@
     <string name="edit_not_added">The page was not ready for editing yet, so your edit was not added. Please try again.</string>
     <string name="kept_text_banner">Some of your edits could not be added to this page. Your version is kept on this device.</string>
     <string name="kept_text_damaged_banner">This device\'s copy of this page was damaged, so the page goes on with the version of the server. The last text this device had stored of it is kept, in case it has edits the server does not have.</string>
+    <string name="kept_text_lost_banner">Text you typed on this page on %1$s never reached the server and is missing here. This device still has your version from then.</string>
     <string name="copy_damaged_lost">This device\'s copy of this page was damaged. Edits that were not on the server yet may be missing.</string>
     <string name="copy_not_readable">This device can\'t read its copy of this page right now. You see the stored text and can\'t edit it. Nothing was replaced.</string>
     <string name="kept_text_show">Show</string>
     <string name="kept_text_discard">Discard</string>
-    <string name="kept_text_discard_question">Delete your kept version of this page from this device?</string>
-    <string name="kept_text_share_failed">Your kept version could not be shared</string>
+    <plurals name="kept_text_discard_question">
+        <item quantity="one">Delete your kept version of this page from this device?</item>
+        <item quantity="other">Delete all %1$d kept versions of this page from this device?</item>
+    </plurals>
+    <plurals name="kept_text_title">
+        <item quantity="one">Your kept version</item>
+        <item quantity="other">Your %1$d kept versions</item>
+    </plurals>
+    <string name="kept_text_typed_at">Typed on %1$s</string>
+    <string name="kept_text_kept_at">Kept on %1$s</string>
+    <string name="kept_text_copy">Copy</string>
+    <string name="kept_text_copied">Text copied</string>
+    <string name="kept_text_copy_failed">The text is too large to copy. You can share it instead.</string>
+    <string name="kept_text_share">Share</string>
+    <string name="kept_text_share_failed">Your text could not be shared</string>
 
     <string name="connected">📡 Connected</string>
     <string name="server_unavailable">☠ Server unavailable</string>
