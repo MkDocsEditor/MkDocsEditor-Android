@@ -53,6 +53,8 @@ class MoveItemUseCaseTest {
             }
         }
 
+    private fun useCase(client: IMkDocsRestClient, store: LocalDocumentStore) = MoveItemUseCase(wiki = { MoveItemUseCase.Wiki(client, store) })
+
     /** a section with two documents moves; a resource moves without an id change */
     private fun result(dryRun: Boolean) = MoveResultModel(
         dryRun = dryRun,
@@ -77,7 +79,7 @@ class MoveItemUseCaseTest {
     fun `a dry run sends the request and leaves the local copies alone`() = runTest {
         val store = RecordingStore()
         val requests = mutableListOf<MoveRequestModel>()
-        val useCase = MoveItemUseCase(client({ Result.success(result(it.dryRun)) }, requests), store)
+        val useCase = useCase(client({ Result.success(result(it.dryRun)) }, requests), store)
 
         val outcome = useCase(item, parentId = "s-b", name = null, dryRun = true)
 
@@ -89,7 +91,7 @@ class MoveItemUseCaseTest {
     @Test
     fun `a real move re-keys the local copies of moved documents`() = runTest {
         val store = RecordingStore()
-        val useCase = MoveItemUseCase(client({ Result.success(result(it.dryRun)) }, mutableListOf()), store)
+        val useCase = useCase(client({ Result.success(result(it.dryRun)) }, mutableListOf()), store)
 
         useCase(item, parentId = "s-b", name = null, dryRun = false)
 
@@ -99,7 +101,7 @@ class MoveItemUseCaseTest {
     @Test
     fun `a failing re-key does not stop the others or fail the move`() = runTest {
         val store = RecordingStore(failing = setOf("d-1"))
-        val useCase = MoveItemUseCase(client({ Result.success(result(it.dryRun)) }, mutableListOf()), store)
+        val useCase = useCase(client({ Result.success(result(it.dryRun)) }, mutableListOf()), store)
 
         val outcome = useCase(item, parentId = "s-b", name = null, dryRun = false)
 
@@ -119,7 +121,7 @@ class MoveItemUseCaseTest {
     @Test
     fun `errors carry the status and the reason of the backend`() = runTest {
         val error = fuelError(409, """{"code":"conflict","message":"b/a exists","details":{"reason":"exists","path":"b/a"}}""")
-        val useCase = MoveItemUseCase(client({ Result.error(error) }, mutableListOf()), RecordingStore())
+        val useCase = useCase(client({ Result.error(error) }, mutableListOf()), RecordingStore())
 
         val outcome = useCase(item, parentId = "s-b", name = null, dryRun = true)
 

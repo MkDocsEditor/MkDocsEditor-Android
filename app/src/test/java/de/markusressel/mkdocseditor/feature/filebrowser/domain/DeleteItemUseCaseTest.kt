@@ -11,6 +11,7 @@ import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteIte
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteOutcome
 import de.markusressel.mkdocsrestclient.DummyMkDocsRestClient
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
+import de.markusressel.mkdocsrestclient.SignedOutException
 import de.markusressel.mkdocsrestclient.reference.BacklinkModel
 import de.markusressel.mkdocsrestclient.reference.ItemRefModel
 import kotlinx.coroutines.test.runTest
@@ -27,7 +28,6 @@ class DeleteItemUseCaseTest {
 
     private var answer: Result<String, FuelError> = Result.success("")
     private val queued = mutableListOf<Triple<String, String, List<BacklinkModel>?>>()
-    private var mayQueue = true
 
     private val client = object : IMkDocsRestClient by DummyMkDocsRestClient() {
         override suspend fun deleteResource(id: String) = answer
@@ -35,9 +35,13 @@ class DeleteItemUseCaseTest {
     }
 
     private val useCase = DeleteItemUseCase(
-        restClient = client,
-        queueDelete = { resource, path, seen -> mayQueue.also { if (it) queued += Triple(resource.id, path, seen) } },
-        storedPathOf = { "garten/${it.name}" },
+        wiki = {
+            DeleteItemUseCase.Wiki(
+                client = client,
+                deleteQueue = { resource, path, seen -> queued += Triple(resource.id, path, seen) },
+                storedPathOf = { "garten/${it.name}" },
+            )
+        },
     )
 
     private val noResponse: FuelError = FuelError.wrap(ConnectException("offline"))
@@ -69,6 +73,15 @@ class DeleteItemUseCaseTest {
     }
 
     @Test
+    fun `a file whose account signed out is queued, and does not count as offline`() = runTest {
+        answer = Result.error(FuelError.wrap(SignedOutException()))
+
+        assertEquals(DeleteOutcome.QueuedUntilSignIn, useCase(resource(), force = false, seen = seen))
+
+        assertEquals("r1", queued.single().first)
+    }
+
+    @Test
     fun `folders and pages are not queued, nor answers of the server`() = runTest {
         answer = Result.error(noResponse)
         val folder = WikiItem.Section(SectionData(entityId = 0, id = "s1", name = "garten", subsections = emptyList(), documents = emptyList(), resources = emptyList()))
@@ -82,12 +95,9 @@ class DeleteItemUseCaseTest {
     }
 
     @Test
-    fun `a file not on the server yet, or without a server to queue for, fails as before`() = runTest {
+    fun `a file not on the server yet fails, and is not queued`() = runTest {
         answer = Result.error(noResponse)
         assertFailsWith<FuelError> { useCase(resource(pending = true), force = false) }
-
-        mayQueue = false
-        assertFailsWith<FuelError> { useCase(resource(), force = false) }
         assertTrue(queued.isEmpty())
     }
 }

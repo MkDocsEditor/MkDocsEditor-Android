@@ -171,10 +171,18 @@ class AuthRepository(
 
     /**
      * Called when the server rejected the session (HTTP 401 `unauthenticated`, websocket close 4001)
+     *
+     * @param token what the server rejected, null when nothing was sent. The answer can be late: a session stored
+     * meanwhile, of another account or a newer one of the same, stays.
      */
-    fun onUnauthenticated(backendId: Long) {
+    fun onUnauthenticated(backendId: Long, token: String?) {
+        val stored = tokenStore.get(backendId)
+        if (stored != null && stored.token != token) {
+            Timber.i("The server of backend $backendId rejected a session that was replaced meanwhile")
+            return
+        }
         _loginRequired.update { it + backendId }
-        if (tokenStore.get(backendId) != null) {
+        if (stored != null) {
             Timber.i("Session of backend $backendId was rejected by the server")
             tokenStore.remove(backendId)
             _sessionEnded.tryEmit(backendId)
@@ -312,7 +320,7 @@ class AuthRepository(
             return api(backend).block(token)
         } catch (e: AuthApiException) {
             if (e.isUnauthenticated) {
-                onUnauthenticated(backend.id)
+                onUnauthenticated(backend.id, token)
             }
             throw e
         }

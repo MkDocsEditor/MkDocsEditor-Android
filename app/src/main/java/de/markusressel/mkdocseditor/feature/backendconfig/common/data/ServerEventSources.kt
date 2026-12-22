@@ -9,6 +9,7 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import de.markusressel.mkdocseditor.auth.domain.AuthRepository
+import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.AccountAuthorization
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.AppForeground
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.AppScope
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.DefaultNetwork
@@ -18,7 +19,6 @@ import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.EventsCo
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigFlowUseCase
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.MonotonicClock
 import de.markusressel.mkdocseditor.network.NetworkManager
-import de.markusressel.mkdocsrestclient.AuthorizationProvider
 import de.markusressel.mkdocsrestclient.sync.events.ServerEvent
 import de.markusressel.mkdocsrestclient.sync.events.eventsConnection
 import kotlinx.coroutines.CoroutineScope
@@ -58,12 +58,15 @@ internal fun eventSessions(selected: Flow<BackendConfig?>, sessionChanges: Flow<
 internal class WebsocketEventsConnector @Inject constructor(
     private val authRepository: AuthRepository,
 ) : EventsConnector {
-    override fun connect(session: EventSession, onReceived: () -> Unit): Flow<ServerEvent> = eventsConnection(
-        url = session.url,
-        authorizationProvider = AuthorizationProvider.bearer { authRepository.token(session.backendId) },
-        onRefused = { authRepository.onUnauthenticated(session.backendId) },
-        onReceived = onReceived,
-    )
+    override fun connect(session: EventSession, onReceived: () -> Unit): Flow<ServerEvent> {
+        val authorization = AccountAuthorization(authRepository, session.backendId, account = "")
+        return eventsConnection(
+            url = session.url,
+            authorizationProvider = authorization,
+            onRefused = authorization::onRefused,
+            onReceived = onReceived,
+        )
+    }
 }
 
 internal class ProcessForeground @Inject constructor() : AppForeground {

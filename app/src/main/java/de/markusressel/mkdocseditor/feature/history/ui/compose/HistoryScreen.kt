@@ -19,16 +19,19 @@ import de.markusressel.mkdocseditor.feature.history.ui.HistoryViewModel.UiEvent
 import de.markusressel.mkdocseditor.feature.main.data.MainNavigationRequests
 import de.markusressel.mkdocseditor.feature.main.data.editorOf
 import de.markusressel.mkdocseditor.feature.main.data.rememberMainNavigationRequests
+import de.markusressel.mkdocseditor.feature.uploads.domain.WikiRef
 
 /**
  * The revision history of a document, see [HistoryViewModel]
  *
+ * @param wiki where the document is: the user may have selected another wiki since its editor opened
  * @param canRestore whether the account may edit the document, and so bring back an old text
  * @param canRevert whether it may also undo a single change, which needs `revert` on the server
  * @param canRestoreSection whether it may also bring back a single section, which needs `blame` on the server
  * @param canCheckRevert whether the server tells before an undo whether it would work (`revert-check`)
  */
 data class HistoryScreen(
+    val wiki: WikiRef,
     val documentId: String,
     val canRestore: Boolean,
     val canRevert: Boolean = false,
@@ -45,7 +48,7 @@ data class HistoryScreen(
         val uiState by viewModel.uiState.collectAsState()
 
         LaunchedEffect(viewModel, documentId) {
-            viewModel.initialize(documentId, canRestore, canRevert, canRestoreSection, canCheckRevert)
+            viewModel.initialize(wiki, documentId, canRestore, canRevert, canRestoreSection, canCheckRevert)
         }
 
         LaunchedEffect(viewModel) {
@@ -53,7 +56,7 @@ data class HistoryScreen(
                 when (event) {
                     is HistoryEvent.OpenInEditor -> {
                         // the history usually opens from the editor of the document, which takes the change
-                        val open = navigator.items.editorOf(documentId)
+                        val open = navigator.items.editorOf(documentId, wiki.backendId)
                         if (open != null) {
                             navigator.popUntil { it === open }
                             requests.handChange(MainNavigationRequests.EditorChange(open.key, event.change))

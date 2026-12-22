@@ -20,6 +20,7 @@ import de.markusressel.mkdocsrestclient.history.HistoryEntryModel
 import de.markusressel.mkdocsrestclient.history.RevertCheckModel
 import de.markusressel.mkdocsrestclient.history.RevertConflictModel
 import de.markusressel.mkdocseditor.feature.history.ui.HistoryViewModel.UndoCheck
+import de.markusressel.mkdocseditor.feature.uploads.domain.WikiRef
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -104,9 +105,9 @@ class HistoryViewModelTest {
     fun tearDown() = Dispatchers.resetMain()
 
     private fun TestScope.viewModel(canRestore: Boolean = true, canCheckRevert: Boolean = false) =
-        HistoryViewModel(client).also { viewModel ->
+        HistoryViewModel { client }.also { viewModel ->
             backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.events.collect { events += it } }
-            viewModel.initialize("d1", canRestore, canRevert = true, canCheckRevert = canCheckRevert)
+            viewModel.initialize(WikiRef(1, "anna"), "d1", canRestore, canRevert = true, canCheckRevert = canCheckRevert)
         }
 
     @Test

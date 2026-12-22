@@ -39,15 +39,17 @@ class CheckWikiChangesUseCaseTest {
     }
 
     /** a feed in pages of [pageSize], newest first */
-    private class FakeServer : WikiChangesServer {
-        var account: SignedInAccount? = SignedInAccount(backendId = 1, accountId = ME)
+    private class FakeServer : WikiChangesServer, SignedInAccount {
+        override val backendId = 1L
+        override var accountId = ME
+        var signedIn = true
         var pins = PinsModel()
         var feed = listOf<FeedEntryModel>()
         var pageSize = 100
         var failing = false
         val requestedPages = mutableListOf<String?>()
 
-        override suspend fun signedInAccount() = account
+        override suspend fun signedInAccount(): SignedInAccount? = this.takeIf { signedIn }
 
         override suspend fun pins(): PinsModel = pins
 
@@ -287,7 +289,7 @@ class CheckWikiChangesUseCaseTest {
 
     @Test
     fun `without a session nothing is asked`() = runTest {
-        server.account = null
+        server.signedIn = false
         server.failing = true
 
         assertTrue(check())
@@ -307,7 +309,7 @@ class CheckWikiChangesUseCaseTest {
     fun `the mark is kept per account`() = runTest {
         server.pins = PinsModel(family = listOf(pin("shopping")))
         started()
-        server.account = SignedInAccount(backendId = 1, accountId = "someone-else")
+        server.accountId = "someone-else"
         edit("shopping", ANNA)
 
         check()

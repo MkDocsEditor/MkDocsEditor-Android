@@ -6,6 +6,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingRegistrations
 import de.markusressel.mkdocseditor.feature.uploads.domain.RegistrationOutcome
+import de.markusressel.mkdocseditor.feature.uploads.domain.UploadTarget
 import de.markusressel.mkdocsrestclient.reservation.ReservationResultModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import de.markusressel.mkdocsrestclient.resource.ResourceModel
@@ -38,13 +39,13 @@ class PendingRegistrationsTest {
         store.close()
     }
 
+    private fun targetOf(owner: UploadOwner) = UploadTarget(owner, store, api, completion = { upload, resource ->
+        completed += upload to resource
+        store.remove(upload.reservationId)
+    })
+
     private fun gate(scope: CoroutineScope) = PendingRegistrations(
-        store = store,
-        api = api,
-        completion = { upload, resource ->
-            completed += upload to resource
-            store.remove(upload.reservationId)
-        },
+        targetOf = ::targetOf,
         scope = scope,
         device = { "Pixel 8" },
         io = scope.coroutineContext[kotlinx.coroutines.CoroutineDispatcher]!!,
@@ -221,7 +222,7 @@ class PendingRegistrationsTest {
         assertEquals(1, api.registrations.size)
 
         api.registrationFailure = null
-        assertEquals(RegistrationOutcome.Registered, gate.registerNow(owner))
+        assertEquals(RegistrationOutcome.Registered, gate.registerNow(targetOf(owner)))
         stage("b")
         gate.awaitRegistered(owner)
         assertEquals(3, api.registrations.size)
@@ -296,7 +297,7 @@ class PendingRegistrationsTest {
         stage("lost")
         var now = 1_000L
         api.dropResults = setOf("lost")
-        val gate = PendingRegistrations(store, api, { _, _ -> }, backgroundScope, device = { null }, clock = { now }, io = coroutineContext[kotlinx.coroutines.CoroutineDispatcher]!!)
+        val gate = PendingRegistrations({ UploadTarget(it, store, api, { _, _ -> }) }, backgroundScope, device = { null }, clock = { now }, io = coroutineContext[kotlinx.coroutines.CoroutineDispatcher]!!)
 
         gate.awaitRegistered(owner)
 
@@ -335,7 +336,7 @@ class PendingRegistrationsTest {
         stage("a")
         listOf(0, 502, 503, 504, 408, 429).forEach { status ->
             api.registrationFailure = { status }
-            assertEquals(false, assertIs<RegistrationOutcome.Failed>(gate(backgroundScope).registerNow(owner)).answered)
+            assertEquals(false, assertIs<RegistrationOutcome.Failed>(gate(backgroundScope).registerNow(targetOf(owner))).answered)
         }
         assertEquals(0, store.get("a")!!.failures)
     }
@@ -345,7 +346,7 @@ class PendingRegistrationsTest {
         listOf("a", "b", "bad", "c").forEach { stage(it) }
         api.registrationFailure = { items -> if (items.any { it.reservationId == "bad" }) 500 else null }
 
-        assertIs<RegistrationOutcome.Registered>(gate(backgroundScope).registerNow(owner))
+        assertIs<RegistrationOutcome.Registered>(gate(backgroundScope).registerNow(targetOf(owner)))
 
         assertTrue(listOf("a", "b", "c").all { store.get(it)!!.state == StagedState.Registered })
         val bad = store.get("bad")!!
@@ -394,7 +395,7 @@ class PendingRegistrationsTest {
         stage("a")
         api.registrationFailure = { 409 }
 
-        assertIs<RegistrationOutcome.Failed>(gate(backgroundScope).registerNow(owner))
+        assertIs<RegistrationOutcome.Failed>(gate(backgroundScope).registerNow(targetOf(owner)))
 
         assertEquals(1, api.registrations.size)
         assertEquals(StagedState.Staged, store.get("a")!!.state)
@@ -405,7 +406,7 @@ class PendingRegistrationsTest {
         stage("a")
         api.registrationFailure = { 401 }
 
-        assertIs<RegistrationOutcome.SignedOut>(gate(backgroundScope).registerNow(owner))
+        assertIs<RegistrationOutcome.SignedOut>(gate(backgroundScope).registerNow(targetOf(owner)))
         assertEquals(StagedState.Staged, store.get("a")!!.state)
     }
 
@@ -413,7 +414,7 @@ class PendingRegistrationsTest {
     fun `at most 100 files go into one registration`() = runTest {
         repeat(150) { stage("f$it") }
 
-        gate(backgroundScope).registerNow(owner)
+        gate(backgroundScope).registerNow(targetOf(owner))
 
         assertEquals(listOf(100, 50), api.registrations.map { it.size })
         assertTrue(store.all.all { it.state == StagedState.Registered })

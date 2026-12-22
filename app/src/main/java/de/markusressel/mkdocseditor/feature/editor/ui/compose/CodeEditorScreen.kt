@@ -66,6 +66,10 @@ internal data class CodeEditorScreen(
      */
     override val key: ScreenKey = uniqueScreenKey
 
+    /** the server the document is open on, null until it is; not kept across process death, it then opens anew */
+    @Transient
+    internal var backendId: Long? = null
+
     @Composable
     override fun Content() {
         val navigator = LocalNavigator.currentOrThrow
@@ -112,6 +116,8 @@ internal data class CodeEditorScreen(
             }
         }
 
+        LaunchedEffect(viewModel) { backendId = viewModel.awaitBackendId() }
+
         LaunchedEffect(viewModel) {
             viewModel.navigationEvents.collect { request ->
                 when (request) {
@@ -127,6 +133,7 @@ internal data class CodeEditorScreen(
                     is CodeEditorViewModel.NavigationRequest.OpenHistory ->
                         navigator.push(
                             HistoryScreen(
+                                wiki = request.wiki,
                                 documentId = request.documentId,
                                 canRestore = request.canRestore,
                                 canRevert = request.canRevert,

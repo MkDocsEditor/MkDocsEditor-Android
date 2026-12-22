@@ -14,10 +14,10 @@ import javax.inject.Singleton
  */
 @Singleton
 internal class TooLargeCopies @Inject constructor() {
-    private val _ids = MutableStateFlow<Set<String>>(emptySet())
-    val ids: StateFlow<Set<String>> = _ids.asStateFlow()
+    private val _copies = MutableStateFlow<Set<CopyOfPage>>(emptySet())
+    val copies: StateFlow<Set<CopyOfPage>> = _copies.asStateFlow()
 
-    fun set(documentId: String, tooLarge: Boolean) {
-        _ids.update { old -> if (tooLarge) old + documentId else old - documentId }
+    fun set(copy: CopyOfPage, tooLarge: Boolean) {
+        _copies.update { old -> if (tooLarge) old + copy else old - copy }
     }
 }

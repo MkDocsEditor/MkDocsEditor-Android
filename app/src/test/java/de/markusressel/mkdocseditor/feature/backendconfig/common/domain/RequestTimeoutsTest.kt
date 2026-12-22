@@ -6,6 +6,7 @@ import de.markusressel.mkdocsrestclient.CONNECT_TIMEOUT_MS
 import de.markusressel.mkdocsrestclient.MkDocsRestClient
 import de.markusressel.mkdocsrestclient.RequestKind
 import de.markusressel.mkdocsrestclient.RequestManager
+import de.markusressel.mkdocsrestclient.RequestTarget
 import de.markusressel.mkdocsrestclient.reference.MoveRequestModel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -30,7 +31,7 @@ import kotlin.test.assertTrue
 class RequestTimeoutsTest {
 
     private val server = TestHttpServer()
-    private val requestManager = RequestManager(baseUrl = { "http://127.0.0.1:${server.port}/" })
+    private val requestManager = RequestManager { RequestTarget("http://127.0.0.1:${server.port}/") }
     private val client = MkDocsRestClient(requestManager)
 
     @After

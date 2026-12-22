@@ -325,6 +325,11 @@ internal class ItemActions(
                 closeDeleteDialog(dialog.item)
                 showMessage(BrowserMessage.Text(R.string.delete_queued))
             }
+
+            DeleteOutcome.QueuedUntilSignIn -> {
+                closeDeleteDialog(dialog.item)
+                showMessage(BrowserMessage.Text(R.string.delete_queued_signed_out))
+            }
         }
     }
 

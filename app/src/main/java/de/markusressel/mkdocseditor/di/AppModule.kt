@@ -25,10 +25,11 @@ import de.markusressel.mkdocseditor.feature.preferences.data.KutePreferencesHold
 import de.markusressel.mkdocseditor.feature.theme.domain.ApplicationNightMode
 import de.markusressel.mkdocseditor.auth.domain.AuthRepository
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.BackendManager
+import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.BoundRestClients
+import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.LoggingBoundRestClients
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.createSelectedBackendRestClient
 import de.markusressel.mkdocsrestclient.DummyMkDocsRestClient
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
-import de.markusressel.mkdocsrestclient.reference.ItemType
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalCopyRedirects
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import io.objectbox.BoxStore
@@ -109,16 +110,7 @@ class AppModule {
      */
     @Provides
     @Singleton
-    fun provideLocalCopyRedirects(store: LocalDocumentStore, restClient: IMkDocsRestClient): LocalCopyRedirects {
-        return LocalCopyRedirects(store) { oldIds ->
-            restClient.getMoved(oldIds).fold(
-                success = { answer ->
-                    answer.moved.filter { it.item.type == ItemType.DOCUMENT }.associate { it.oldId to it.item.id }
-                },
-                failure = { throw it },
-            )
-        }
-    }
+    fun provideLocalCopyRedirects(): LocalCopyRedirects = LocalCopyRedirects()
 
     @Provides
     @Singleton
@@ -136,6 +128,20 @@ class AppModule {
         return when (kutePreferencesHolder.demoMode.persistedValue.value) {
             true -> DummyMkDocsRestClient()
             else -> createSelectedBackendRestClient(backendManager::getSelectedBackend, authRepository)
+        }
+    }
+
+    @Provides
+    @Singleton
+    internal fun provideBoundRestClients(
+        kutePreferencesHolder: KutePreferencesHolder,
+        authRepository: AuthRepository,
+        restClient: IMkDocsRestClient,
+    ): BoundRestClients {
+        val clients = LoggingBoundRestClients(authRepository) { kutePreferencesHolder.logNetworkRequests.persistedValue.value }
+        // the demo has one client for everything
+        return BoundRestClients { backend, session, account ->
+            if (kutePreferencesHolder.demoMode.persistedValue.value) restClient else clients.of(backend, session, account)
         }
     }
 

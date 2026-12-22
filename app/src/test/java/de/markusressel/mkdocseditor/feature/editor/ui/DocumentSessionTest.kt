@@ -1,8 +1,9 @@
 package de.markusressel.mkdocseditor.feature.editor.ui
 
+import de.markusressel.mkdocseditor.data.persistence.SavedDocumentView
 import de.markusressel.mkdocseditor.feature.auth.backendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
-import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendServerConfig
+import de.markusressel.mkdocseditor.feature.uploads.domain.PageMemory
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import de.markusressel.mkdocsrestclient.sync.automerge.DocumentNotLoadableException
 import de.markusressel.mkdocsrestclient.sync.automerge.KeptText
@@ -16,7 +17,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import java.io.IOException
 import kotlin.test.Test
@@ -89,7 +89,7 @@ class DocumentSessionTest {
         fun serverAnswered() = listener.onServerAnswered()
     }
 
-    private inner class FakeEnvironment(scope: TestScope) : DocumentSessionEnvironment {
+    private inner class FakeEnvironment(scope: TestScope) : DocumentSessionEnvironment, DocumentWiki {
         override val ioDispatcher = UnconfinedTestDispatcher(scope.testScheduler)
         override val networkChanges = MutableSharedFlow<Unit>()
         override val sessionChanges = MutableSharedFlow<Long>()
@@ -112,12 +112,12 @@ class DocumentSessionTest {
         var loadCount = 0
         val cacheUpdates = mutableListOf<Pair<String, String>>()
 
-        override fun isSignedIn(backendId: Long) = signedIn
-        override fun onUnauthenticated(backendId: Long) {
+        override fun isSignedIn() = signedIn
+        override fun onUnauthenticated() {
             unauthenticated += backendId
         }
 
-        override fun onServerAnswered(backendId: Long) {
+        override fun onServerAnswered() {
             serverAnswers += backendId
         }
 
@@ -126,12 +126,21 @@ class DocumentSessionTest {
             this.tooLarge += documentId to tooLarge
         }
 
-        override suspend fun currentBackend() = backend
+        override val backendId get() = backend!!.id
+        override val bound = null
+        override val pages = object : PageMemory by NoPageMemory {
+            override suspend fun saveText(documentId: String, text: String, modtime: Long?) {
+                cacheUpdates += documentId to text
+            }
+        }
+
+        /** the wiki the user selected meanwhile, if another one */
+        var selected: DocumentWiki? = null
+
+        override suspend fun currentWiki(): DocumentWiki? = selected ?: this.takeIf { backend != null }
 
         override fun createSyncedDocument(
             documentId: String,
-            serverConfig: BackendServerConfig,
-            backendId: Long,
             listener: AutomergeDocumentSyncManager.Listener,
             instanceId: String,
         ): SyncedDocument = FakeDocument(documentId, localCopyText, listener).also {
@@ -141,7 +150,7 @@ class DocumentSessionTest {
         }
 
         var openDocument: String? = null
-        override fun onDocumentOpen(documentId: String?) {
+        override fun onDocumentOpen(wiki: DocumentWiki?, documentId: String?) {
             openDocument = documentId
         }
 
@@ -165,10 +174,15 @@ class DocumentSessionTest {
             onCached(cached)
             return loadAnswer?.await() ?: DocumentLoad(cached)
         }
+    }
 
-        override suspend fun updateContentCache(documentId: String, text: String) {
-            cacheUpdates += documentId to text
-        }
+    private object NoPageMemory : PageMemory {
+        override suspend fun saveText(documentId: String, text: String, modtime: Long?) = Unit
+        override suspend fun saveEditorState(documentId: String, text: String, selection: Int) = Unit
+        override suspend fun splitRatio(documentId: String): Float? = null
+        override suspend fun saveSplitRatio(documentId: String, ratio: Float) = Unit
+        override suspend fun view(documentId: String): SavedDocumentView? = null
+        override suspend fun saveView(documentId: String, view: SavedDocumentView) = Unit
     }
 
     private class FakeHost : DocumentSession.Host {
@@ -509,6 +523,25 @@ class DocumentSessionTest {
     }
 
     @Test
+    fun `a moved document opens in the wiki that told its current id, not in the one selected meanwhile`() = test { f ->
+        val other = FakeEnvironment(this).apply { backend = backendConfig(2) }
+        f.environment.localCopyInStore = false
+        f.environment.redirects = mapOf("old" to "current")
+        val answer = CompletableDeferred<Unit>().also { f.environment.redirectAnswer = it }
+        f.open("old")
+        f.environment.selected = other
+        answer.complete(Unit)
+
+        assertEquals(listOf("current"), f.environment.documents.map { it.documentId })
+        assertTrue(other.documents.isEmpty())
+        assertEquals(1, f.session.wiki?.backendId)
+
+        // only that one document: the next one opens in the selected wiki
+        f.session.setDocument("page")
+        assertEquals(listOf("page"), other.documents.map { it.documentId })
+    }
+
+    @Test
     fun `an existing copy opens without looking for moved copies`() = test { f ->
         f.open()
         assertEquals(0, f.environment.redirectLookups)
@@ -792,5 +825,24 @@ class DocumentSessionTest {
         assertEquals(1, f.document.persists)
         f.session.close()
         assertTrue(f.document.shutDown)
+    }
+
+    @Test
+    fun `a document stays with its wiki when another one is selected while it is open`() = test { f ->
+        f.open()
+        val other = FakeEnvironment(this).apply { backend = backendConfig(2) }
+        f.environment.selected = other
+        f.document.connected()
+        f.document.textArrived("server text")
+        f.document.serverAnswered()
+
+        // the network changes: it connects again
+        f.environment.networkChanges.emit(Unit)
+
+        assertEquals(1L, f.session.wiki?.backendId)
+        assertEquals(listOf("page" to "server text"), f.environment.cacheUpdates)
+        assertEquals(listOf(1L), f.environment.serverAnswers)
+        assertTrue(other.cacheUpdates.isEmpty())
+        assertTrue(other.documents.isEmpty())
     }
 }

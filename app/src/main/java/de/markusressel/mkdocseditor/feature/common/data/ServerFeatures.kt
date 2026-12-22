@@ -2,6 +2,7 @@ package de.markusressel.mkdocseditor.feature.common.data
 
 import de.markusressel.mkdocseditor.auth.domain.AuthRepository
 import de.markusressel.mkdocseditor.feature.auth.common.data.AuthBackends
+import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.toBackendRef
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
@@ -24,13 +25,16 @@ internal class ServerFeatures @Inject constructor(
     private val known = ConcurrentHashMap<String, Known>()
 
     /** false while the server can't be asked and has not been before */
-    suspend fun has(feature: String): Boolean = feature in (known()?.features ?: emptySet())
+    suspend fun has(feature: String): Boolean = has(feature, backends.selected())
 
-    /** the largest file the server takes; null while it can't be asked, or if it does not say */
-    suspend fun maxUploadBytes(): Long? = known()?.maxUploadBytes
+    /** see [has], for work that stays with its server when another one is selected */
+    suspend fun has(feature: String, backend: BackendConfig?): Boolean = feature in (known(backend)?.features ?: emptySet())
 
-    private suspend fun known(): Known? {
-        val backend = backends.selected()?.toBackendRef() ?: return null
+    /** the largest file [backend] takes; null while it can't be asked, or if it does not say */
+    suspend fun maxUploadBytes(backend: BackendConfig): Long? = known(backend)?.maxUploadBytes
+
+    private suspend fun known(config: BackendConfig?): Known? {
+        val backend = config?.toBackendRef() ?: return null
         known[backend.baseUrl]?.let { return it }
         return try {
             val info = authRepository.serverInfo(backend)

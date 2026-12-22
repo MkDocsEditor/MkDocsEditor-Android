@@ -47,19 +47,33 @@ import java.io.RandomAccessFile
 class BackendNotConfiguredException : IOException("No backend is configured")
 
 /**
+ * The account a request belongs to signed out on this device, so the request was not sent
+ */
+class SignedOutException : IOException("The account of this request is signed out")
+
+/**
+ * Where one request goes. It is read once per request, so its URL, its session and what a 401 means for that session
+ * always belong to the same server and account, also when the user selects another one meanwhile.
+ *
+ * @param baseUrl the base URL of the backend (with a trailing slash)
+ * @param authorization the value of the Authorization header, null to send none
+ * @param onUnauthorized called (on a network thread) when the server answers this request with 401
+ */
+class RequestTarget(
+    val baseUrl: String,
+    val authorization: String? = null,
+    val onUnauthorized: () -> Unit = {},
+)
+
+/**
  * Created by Markus on 08.02.2018.
  *
- * @param baseUrl the base URL of the backend (with a trailing slash), or null when none is
- * configured. It is asked for every request, because Android can restore any screen after
- * process death: nothing has to run before a request can go to the right host, and there is
- * no default host a request could go to instead.
- * @param authorizationProvider supplies the Authorization header of every request
- * @param unauthorizedListener called (on a network thread) whenever the server answers 401
+ * @param target where the next request goes. It is asked for every request, because Android can restore any screen after
+ * process death: nothing has to run before a request can go to the right host, and there is no default host a request
+ * could go to instead. When it throws an [IOException], the request fails with it and is never sent.
  */
 class RequestManager(
-    private val baseUrl: () -> String? = { null },
-    private val authorizationProvider: AuthorizationProvider = AuthorizationProvider.NONE,
-    private val unauthorizedListener: () -> Unit = {},
+    private val target: () -> RequestTarget = { throw BackendNotConfiguredException() },
 ) {
 
     private val fuelManager = FuelManager()
@@ -74,27 +88,18 @@ class RequestManager(
         }
 
 
-    private val unauthorizedInterceptor: FoldableResponseInterceptor =
-        { next: (Request, Response) -> Response ->
-            { req: Request, res: Response ->
-                if (res.statusCode == 401) {
-                    unauthorizedListener()
-                }
-                next(req, res)
-            }
-        }
+    private class Refusal(val reason: IOException)
 
-    private val notConfiguredInterceptor: FoldableRequestInterceptor =
+    private val refusalInterceptor: FoldableRequestInterceptor =
         { next: (Request) -> Request ->
             { req: Request ->
-                if (req.url.host == NOT_CONFIGURED_HOST) throw FuelError.wrap(BackendNotConfiguredException())
+                req.getTag(Refusal::class)?.let { throw FuelError.wrap(it.reason) }
                 next(req)
             }
         }
 
     init {
-        fuelManager.addRequestInterceptor(notConfiguredInterceptor)
-        fuelManager.addResponseInterceptor(unauthorizedInterceptor)
+        fuelManager.addRequestInterceptor(refusalInterceptor)
     }
 
     /**
@@ -112,16 +117,6 @@ class RequestManager(
     }
 
     /**
-     * @return the absolute URL of an API path. Fuel cannot build a request without a host, so
-     * without a backend it is a reserved name (RFC 6761), and [notConfiguredInterceptor] fails
-     * the request before it is sent.
-     */
-    private fun absoluteUrl(path: String): String {
-        val base = baseUrl() ?: "https://$NOT_CONFIGURED_HOST/"
-        return base + path.removePrefix("/")
-    }
-
-    /**
      * Creates an (authenticated) request
      *
      * @param url the url
@@ -134,20 +129,32 @@ class RequestManager(
         urlParameters: Parameters = emptyList(),
         method: Method,
         kind: RequestKind = RequestKind.Quick,
-    ): Request = getAuthenticatedRequest(fuelManager.request(method, absoluteUrl(url), urlParameters)).withTimeouts(kind)
-
-    /**
-     * Applies the Authorization header to a request
-     */
-    private fun getAuthenticatedRequest(request: Request): Request {
+    ): Request {
+        val target = try {
+            target()
+        } catch (e: IOException) {
+            return refusedRequest(e, url, urlParameters, method)
+        }
+        val request = fuelManager.request(method, target.baseUrl + url.removePrefix("/"), urlParameters)
         // API client: no WWW-Authenticate challenges, passes the CSRF check of the backend
         request.header(HEADER_REQUESTED_WITH)
-        authorizationProvider.authorization()?.let {
-            return request.header("Authorization" to it)
+        target.authorization?.let { request.header("Authorization" to it) }
+        val transformResponse = request.executionOptions.responseTransformer
+        request.executionOptions.responseTransformer = { req, res ->
+            if (res.statusCode == 401) target.onUnauthorized()
+            transformResponse(req, res)
         }
-
-        return request
+        return request.withTimeouts(kind)
     }
+
+    /**
+     * A request that fails with [reason] before it is sent. Fuel can not build a request without a host, so it has a
+     * reserved name (RFC 6761).
+     */
+    private fun refusedRequest(reason: IOException, url: String, urlParameters: Parameters, method: Method): Request =
+        fuelManager.request(method, "https://$REFUSED_HOST/" + url.removePrefix("/"), urlParameters).apply {
+            tag(Refusal(reason))
+        }
 
     /**
      * Do a simple status code request
@@ -344,7 +351,7 @@ class RequestManager(
     companion object {
         val HEADER_CONTENT_TYPE_JSON = "Content-Type" to "application/json"
         val HEADER_REQUESTED_WITH = "X-Requested-With" to "MkDocsEditor-Android"
-        private const val NOT_CONFIGURED_HOST = "backend-not-configured.invalid"
+        private const val REFUSED_HOST = "not-sent.invalid"
     }
 
 }

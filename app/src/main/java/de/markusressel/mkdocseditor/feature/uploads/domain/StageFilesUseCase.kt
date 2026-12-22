@@ -18,12 +18,9 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceKind
 import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
 import de.markusressel.mkdocseditor.feature.uploads.data.PendingBlob
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
-import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
-import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
-import de.markusressel.mkdocsrestclient.IMkDocsRestClient
+import de.markusressel.mkdocsrestclient.reservation.ReservationApi
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
-import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -74,18 +71,13 @@ internal data class StageResult(
  */
 internal class StageFilesUseCase(
     private val source: UploadSource,
-    private val store: StagedUploadStore,
-    private val owner: suspend () -> UploadOwner?,
     /** the paths others are uploading, null when the server can't be asked */
-    private val reservedPaths: suspend () -> Set<String>?,
+    private val reservedPaths: suspend (ReservationApi) -> Set<String>?,
     /** new files wait for a registration: the gate has to wait for it again */
     private val onStaged: suspend () -> Unit,
-    /** the actor and lineage of the stored copy of a page on the owner's server, null without one */
-    private val lineageOf: (documentId: String, owner: UploadOwner) -> CopyLineage? = { _, _ -> null },
-    /** the largest file the server takes, null if it does not say */
-    private val maxUploadBytes: suspend () -> Long? = { null },
     /** the width of an image, null if it can not be read */
     private val imageWidth: (ByteArray) -> Int? = ::readImageWidth,
+    private val maxUploadBytes: suspend (BoundWiki) -> Long? = { null },
     private val shrink: (name: String, bytes: ByteArray) -> ByteArray = ::shrinkImage,
     private val newReservationId: () -> String = { UUID.randomUUID().toString() },
     private val clock: () -> Long = System::currentTimeMillis,
@@ -93,18 +85,12 @@ internal class StageFilesUseCase(
     @Inject
     constructor(
         files: EditorFiles,
-        store: StagedUploadStore,
-        owners: UploadOwners,
-        restClient: IMkDocsRestClient,
         registrations: PendingRegistrations,
-        localDocumentStore: LocalDocumentStore,
         serverFeatures: ServerFeatures,
     ) : this(
         source = files,
-        store = store,
-        owner = { owners.current()?.owner },
-        reservedPaths = {
-            restClient.listReservations().fold(
+        reservedPaths = { api ->
+            api.listReservations().fold(
                 success = { list -> list.filter { it.state !in FINISHED }.mapNotNullTo(mutableSetOf()) { it.path } },
                 failure = { error ->
                     Timber.w(error) { "Could not ask the server for the files others upload" }
@@ -113,13 +99,45 @@ internal class StageFilesUseCase(
             )
         },
         onStaged = { registrations.reset() },
-        lineageOf = { documentId, owner ->
-            // the copy the page syncs with: its actor is bound to this account on the server
-            localDocumentStore.load(documentId)
-                ?.takeUnless { it.isFromOtherServer(owner.origin) }
-                ?.let { CopyLineage(it.actorId, it.epoch) }
-        },
-        maxUploadBytes = { serverFeatures.maxUploadBytes() },
+        maxUploadBytes = { wiki -> serverFeatures.maxUploadBytes(wiki.backend) },
+    )
+
+    /**
+     * Where files are staged. They stay there when another wiki is selected while they are copied.
+     *
+     * @param lineageOf the actor and lineage of the stored copy of a page of this wiki, null without one
+     * @param maxUploadBytes the largest file the server takes, null if it does not say
+     */
+    class Wiki(
+        val uploads: UploadTarget,
+        val lineageOf: (documentId: String) -> CopyLineage? = { null },
+        val maxUploadBytes: suspend () -> Long? = { null },
+    )
+
+    /**
+     * See the other `invoke`
+     *
+     * @param wiki the one the files are added in: that of the open page, which can be another one than the selected
+     */
+    suspend operator fun invoke(
+        wiki: BoundWiki,
+        target: StageTarget,
+        uris: List<Uri>,
+        altText: String = "",
+        maxWidth: Int? = null,
+        onProgress: (TransferProgress) -> Unit = {},
+    ): StageResult = invoke(
+        Wiki(
+            uploads = wiki.uploads,
+            lineageOf = { documentId ->
+                // the copy the page syncs with: its actor is bound to this account on the server
+                wiki.documents.load(documentId)
+                    ?.takeUnless { it.isFromOtherServer(wiki.owner.origin) }
+                    ?.let { CopyLineage(it.actorId, it.epoch) }
+            },
+            maxUploadBytes = { maxUploadBytes(wiki) },
+        ),
+        target, uris, altText, maxWidth, onProgress,
     )
 
     /**
@@ -130,18 +148,21 @@ internal class StageFilesUseCase(
      * @param onProgress how far copying the current file is
      */
     suspend operator fun invoke(
+        wiki: Wiki,
         target: StageTarget,
         uris: List<Uri>,
         altText: String = "",
         maxWidth: Int? = null,
         onProgress: (TransferProgress) -> Unit = {},
     ): StageResult {
-        val owner = owner() ?: return StageResult(emptyList(), R.string.upload_no_server)
+        val uploads = wiki.uploads
+        val owner = uploads.owner
+        val store = uploads.store
         // asked once; without an answer every name gets a part of its id, as offline
-        val reserved = withContext(Dispatchers.IO) { reservedPaths() }
-        val limit = maxUploadBytes()
+        val reserved = withContext(Dispatchers.IO) { reservedPaths(uploads.api) }
+        val limit = wiki.maxUploadBytes()
         val lineage = target.page?.let { page ->
-            withContext(Dispatchers.IO) { lineageOf(page.documentId, owner) } ?: page.lineage
+            withContext(Dispatchers.IO) { wiki.lineageOf(page.documentId) } ?: page.lineage
         }
         val staged = withContext(Dispatchers.IO) { store.ofOwner(owner) }
         val taken = mutableSetOf<String>()

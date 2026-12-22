@@ -57,8 +57,8 @@ class UploadsViewModelTest {
         override suspend fun tryNow(reservationId: String) { calls += "now $reservationId" }
         override suspend fun discard(reservationId: String) { calls += "discard $reservationId" }
         override suspend fun discardOtherAccount(files: OtherAccountFiles) { calls += "discard all of ${files.account}" }
-        override suspend fun deleteAnyway(id: Long) { calls += "delete anyway $id" }
-        override suspend fun keep(id: Long) { calls += "keep $id" }
+        override suspend fun deleteAnyway(delete: QueuedDelete) { calls += "delete anyway ${delete.id}" }
+        override suspend fun keep(delete: QueuedDelete) { calls += "keep ${delete.id}" }
     }
 
     private fun viewModel(
@@ -84,8 +84,8 @@ class UploadsViewModelTest {
 
         assertEquals(listOf(2L, 1L), viewModel.deletes.value.map { it.id })
 
-        viewModel.deleteAnyway(2)
-        viewModel.keep(1)
+        viewModel.deleteAnyway(viewModel.deletes.value.first())
+        viewModel.keep(viewModel.deletes.value.last())
         assertEquals(listOf("delete anyway 2", "keep 1"), actions.calls)
     }
 

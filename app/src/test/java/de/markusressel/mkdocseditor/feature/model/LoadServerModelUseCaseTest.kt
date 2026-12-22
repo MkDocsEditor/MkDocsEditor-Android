@@ -48,7 +48,7 @@ class LoadServerModelUseCaseTest {
     @TempDir
     lateinit var dir: File
 
-    private val loadModel by lazy { LoadServerModelUseCase(client, ModelFiles(dir)) }
+    private val loadModel by lazy { LoadServerModelUseCase({ "1/anna" to client }, ModelFiles(dir)) }
 
     private val stl = """
         solid test
@@ -113,7 +113,7 @@ class LoadServerModelUseCaseTest {
         assertIs<ServerModel.Loaded>(loadModel("r1"))
         assertEquals(listOf(null, "\"v1\""), sentEtags)
         // after process death too
-        assertIs<ServerModel.Loaded>(LoadServerModelUseCase(client, ModelFiles(dir))("r1"))
+        assertIs<ServerModel.Loaded>(LoadServerModelUseCase({ "1/anna" to client }, ModelFiles(dir))("r1"))
         assertEquals(listOf(null, "\"v1\"", "\"v1\""), sentEtags)
 
         currentEtag = "\"v2\""

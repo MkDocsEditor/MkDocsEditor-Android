@@ -22,7 +22,7 @@ class DownloadRevalidatedTest {
 
     private val server = MockWebServer()
 
-    private val requestManager = RequestManager(baseUrl = { server.url("/").toString() })
+    private val requestManager = RequestManager { RequestTarget(server.url("/").toString()) }
 
     @BeforeTest
     fun start() {

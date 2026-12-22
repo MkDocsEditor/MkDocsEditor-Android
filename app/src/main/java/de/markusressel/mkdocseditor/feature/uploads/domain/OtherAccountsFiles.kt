@@ -6,7 +6,6 @@ import de.markusressel.mkdocseditor.feature.backendconfig.common.data.Registered
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WikiScope
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigFlowUseCase
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigUseCase
-import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocsrestclient.reservation.ReservationApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -44,7 +43,7 @@ internal class OtherAccountsFiles @Inject constructor(
     authRepository: AuthRepository,
     private val owners: UploadOwners,
     private val wikiScope: WikiScope,
-    private val restClient: IMkDocsRestClient,
+    private val wikis: BoundWikis,
 ) {
     private val discarded = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
@@ -79,12 +78,13 @@ internal class OtherAccountsFiles @Inject constructor(
         }
         discarded.tryEmit(Unit)
         if (registered.isEmpty()) return
-        // the client talks to the selected server: the registrations of another one stay until they expire
-        if (backend()?.id != files.backendId) {
+        // only as the account signed in to that server: the registrations of another one stay until they expire
+        val wiki = wikis.current()
+        if (wiki?.backendId != files.backendId) {
             Timber.w { "Not cancelling ${registered.size} registrations of ${files.account}: their server is no longer selected" }
             return
         }
-        cancelRegistrations(restClient, registered)
+        cancelRegistrations(wiki.client, registered)
     }
 }
 

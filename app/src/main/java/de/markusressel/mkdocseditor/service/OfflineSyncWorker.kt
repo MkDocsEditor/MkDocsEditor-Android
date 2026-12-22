@@ -13,10 +13,9 @@ import androidx.work.WorkerParameters
 import com.github.ajalt.timberkt.Timber
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
-import de.markusressel.mkdocseditor.data.persistence.DocumentContentPersistenceManager
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DataRepository
 import de.markusressel.mkdocseditor.feature.preferences.data.KutePreferencesHolder
-import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import kotlinx.coroutines.CancellationException
 
 internal const val OFFLINE_SYNC_WORK_NAME = "update-offline-cache"
@@ -46,8 +45,7 @@ internal class OfflineSyncWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted workerParams: WorkerParameters,
     private val dataRepository: DataRepository,
-    private val restClient: IMkDocsRestClient,
-    private val documentContentPersistenceManager: DocumentContentPersistenceManager,
+    private val wikis: BoundWikis,
     private val preferencesHolder: KutePreferencesHolder,
 ) : CoroutineWorker(appContext, workerParams) {
 
@@ -66,7 +64,12 @@ internal class OfflineSyncWorker @AssistedInject constructor(
     }
 
     private suspend fun work(): CacheOutcome {
+        // the pages of one server and account, also when another one is selected during the run: page ids are path hashes
+        // that both can have, so the text of one could show as the offline copy of the other
+        val wiki = wikis.current() ?: return CacheOutcome.NotSignedIn
         val documents = dataRepository.getAllDocuments()
+        // the list may be of the other one already
+        if (!wiki.isSelected()) return CacheOutcome.SomeFailed
         val documentIds = documents.map { it.id }
         // fetched after the tree was read: the text is at least as new as this
         val modtimes = documents.associate { it.id to it.modtime.time }
@@ -74,10 +77,8 @@ internal class OfflineSyncWorker @AssistedInject constructor(
         // use random order to evenly distribute probability of caching a document
         val outcome = cacheDocuments(
             documentIds = documentIds.shuffled(),
-            getContent = restClient::getDocumentContent,
-            store = { documentId, text ->
-                documentContentPersistenceManager.insertOrUpdate(documentId = documentId, text = text, modtime = modtimes[documentId])
-            },
+            getContent = wiki.client::getDocumentContent,
+            store = { documentId, text -> wiki.pages.contents.insertOrUpdate(documentId, text, modtimes[documentId]) },
         )
         if (outcome == CacheOutcome.Complete) {
             Timber.d { "Offline cache sync job complete." }

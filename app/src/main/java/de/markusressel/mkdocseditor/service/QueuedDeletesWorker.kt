@@ -136,8 +136,8 @@ internal class WorkManagerDeleteWork(
 }
 
 /**
- * Starts the [QueuedDeletesWorker] whenever a delete waits for the server, and again on a new network or session,
- * when the server may be reachable again. Built in `UploadsModule`.
+ * Starts the [QueuedDeletesWorker] whenever a delete waits for the server, and again on a new network, session or wiki,
+ * when the server may be reachable again or is another one. Built in `UploadsModule`.
  */
 internal class QueuedDeletesScheduler(
     private val store: QueuedDeleteStore,
@@ -151,8 +151,10 @@ internal class QueuedDeletesScheduler(
         scope.launch {
             // only for deletes new to the queue: the worker itself takes deletes out of it, and needs no other run
             // for that
-            var known = emptySet<Long>()
-            store.changes.map { list -> list.filter { it.isDue(Long.MAX_VALUE) }.mapTo(mutableSetOf()) { it.id } }
+            // with the owner and the file: the deletes of another wiki have the same ids
+            var known = emptySet<Triple<Long, UploadOwner, String>>()
+            store.changes
+                .map { list -> list.filter { it.isDue(Long.MAX_VALUE) }.mapTo(mutableSetOf()) { Triple(it.id, it.owner, it.resourceId) } }
                 .distinctUntilChanged()
                 .collect { queued ->
                     if ((queued - known).isNotEmpty()) work.request()

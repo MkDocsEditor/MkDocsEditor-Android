@@ -3,9 +3,6 @@ package de.markusressel.mkdocseditor.feature.uploads.domain
 import com.github.ajalt.timberkt.Timber
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
-import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
-import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
-import de.markusressel.mkdocsrestclient.reservation.ReservationApi
 import de.markusressel.mkdocsrestclient.reservation.ReservationContentAnswer
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import java.util.UUID
@@ -19,10 +16,7 @@ import java.util.UUID
  * run goes on where this one stopped.
  */
 internal class SendStagedFiles(
-    private val store: StagedUploadStore,
-    private val api: ReservationApi,
     private val registrations: PendingRegistrations,
-    private val completion: UploadCompletion,
     private val clock: () -> Long = System::currentTimeMillis,
     private val chunkBytes: Long = CHUNK_BYTES,
     private val maxRunMs: Long = MAX_RUN_MS,
@@ -36,7 +30,10 @@ internal class SendStagedFiles(
 
         SignedOut,
 
-        /** the run ran out of time while files went to the server: the next one starts right away */
+        /**
+         * the run ran out of time while files went to the server, or another wiki was selected, whose files should not
+         * wait for the rest: the next one starts right away
+         */
         GoOn,
     }
 
@@ -55,15 +52,21 @@ internal class SendStagedFiles(
 
         SignedOut,
         OutOfTime,
+
+        /** another wiki was selected: the server goes on from the same byte once this one is selected again */
+        Deselected,
     }
 
     /**
+     * @param target the staged files of one server and account, the run stays with them
      * @param onProgress the file that is sent, the bytes the server has of it, and its size
      */
     suspend operator fun invoke(
-        owner: UploadOwner,
+        target: UploadTarget,
         onProgress: (upload: StagedUpload, doneBytes: Long, totalBytes: Long) -> Unit = { _, _, _ -> },
-    ): Result {
+    ): Result = target.run(onProgress)
+
+    private suspend fun UploadTarget.run(onProgress: (upload: StagedUpload, doneBytes: Long, totalBytes: Long) -> Unit): Result {
         val deadline = clock() + maxRunMs
         var progressed = false
         val onSent = { progressed = true }
@@ -74,7 +77,7 @@ internal class SendStagedFiles(
             val attempted = mutableSetOf<String>()
             // the files this registration is for: once it went through, the server took them from this account
             val staged = store.ofOwner(owner).filter { it.state == StagedState.Staged }.mapTo(HashSet()) { it.reservationId }
-            val registration = registrations.registerNow(owner)
+            val registration = registrations.registerNow(this)
             when (registration) {
                 RegistrationOutcome.SignedOut -> return Result.SignedOut
                 is RegistrationOutcome.Failed -> {
@@ -98,6 +101,7 @@ internal class SendStagedFiles(
                     Sent.Done, Sent.Failed -> Unit
                     Sent.SignedOut -> return Result.SignedOut
                     Sent.Unreachable, Sent.Paused -> return Result.TryAgainLater
+                    Sent.Deselected -> return Result.GoOn
                     Sent.OutOfTime -> return if (progressed) Result.GoOn else Result.TryAgainLater
                 }
             }
@@ -116,7 +120,7 @@ internal class SendStagedFiles(
      * @param registeredNow the server registered [upload] for this account in this run: it may write, so a `403` is
      * about the file
      */
-    private suspend fun send(
+    private suspend fun UploadTarget.send(
         upload: StagedUpload,
         deadline: Long,
         registeredNow: Boolean,
@@ -134,6 +138,7 @@ internal class SendStagedFiles(
         var wrongOffsets = 0
         while (true) {
             if (clock() >= deadline) return Sent.OutOfTime
+            if (!isSelected()) return Sent.Deselected
             // cancelled or discarded while a chunk was on its way: its bytes may be gone, and the server must not get
             // the rest of it. Staged again meanwhile, maybe with other bytes under the same id: it registers first
             val current = store.get(upload.reservationId)
@@ -225,12 +230,12 @@ internal class SendStagedFiles(
     }
 
     /** the server answered with an error for this file: it waits, the other files go first */
-    private fun failed(upload: StagedUpload): Sent {
+    private fun UploadTarget.failed(upload: StagedUpload): Sent {
         store.update(upload.reservationId) { it.failed(clock()) }
         return Sent.Failed
     }
 
-    private fun reject(upload: StagedUpload, reason: String, message: String?) {
+    private fun UploadTarget.reject(upload: StagedUpload, reason: String, message: String?) {
         store.update(upload.reservationId) { it.copy(state = StagedState.Rejected, reason = reason, message = message) }
     }
 

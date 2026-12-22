@@ -1,34 +1,30 @@
 package de.markusressel.mkdocseditor.feature.editor.ui
 
 import de.markusressel.mkdocseditor.auth.domain.AuthRepository
-import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
-import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendServerConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.SyncStatusStore
-import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigUseCase
 import de.markusressel.mkdocseditor.feature.editor.domain.GetDocumentUseCase
 import de.markusressel.mkdocseditor.feature.editor.domain.OpenDocuments
 import de.markusressel.mkdocseditor.feature.editor.domain.SyncedDocumentFactory
 import de.markusressel.mkdocseditor.feature.editor.domain.TooLargeCopies
-import de.markusressel.mkdocseditor.feature.filebrowser.data.DataRepository
 import de.markusressel.mkdocseditor.network.NetworkManager
 import de.markusressel.mkdocseditor.network.newValues
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalCopyRedirects
-import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import de.markusressel.mkdocsrestclient.sync.automerge.SyncedDocument
 import de.markusressel.mkdocseditor.util.Resource
 import de.markusressel.mkdocseditor.data.persistence.entity.DocumentEntity
+import de.markusressel.mkdocseditor.feature.editor.domain.CopyOfPage
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.map
 import java.util.Date
 import javax.inject.Inject
 
 internal class AndroidDocumentSessionEnvironment @Inject constructor(
-    private val dataRepository: DataRepository,
     private val getDocumentUseCase: GetDocumentUseCase,
-    private val getCurrentBackendConfigUseCase: GetCurrentBackendConfigUseCase,
     private val authRepository: AuthRepository,
-    private val localDocumentStore: LocalDocumentStore,
+    private val wikis: BoundWikis,
     private val localCopyRedirects: LocalCopyRedirects,
     networkManager: NetworkManager,
     private val syncedDocumentFactory: SyncedDocumentFactory,
@@ -43,44 +39,47 @@ internal class AndroidDocumentSessionEnvironment @Inject constructor(
 
     override val sessionChanges = authRepository.sessionChanges
 
-    override fun isSignedIn(backendId: Long) = authRepository.isSignedIn(backendId)
+    override suspend fun currentWiki(): DocumentWiki? = wikis.current()?.let { BoundDocumentWiki(it) }
 
-    override fun onUnauthenticated(backendId: Long) = authRepository.onUnauthenticated(backendId)
+    override fun onDocumentOpen(wiki: DocumentWiki?, documentId: String?) =
+        openDocuments.set(this, wiki?.bound?.let { bound -> documentId?.let { CopyOfPage(bound.documents, it) } })
 
-    override fun onServerAnswered(backendId: Long) = syncStatusStore.setLastSync(backendId, Date())
+    private inner class BoundDocumentWiki(override val bound: BoundWiki) : DocumentWiki {
+        private val authorization = syncedDocumentFactory.authorizationOf(bound)
 
-    override fun onTooLarge(documentId: String, tooLarge: Boolean) = tooLargeCopies.set(documentId, tooLarge)
+        override val backendId = bound.backendId
 
-    override suspend fun currentBackend(): BackendConfig? = getCurrentBackendConfigUseCase()
+        override val pages = bound.pages
 
-    override fun createSyncedDocument(
-        documentId: String,
-        serverConfig: BackendServerConfig,
-        backendId: Long,
-        listener: AutomergeDocumentSyncManager.Listener,
-        instanceId: String,
-    ): SyncedDocument = syncedDocumentFactory.create(documentId, serverConfig, backendId, listener, instanceId)
+        override fun isSignedIn() = authorization.isSignedIn
 
-    override fun onDocumentOpen(documentId: String?) = openDocuments.set(this, documentId)
+        override fun onUnauthenticated() = authorization.onRefused()
 
-    override fun hasLocalCopy(documentId: String) = localDocumentStore.contains(documentId)
+        override fun onServerAnswered() = syncStatusStore.setLastSync(backendId, Date())
 
-    override fun keptTexts(documentId: String) = localDocumentStore.keptTexts(documentId)
+        override fun onTooLarge(documentId: String, tooLarge: Boolean) = tooLargeCopies.set(CopyOfPage(bound.documents, documentId), tooLarge)
 
-    override fun discardKeptTexts(documentId: String) = localDocumentStore.discardKeptTexts(documentId)
+        override fun createSyncedDocument(
+            documentId: String,
+            listener: AutomergeDocumentSyncManager.Listener,
+            instanceId: String,
+        ): SyncedDocument = syncedDocumentFactory.create(bound, documentId, listener, authorization, instanceId)
 
-    override suspend fun followRedirect(documentId: String) = localCopyRedirects.beforeOpening(documentId)
+        override fun hasLocalCopy(documentId: String) = bound.documents.contains(documentId)
 
-    override suspend fun loadDocument(documentId: String, onCached: (CachedDocument?) -> Unit): DocumentLoad {
-        val resource = getDocumentUseCase(documentId) { onCached(it?.toCachedDocument()) }
-        return DocumentLoad(
-            document = resource.data?.toCachedDocument(),
-            error = (resource as? Resource.Error)?.error,
-        )
-    }
+        override fun keptTexts(documentId: String) = bound.documents.keptTexts(documentId)
 
-    override suspend fun updateContentCache(documentId: String, text: String) {
-        dataRepository.updateDocumentContentInCache(documentId, text)
+        override fun discardKeptTexts(documentId: String) = bound.documents.discardKeptTexts(documentId)
+
+        override suspend fun followRedirect(documentId: String) = localCopyRedirects.beforeOpening(bound.copies, documentId)
+
+        override suspend fun loadDocument(documentId: String, onCached: (CachedDocument?) -> Unit): DocumentLoad {
+            val resource = getDocumentUseCase(bound, documentId) { onCached(it?.toCachedDocument()) }
+            return DocumentLoad(
+                document = resource.data?.toCachedDocument(),
+                error = (resource as? Resource.Error)?.error,
+            )
+        }
     }
 
     private fun DocumentEntity.toCachedDocument() = CachedDocument(name, content.target?.text, title, metaTitle)

@@ -64,6 +64,9 @@ internal data class QueuedDelete(
     val retryAt: Long = 0,
     val createdAt: Long = 0,
 ) {
+    /** whether [other] is the same delete, maybe with another state */
+    fun isSame(other: QueuedDelete): Boolean = id == other.id && owner == other.owner && resourceId == other.resourceId
+
     /** the server kept the file; the user decides */
     val needsUser: Boolean get() = state != QueuedDeleteState.Queued
 
@@ -100,21 +103,25 @@ internal data class QueuedDelete(
     }
 }
 
-/** The files of the selected server scope deleted without a connection */
+/**
+ * The files of a server scope deleted without a connection. A record is always looked up with its owner and file: every
+ * scope counts its ids from 1, so after a switch the same id is another delete.
+ */
 internal interface QueuedDeleteStore {
     /** all of the scope, oldest first, with a new list whenever one changes */
     val changes: Flow<List<QueuedDelete>>
 
     fun ofOwner(owner: UploadOwner): List<QueuedDelete>
 
-    fun get(id: Long): QueuedDelete?
+    /** @return the record as it is now, null when it is gone */
+    fun get(delete: QueuedDelete): QueuedDelete?
 
     /** a file deleted again replaces its earlier record; @return the id */
     fun add(delete: QueuedDelete): Long
 
-    fun update(id: Long, change: (QueuedDelete) -> QueuedDelete): QueuedDelete?
+    fun update(delete: QueuedDelete, change: (QueuedDelete) -> QueuedDelete): QueuedDelete?
 
-    fun remove(id: Long): Boolean
+    fun remove(delete: QueuedDelete): Boolean
 }
 
 internal class ObjectBoxQueuedDeleteStore(
@@ -129,17 +136,20 @@ internal class ObjectBoxQueuedDeleteStore(
     override fun ofOwner(owner: UploadOwner): List<QueuedDelete> =
         persistence.ofOwner(owner.origin, owner.account).map { it.toModel() }
 
-    override fun get(id: Long): QueuedDelete? = persistence.byId(id)?.toModel()
+    override fun get(delete: QueuedDelete): QueuedDelete? = persistence.byId(delete.id)?.toModel()?.takeIf(delete::isSame)
 
     override fun add(delete: QueuedDelete): Long = persistence.put(delete.toEntity(QueuedDeleteEntity()))
 
-    override fun update(id: Long, change: (QueuedDelete) -> QueuedDelete): QueuedDelete? {
+    override fun update(delete: QueuedDelete, change: (QueuedDelete) -> QueuedDelete): QueuedDelete? {
         var changed: QueuedDelete? = null
-        persistence.update(id) { entity -> changed = change(entity.toModel()).also { it.toEntity(entity) } }
+        persistence.update(delete.id, matches = { it.isOf(delete) }) { entity -> changed = change(entity.toModel()).also { it.toEntity(entity) } }
         return changed
     }
 
-    override fun remove(id: Long): Boolean = persistence.remove(id)
+    override fun remove(delete: QueuedDelete): Boolean = persistence.remove(delete.id) { it.isOf(delete) }
+
+    private fun QueuedDeleteEntity.isOf(delete: QueuedDelete) =
+        origin == delete.owner.origin && account == delete.owner.account && resourceId == delete.resourceId
 
     private fun QueuedDeleteEntity.toModel() = QueuedDelete(
         id = entityId,

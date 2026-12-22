@@ -10,6 +10,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteState
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteStore
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.storage.ResourceVariant
 import de.markusressel.mkdocsrestclient.reference.BacklinkModel
 import de.markusressel.mkdocsrestclient.resource.ConditionalDeleteAnswer
 import de.markusressel.mkdocsrestclient.resource.ResourceModel
@@ -44,18 +45,23 @@ internal fun List<BacklinkModel>.linkingPages(): List<LinkingSource> =
  * with the hash of the version the user saw, when its bytes are on the device, and the pages the user was shown.
  */
 internal class QueueDelete(
+    /** the server and account of the file */
+    private val owner: UploadOwner,
     private val store: QueuedDeleteStore,
-    private val owner: suspend () -> UploadOwner?,
     /** the file of this version kept on the device, null if it is not */
     private val keptFile: (ResourceData) -> File?,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    /**
-     * @param seen the references the user was shown, null when they could not be loaded
-     * @return false without a server to queue it for
-     */
-    suspend operator fun invoke(resource: ResourceData, path: String, seen: List<BacklinkModel>?): Boolean {
-        val current = owner() ?: return false
+    constructor(wiki: BoundWiki) : this(
+        owner = wiki.owner,
+        store = wiki.deletes.store,
+        keptFile = { resource ->
+            wiki.files.file(resource.id, resource.modtime, ResourceVariant.Original(resource.name)).takeIf { it.isFile }
+        },
+    )
+
+    /** @param seen the references the user was shown, null when they could not be loaded */
+    suspend operator fun invoke(resource: ResourceData, path: String, seen: List<BacklinkModel>?) {
         withContext(Dispatchers.IO) {
             val sha256 = keptFile(resource)?.let { file ->
                 try {
@@ -68,7 +74,7 @@ internal class QueueDelete(
             }
             store.add(
                 QueuedDelete(
-                    owner = current,
+                    owner = owner,
                     resourceId = resource.id,
                     path = path,
                     name = resource.name,
@@ -80,7 +86,6 @@ internal class QueueDelete(
                 )
             )
         }
-        return true
     }
 }
 
@@ -117,18 +122,29 @@ internal interface QueuedDeleteApi {
  * the user saw: when its bytes were not on the device, the version on the server is downloaded and hashed if its time
  * and size are still the ones the user saw. When they are not, nothing is downloaded: the record keeps the time and size
  * there now, which a "delete anyway" agrees to.
+ *
+ * A run stays with the wiki it started for, also when the user selects another one meanwhile, see [BoundWiki].
  */
 internal class SendQueuedDeletes(
-    private val store: QueuedDeleteStore,
-    private val api: QueuedDeleteApi,
-    private val owner: suspend () -> UploadOwner?,
-    /** after the file is gone: drop what is kept of it on the device */
-    private val onDeleted: (QueuedDelete) -> Unit = {},
+    /** the deletes of the selected server and account, null when none may go now */
+    private val target: suspend () -> DeleteTarget?,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     suspend fun run(): QueuedDeletesOutcome {
-        val current = owner() ?: return QueuedDeletesOutcome.Done()
-        val due = withContext(Dispatchers.IO) { store.ofOwner(current) }.filter { it.isDue(now()) }
+        val target = target() ?: return QueuedDeletesOutcome.Done()
+        return SendQueuedDeletesRun(target, now).run()
+    }
+}
+
+/** One run of [SendQueuedDeletes], for one server and account */
+private class SendQueuedDeletesRun(target: DeleteTarget, private val now: () -> Long) {
+    private val owner = target.owner
+    private val store = target.store
+    private val api = target.api
+    private val onDeleted = target.onDeleted
+
+    suspend fun run(): QueuedDeletesOutcome {
+        val due = withContext(Dispatchers.IO) { store.ofOwner(owner) }.filter { it.isDue(now()) }
         for (listed in due) {
             // the user may have cancelled it, or kept the file, while earlier ones were sent
             val delete = stillQueued(listed) ?: continue
@@ -146,7 +162,7 @@ internal class SendQueuedDeletes(
         // every one still queued: those that wait after an error, and those that became due or were queued while this
         // run went on, which are due now
         val time = now()
-        val nextDueAt = withContext(Dispatchers.IO) { store.ofOwner(current) }
+        val nextDueAt = withContext(Dispatchers.IO) { store.ofOwner(owner) }
             .filter { it.state == QueuedDeleteState.Queued }
             .minOfOrNull { maxOf(it.retryAt, time) }
         return QueuedDeletesOutcome.Done(nextDueAt)
@@ -154,7 +170,7 @@ internal class SendQueuedDeletes(
 
     /** the record as it is now, null when it is gone or waits for the user */
     private suspend fun stillQueued(delete: QueuedDelete): QueuedDelete? =
-        withContext(Dispatchers.IO) { store.get(delete.id) }?.takeIf { it.state == QueuedDeleteState.Queued }
+        withContext(Dispatchers.IO) { store.get(delete) }?.takeIf { it.state == QueuedDeleteState.Queued }
 
     private enum class Step { Next, Unreachable }
 
@@ -239,7 +255,7 @@ internal class SendQueuedDeletes(
     }
 
     private suspend fun done(delete: QueuedDelete) {
-        withContext(Dispatchers.IO) { store.remove(delete.id) }
+        withContext(Dispatchers.IO) { store.remove(delete) }
         try {
             onDeleted(delete)
         } catch (e: Exception) {
@@ -250,7 +266,7 @@ internal class SendQueuedDeletes(
     private suspend fun fail(delete: QueuedDelete) = update(delete) { it.failed(now()) }
 
     private suspend fun update(delete: QueuedDelete, change: (QueuedDelete) -> QueuedDelete) {
-        withContext(Dispatchers.IO) { store.update(delete.id) { if (it.state == QueuedDeleteState.Queued) change(it) else it } }
+        withContext(Dispatchers.IO) { store.update(delete) { if (it.state == QueuedDeleteState.Queued) change(it) else it } }
     }
 }
 
@@ -269,12 +285,12 @@ internal class QueuedDeleteActions(
     }
 
     /** deletes the version on the server now, with the pages that link to it now */
-    suspend fun deleteAnyway(id: Long) {
-        withContext(Dispatchers.IO) { store.update(id) { it.deletedAnyway() } }
+    suspend fun deleteAnyway(delete: QueuedDelete) {
+        withContext(Dispatchers.IO) { store.update(delete) { it.deletedAnyway() } }
     }
 
     /** keeps the file on the server: the delete is given up */
-    suspend fun keep(id: Long) {
-        withContext(Dispatchers.IO) { store.remove(id) }
+    suspend fun keep(delete: QueuedDelete) {
+        withContext(Dispatchers.IO) { store.remove(delete) }
     }
 }

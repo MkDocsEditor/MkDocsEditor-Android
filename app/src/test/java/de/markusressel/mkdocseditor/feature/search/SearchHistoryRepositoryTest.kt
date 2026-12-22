@@ -27,13 +27,11 @@ class SearchHistoryRepositoryTest {
         private val deletedAt = mutableMapOf<Pair<SearchHistoryAccount, String>, Long>()
         private val clearedAt = mutableMapOf<SearchHistoryAccount, Long>()
         val requests = mutableListOf<Pair<SearchHistoryAccount, SearchHistoryOutbox>>()
-        var signedIn: () -> SearchHistoryAccount? = { null }
         var offline = false
         var whileSending: suspend () -> Unit = {}
 
-        override suspend fun sync(changes: SearchHistoryOutbox): List<SearchHistoryEntry> {
+        override suspend fun sync(account: SearchHistoryAccount, changes: SearchHistoryOutbox): List<SearchHistoryEntry> {
             if (offline) throw IOException("offline")
-            val account = signedIn()!!
             requests += account to changes
             whileSending()
             changes.deleted.forEach { deletion ->
@@ -60,7 +58,7 @@ class SearchHistoryRepositoryTest {
         deviceHistory = deviceHistory,
         account = { account },
         serverHasHistory = { serverHasHistory },
-        server = server.also { it.signedIn = { account } },
+        server = server,
         requestSync = { syncRequests++ },
         now = { now++ },
     )

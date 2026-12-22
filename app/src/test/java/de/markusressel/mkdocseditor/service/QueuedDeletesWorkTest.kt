@@ -108,7 +108,7 @@ class QueuedDeletesWorkTest {
     }
 
     @Test
-    fun `without a connection and another trigger, the run waits for its next try, also when it broke`() = runBlocking {
+    fun `without a connection and without another trigger, the run waits for its next try, also when it broke`() = runBlocking {
         val running = startRun()
 
         outcome.completeExceptionally(IllegalStateException("broken"))

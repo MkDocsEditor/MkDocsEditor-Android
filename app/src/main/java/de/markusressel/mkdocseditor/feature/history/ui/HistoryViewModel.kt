@@ -2,6 +2,7 @@ package de.markusressel.mkdocseditor.feature.history.ui
 
 import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.github.kittinunf.result.Result
 import dagger.hilt.android.lifecycle.HiltViewModel
 import de.markusressel.mkdocseditor.R
@@ -9,6 +10,9 @@ import de.markusressel.mkdocseditor.extensions.common.android.launch
 import de.markusressel.mkdocseditor.feature.common.ui.userMessage
 import de.markusressel.mkdocseditor.feature.editor.domain.ChangeLocation
 import de.markusressel.mkdocseditor.feature.history.domain.changeLocation
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
+import de.markusressel.mkdocseditor.feature.uploads.domain.WikiRef
+import de.markusressel.mkdocsrestclient.MkDocsRestClient
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocsrestclient.history.DiffHunkModel
 import de.markusressel.mkdocsrestclient.history.HistoryEntryModel
@@ -22,15 +26,27 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import timber.log.Timber
 import javax.inject.Inject
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 
 /**
  * The revision history of a document: who changed what and when, newest first. An entry opens to the diff of its
  * commit, a hunk of it opens the editor there, and editors can bring back the text of an entry.
  */
 @HiltViewModel
-internal class HistoryViewModel @Inject constructor(
-    private val restClient: IMkDocsRestClient,
+internal class HistoryViewModel(
+    private val clientOf: suspend (WikiRef) -> IMkDocsRestClient,
 ) : ViewModel() {
+
+    // the requests to a removed server fail as not configured
+    @Inject
+    constructor(wikis: BoundWikis) : this(clientOf = { wikis.clientOf(it) ?: MkDocsRestClient() })
+
+    /** the client of the wiki the page is in, never of the selected one: that can have another page of the same id */
+    private var client: Deferred<IMkDocsRestClient>? = null
+
+    private suspend fun client(): IMkDocsRestClient = requireNotNull(client) { "not initialized" }.await()
 
     private val _uiState = MutableStateFlow(UiState())
     internal val uiState = _uiState.asStateFlow()
@@ -41,7 +57,9 @@ internal class HistoryViewModel @Inject constructor(
     private var documentId: String? = null
     private var canCheckRevert = false
 
+    /** @param wiki where the page is */
     fun initialize(
+        wiki: WikiRef,
         documentId: String,
         canRestore: Boolean,
         canRevert: Boolean = false,
@@ -50,6 +68,7 @@ internal class HistoryViewModel @Inject constructor(
     ) {
         if (this.documentId != null) return
         this.documentId = documentId
+        client = viewModelScope.async(start = CoroutineStart.LAZY) { clientOf(wiki) }
         this.canCheckRevert = canCheckRevert
         _uiState.update { it.copy(canRestore = canRestore, canRevert = canRevert, canRestoreSection = canRestoreSection) }
         launch { load() }
@@ -80,7 +99,7 @@ internal class HistoryViewModel @Inject constructor(
     private suspend fun load() {
         val documentId = documentId ?: return
         _uiState.update { it.copy(loading = true, problem = null) }
-        when (val result = restClient.getDocumentHistory(documentId)) {
+        when (val result = client().getDocumentHistory(documentId)) {
             // diffs stay: a revision never changes, but a new entry moves the parent of none of the old ones
             // an undo or restore changed the text, so what could be undone is asked again
             is Result.Success -> {
@@ -112,7 +131,7 @@ internal class HistoryViewModel @Inject constructor(
         val documentId = documentId ?: return
         if (!canCheckRevert || !uiState.value.canRevert || uiState.value.entries.lastOrNull()?.revision == revision) return
         setUndoCheck(revision, UndoCheck.Checking)
-        val check = when (val result = restClient.checkDocumentRevert(documentId, revision)) {
+        val check = when (val result = client().checkDocumentRevert(documentId, revision)) {
             is Result.Success -> when {
                 result.value.possible -> UndoCheck.Possible
                 result.value.code == RevertErrorModel.CONFLICT -> UndoCheck.Conflict(result.value.details?.headings.orEmpty())
@@ -144,7 +163,7 @@ internal class HistoryViewModel @Inject constructor(
             return
         }
         setDiff(revision, DiffState.Loading)
-        when (val result = restClient.getDocumentRevisionDiffHunks(documentId, from = parent.revision, to = revision)) {
+        when (val result = client().getDocumentRevisionDiffHunks(documentId, from = parent.revision, to = revision)) {
             is Result.Success -> setDiff(revision, DiffState.Loaded(result.value.hunks))
             is Result.Failure -> {
                 Timber.w(result.error, "diff of %s at %s", documentId, revision)
@@ -158,7 +177,7 @@ internal class HistoryViewModel @Inject constructor(
     private suspend fun restore(entry: HistoryEntryModel) {
         val documentId = documentId ?: return
         _uiState.update { it.copy(confirm = null, working = true) }
-        val result = restClient.restoreDocumentRevision(documentId, entry.revision)
+        val result = client().restoreDocumentRevision(documentId, entry.revision)
         _uiState.update { it.copy(working = false) }
         when (result) {
             is Result.Success -> {
@@ -176,7 +195,7 @@ internal class HistoryViewModel @Inject constructor(
     private suspend fun restoreSection(entry: HistoryEntryModel, section: Section) {
         val documentId = documentId ?: return
         _uiState.update { it.copy(confirm = null, working = true) }
-        val result = restClient.restoreDocumentSection(documentId, entry.revision, section.heading, section.occurrence)
+        val result = client().restoreDocumentSection(documentId, entry.revision, section.heading, section.occurrence)
         _uiState.update { it.copy(working = false) }
         when (result) {
             is Result.Success -> {
@@ -200,7 +219,7 @@ internal class HistoryViewModel @Inject constructor(
     private suspend fun undo(entry: HistoryEntryModel) {
         val documentId = documentId ?: return
         _uiState.update { it.copy(confirm = null, working = true) }
-        val result = restClient.revertDocumentRevision(documentId, entry.revision)
+        val result = client().revertDocumentRevision(documentId, entry.revision)
         _uiState.update { it.copy(working = false) }
         when (result) {
             is Result.Success -> {

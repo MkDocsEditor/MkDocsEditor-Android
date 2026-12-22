@@ -11,6 +11,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteState
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteStore
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.feature.uploads.domain.DeleteTarget
 import de.markusressel.mkdocseditor.feature.uploads.domain.HashedFile
 import de.markusressel.mkdocseditor.feature.uploads.domain.QueueDelete
 import de.markusressel.mkdocseditor.feature.uploads.domain.QueuedDeleteActions
@@ -31,7 +32,6 @@ import java.nio.file.Files
 import java.util.Date
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -43,23 +43,26 @@ internal class FakeQueuedDeleteStore : QueuedDeleteStore {
     val all: List<QueuedDelete> get() = changes.value
 
     override fun ofOwner(owner: UploadOwner) = all.filter { it.owner == owner }
-    override fun get(id: Long) = all.firstOrNull { it.id == id }
+    override fun get(delete: QueuedDelete) = all.firstOrNull(delete::isSame)
+    fun get(id: Long) = all.firstOrNull { it.id == id }
     override fun add(delete: QueuedDelete): Long {
         val id = nextId++
         changes.value = all.filterNot { it.owner == delete.owner && it.resourceId == delete.resourceId } + delete.copy(id = id)
         return id
     }
-    override fun update(id: Long, change: (QueuedDelete) -> QueuedDelete): QueuedDelete? {
-        val old = get(id) ?: return null
+    override fun update(delete: QueuedDelete, change: (QueuedDelete) -> QueuedDelete): QueuedDelete? {
+        val old = get(delete) ?: return null
         val new = change(old)
-        changes.value = all.map { if (it.id == id) new else it }
+        changes.value = all.map { if (it.id == delete.id) new else it }
         return new
     }
-    override fun remove(id: Long): Boolean {
-        val had = get(id) != null
-        changes.value = all.filterNot { it.id == id }
-        return had
+    fun update(id: Long, change: (QueuedDelete) -> QueuedDelete) = get(id)?.let { update(it, change) }
+    override fun remove(delete: QueuedDelete): Boolean {
+        val old = get(delete) ?: return false
+        changes.value = all - old
+        return true
     }
+    fun remove(id: Long) = get(id)?.let(::remove) ?: false
 }
 
 class QueuedDeletesTest {
@@ -114,7 +117,7 @@ class QueuedDeletesTest {
 
     private val api = FakeApi()
     private val dropped = mutableListOf<String>()
-    private val send = SendQueuedDeletes(store, api, owner = { anna }, onDeleted = { dropped += it.resourceId }, now = { now })
+    private val send = SendQueuedDeletes({ DeleteTarget(anna, store, api, onDeleted = { dropped += it.resourceId }) }, now = { now })
 
     private fun queue(
         sha256: String? = seenHash,
@@ -166,7 +169,7 @@ class QueuedDeletesTest {
         assertEquals(QueuedDeleteState.MoreLinks, kept.state)
         assertEquals(listOf(LinkingSource("added-meanwhile", "added-meanwhile.md")), kept.newPages)
 
-        QueuedDeleteActions(store, owner = { anna }).deleteAnyway(id)
+        QueuedDeleteActions(store, owner = { anna }).deleteAnyway(store.get(id)!!)
         send.run()
         assertEquals(listOf(seenHash), api.deletes)
         assertTrue(store.all.isEmpty())
@@ -205,7 +208,7 @@ class QueuedDeletesTest {
         assertEquals(QueuedDeleteState.Changed, changed.state)
         assertEquals(FileVersion(Date(9), 12), changed.currentVersion)
 
-        QueuedDeleteActions(store, owner = { anna }).deleteAnyway(id)
+        QueuedDeleteActions(store, owner = { anna }).deleteAnyway(store.get(id)!!)
         api.hash = otherHash
         send.run()
 
@@ -218,7 +221,7 @@ class QueuedDeletesTest {
         val id = queue(sha256 = null)
         api.modtime = Date(9)
         send.run()
-        QueuedDeleteActions(store, owner = { anna }).deleteAnyway(id)
+        QueuedDeleteActions(store, owner = { anna }).deleteAnyway(store.get(id)!!)
 
         api.modtime = Date(11)
         send.run()
@@ -236,7 +239,7 @@ class QueuedDeletesTest {
         assertEquals(QueuedDeleteState.Changed, store.get(id)!!.state)
         assertEquals(otherHash, store.get(id)!!.currentSha256)
 
-        QueuedDeleteActions(store, owner = { anna }).deleteAnyway(id)
+        QueuedDeleteActions(store, owner = { anna }).deleteAnyway(store.get(id)!!)
         send.run()
 
         assertEquals(listOf(seenHash, otherHash), api.deletes)
@@ -252,7 +255,7 @@ class QueuedDeletesTest {
         assertEquals(listOf(seenHash), api.deletes, "asked once, then it waits for the user")
         assertEquals(QueuedDeleteState.Changed, store.get(id)!!.state)
 
-        QueuedDeleteActions(store, owner = { anna }).deleteAnyway(id)
+        QueuedDeleteActions(store, owner = { anna }).deleteAnyway(store.get(id)!!)
         assertTrue(store.get(id)!!.anyVersion)
         api.hash = otherHash
         api.modtime = Date(9)
@@ -267,7 +270,7 @@ class QueuedDeletesTest {
         val id = queue()
         api.links = Result.success(listOf(page("p1"), page("p2")))
         send.run()
-        QueuedDeleteActions(store, owner = { anna }).deleteAnyway(id)
+        QueuedDeleteActions(store, owner = { anna }).deleteAnyway(store.get(id)!!)
         assertEquals(listOf("p1", "p2"), store.get(id)!!.seenPages)
 
         api.links = Result.success(listOf(page("p1"), page("p2"), page("p3")))
@@ -402,7 +405,7 @@ class QueuedDeletesTest {
         val actions = QueuedDeleteActions(store, owner = { anna })
 
         assertEquals(listOf(id), actions.deletes.first().map { it.id })
-        actions.keep(id)
+        actions.keep(store.get(id)!!)
 
         assertNull(store.get(id))
         assertEquals(1, store.all.size)
@@ -414,7 +417,7 @@ class QueuedDeletesTest {
         try {
             val resource = ResourceData(entityId = 0, id = "r1", name = "x.jpg", filesize = 5, modtime = Date(5), isOfflineAvailable = true)
 
-            assertTrue(QueueDelete(store, owner = { anna }, keptFile = { file }, now = { now })(resource, "garten/x.jpg", listOf(page("p1"), page("in", internal = true))))
+            QueueDelete(anna, store, keptFile = { file }, now = { now })(resource, "garten/x.jpg", listOf(page("p1"), page("in", internal = true)))
 
             val queued = store.all.single()
             assertEquals(file.inputStream().use(::sha256Of), queued.sha256)
@@ -426,11 +429,10 @@ class QueuedDeletesTest {
     }
 
     @Test
-    fun `queueing without a kept copy or links, and not without a server`() = runTest {
+    fun `queueing without a kept copy or links`() = runTest {
         val resource = ResourceData(entityId = 0, id = "r1", name = "x.jpg", filesize = 5, modtime = Date(5), isOfflineAvailable = false)
 
-        assertFalse(QueueDelete(store, owner = { null }, keptFile = { null })(resource, "x.jpg", null))
-        assertTrue(QueueDelete(store, owner = { anna }, keptFile = { null })(resource, "x.jpg", null))
+        QueueDelete(anna, store, keptFile = { null })(resource, "x.jpg", null)
 
         val queued = store.all.single()
         assertNull(queued.sha256)

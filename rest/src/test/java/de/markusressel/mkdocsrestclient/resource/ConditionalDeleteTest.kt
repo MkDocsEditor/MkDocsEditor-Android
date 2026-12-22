@@ -1,6 +1,7 @@
 package de.markusressel.mkdocsrestclient.resource
 
 import de.markusressel.mkdocsrestclient.RequestManager
+import de.markusressel.mkdocsrestclient.RequestTarget
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -14,7 +15,7 @@ import kotlin.test.assertEquals
 class ConditionalDeleteTest {
 
     private val server = MockWebServer()
-    private val api = ResourceApiImpl(RequestManager(baseUrl = { server.url("/").toString() }))
+    private val api = ResourceApiImpl(RequestManager { RequestTarget(server.url("/").toString()) })
     private val requests = mutableListOf<RecordedRequest>()
     private var answer: MockResponse = MockResponse.Builder().code(200).build()
 

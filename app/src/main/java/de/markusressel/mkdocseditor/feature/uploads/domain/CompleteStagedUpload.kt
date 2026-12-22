@@ -4,7 +4,7 @@ import com.github.ajalt.timberkt.Timber
 import de.markusressel.mkdocseditor.feature.editor.domain.PreviewFileCache
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
-import de.markusressel.mkdocseditor.storage.ResourceStore
+import de.markusressel.mkdocseditor.storage.ResourceFiles
 import de.markusressel.mkdocseditor.storage.ResourceVariant
 import de.markusressel.mkdocsrestclient.resource.ResourceModel
 import kotlinx.coroutines.CancellationException
@@ -12,7 +12,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Date
-import javax.inject.Inject
 
 /**
  * The server has a staged file: its bytes go into the caches under the final id, so the preview switches without a
@@ -26,18 +25,14 @@ internal class CompleteStagedUpload(
     private val keepPreview: (id: String, modtime: Date, bytes: ByteArray) -> Unit,
 ) : UploadCompletion {
 
-    @Inject
-    constructor(
-        store: StagedUploadStore,
-        previewFileCache: PreviewFileCache,
-        resourceStore: ResourceStore,
-    ) : this(
+    /** @param files where [store]'s server and account keep their files */
+    constructor(store: StagedUploadStore, files: ResourceFiles, previewFileCache: PreviewFileCache) : this(
         store = store,
         keepFile = { id, modtime, name, file ->
             // the page shows it right away
-            resourceStore.current().copy(id, modtime, ResourceVariant.Original(name), file, shown = System.currentTimeMillis())
+            files.copy(id, modtime, ResourceVariant.Original(name), file, shown = System.currentTimeMillis())
         },
-        keepPreview = { id, modtime, bytes -> previewFileCache.put(id, modtime, bytes) },
+        keepPreview = { id, modtime, bytes -> previewFileCache.put(files, id, modtime, bytes) },
     )
 
     override suspend fun complete(upload: StagedUpload, resource: ResourceModel?) {

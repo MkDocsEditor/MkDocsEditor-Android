@@ -379,11 +379,11 @@ class LiveBackendSyncTest {
                 "POST", "/move/", bobAuth,
                 """{"type":"document","id":"$newId","parent":"$section","name":"page","dryRun":false}""",
             ).toEntity<MoveResultModel>().newId
-            val redirects = LocalCopyRedirects(store) { ids ->
+            val copies = LocalCopyRedirects.Copies(store) { ids ->
                 val query = ids.joinToString("&") { "id=$it" }
                 get("/moved/?$query", aliceAuth).toEntity<MovedListModel>().moved.associate { it.oldId to it.item.id }
             }
-            assertEquals(backId, runBlocking { redirects.beforeOpening(backId) })
+            assertEquals(backId, runBlocking { LocalCopyRedirects().beforeOpening(copies, backId) })
             assertEquals(listOf(backId), store.ids())
             val alice4 = LiveClient(aliceAuth, backId, store)
             alice4.connect()

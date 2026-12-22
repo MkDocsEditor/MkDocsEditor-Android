@@ -1,6 +1,7 @@
 package de.markusressel.mkdocsrestclient.reservation
 
 import de.markusressel.mkdocsrestclient.RequestManager
+import de.markusressel.mkdocsrestclient.RequestTarget
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -22,7 +23,7 @@ import kotlin.test.assertTrue
 class ReservationApiTest {
 
     private val server = MockWebServer()
-    private val api = ReservationApiImpl(RequestManager(baseUrl = { server.url("/").toString() }))
+    private val api = ReservationApiImpl(RequestManager { RequestTarget(server.url("/").toString()) })
     private val requests = mutableListOf<RecordedRequest>()
     private var answer: MockResponse = MockResponse.Builder().code(204).build()
 

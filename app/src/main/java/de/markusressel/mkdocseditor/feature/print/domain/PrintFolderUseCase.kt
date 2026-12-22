@@ -4,14 +4,13 @@ import android.content.Context
 import androidx.annotation.StringRes
 import dagger.hilt.android.qualifiers.ApplicationContext
 import de.markusressel.mkdocseditor.R
-import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.GetCurrentBackendConfigUseCase
 import de.markusressel.mkdocseditor.feature.editor.domain.EditorResources
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
 import de.markusressel.mkdocseditor.feature.filebrowser.data.withPending
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.LoadWikiTreeUseCase
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFiles
 import de.markusressel.mkdocseditor.feature.uploads.ui.pendingLabel
-import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import javax.inject.Inject
 import javax.inject.Provider
@@ -25,10 +24,9 @@ private const val WIKI_TITLE = "Wiki"
  */
 internal class PrintFolderUseCase @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val textSource: PrintTextSource,
     private val loadWikiTree: LoadWikiTreeUseCase,
     private val pendingFiles: PendingFiles,
-    private val getCurrentBackendConfig: GetCurrentBackendConfigUseCase,
+    private val wikis: BoundWikis,
     private val editorResources: Provider<EditorResources>,
 ) {
     sealed interface Outcome {
@@ -40,8 +38,8 @@ internal class PrintFolderUseCase @Inject constructor(
     /** @param progress how many of the `total` pages are got, after each one */
     suspend operator fun invoke(sectionId: String, progress: (done: Int, total: Int) -> Unit = { _, _ -> }): Outcome {
         // everything of the print comes from this server, also after a switch while it loads
-        val backendConfig = getCurrentBackendConfig()
-        val origin = backendConfig?.serverConfig?.let { AutomergeDocumentSyncManager.originOf(it.domain, it.port) }
+        val wiki = wikis.current() ?: return Outcome.Failed(R.string.error_no_backend)
+        val textSource = PrintTextSource.of(wiki)
         val pending = pendingFiles.files
         val tree = loadWikiTree()?.withPending(pending.value) ?: return Outcome.Failed(R.string.print_folder_unknown)
         val section = tree.section(sectionId) ?: return Outcome.Failed(R.string.print_folder_unknown)
@@ -54,7 +52,7 @@ internal class PrintFolderUseCase @Inject constructor(
         // a folder over the page limit does not get what it will not print
         val documents = if (overPages && subfolders) firstLevel else all
         progress(0, documents.size)
-        val texts = textSource.loadFolder(documents, origin) { progress(it, documents.size) }
+        val texts = textSource.loadFolder(documents, wiki.owner.origin) { progress(it, documents.size) }
 
         val pages = documents.mapNotNull { document ->
             val text = texts.texts[document.id] ?: return@mapNotNull null
@@ -90,12 +88,12 @@ internal class PrintFolderUseCase @Inject constructor(
                 allPages = all.size,
                 subfolders = subfolders,
                 overPages = overPages,
-                links = PrintLinks.of(backendConfig?.webClientUrl, tree),
+                links = PrintLinks.of(wiki.backend.webClientUrl, tree),
                 resourceLoader = resources.previewResourceLoader(
                     tree = MutableStateFlow(tree),
                     pending = pending,
                     print = PrintKind.FOLDER,
-                    sameServer = { getCurrentBackendConfig()?.id == backendConfig?.id },
+                    sameServer = { wiki.isSelected() },
                     pendingLabel = { pendingLabel(context.resources, it) },
                 ),
                 resources = resources,

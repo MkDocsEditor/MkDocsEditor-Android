@@ -32,11 +32,19 @@ internal class UploadOwners @Inject constructor(
      * that account and go to the server at its next sign-in
      */
     fun of(backendId: Long, serverConfig: BackendServerConfig): CurrentOwner {
-        val origin = AutomergeDocumentSyncManager.originOf(serverConfig.domain, serverConfig.port)
         val signedIn = authRepository.session(backendId)?.username
-        val account = signedIn ?: wikiScope.lastAccount(backendId) ?: ""
-        // a server without accounts has no session; it answers 401 if it wants one after all
-        val maySend = signedIn == account || (signedIn == null && account.isEmpty())
-        return CurrentOwner(UploadOwner(origin, account), maySend)
+        return ownerOf(serverConfig, signedIn, wikiScope.lastAccount(backendId))
     }
+}
+
+/**
+ * @param signedIn the username of the session, null when signed out
+ * @param lastAccount see [WikiScope.lastAccount]
+ */
+internal fun ownerOf(serverConfig: BackendServerConfig, signedIn: String?, lastAccount: String?): CurrentOwner {
+    val origin = AutomergeDocumentSyncManager.originOf(serverConfig.domain, serverConfig.port)
+    val account = signedIn ?: lastAccount ?: ""
+    // a server without accounts has no session; it answers 401 if it wants one after all
+    val maySend = signedIn == account || (signedIn == null && account.isEmpty())
+    return CurrentOwner(UploadOwner(origin, account), maySend)
 }

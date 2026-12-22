@@ -10,6 +10,7 @@ import de.markusressel.mkdocseditor.feature.auth.backendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendServerConfig
 import de.markusressel.mkdocsrestclient.BackendNotConfiguredException
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -22,6 +23,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import timber.log.Timber
 
 /**
  * What a new process gets when Android restores a screen after process death: only the
@@ -112,5 +114,28 @@ class SelectedBackendRestClientTest {
 
         assertTrue(authRepository.isSignedIn(1))
         assertFalse(authRepository.isSignedIn(2))
+    }
+
+    @Test
+    fun theClientsOfAWikiLogTheirRequestsWhileTheDebugSettingSaysSo() = runBlocking<Unit> {
+        val logged = CopyOnWriteArrayList<String>()
+        val tree = object : Timber.Tree() {
+            override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
+                logged += message
+            }
+        }
+        var logRequests = false
+        val clients = LoggingBoundRestClients(authRepository) { logRequests }
+        Timber.plant(tree)
+        try {
+            clients.of(localBackend(7), session = null, account = "").isHostAlive()
+            assertTrue(logged.none { "/alive/" in it })
+
+            logRequests = true
+            clients.of(localBackend(7), session = null, account = "").isHostAlive()
+            assertTrue(logged.any { "/alive/" in it })
+        } finally {
+            Timber.uproot(tree)
+        }
     }
 }

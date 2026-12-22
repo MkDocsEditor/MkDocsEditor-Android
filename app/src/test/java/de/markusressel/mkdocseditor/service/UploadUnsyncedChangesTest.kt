@@ -12,7 +12,6 @@ class UploadUnsyncedChangesTest {
     private val origins = mutableMapOf<String, String?>()
     private val uploaded = mutableListOf<String>()
     private var moves = 0
-    private var origin: String? = "server"
     private var outcome: (String) -> Outcome = { Outcome.Done }
     private val tooLarge = mutableListOf<String>()
 
@@ -23,17 +22,28 @@ class UploadUnsyncedChangesTest {
         }
     }
 
-    private val upload = UploadUnsyncedChanges(
-        pending = { pending.toSet() },
-        followMoves = { moves++ },
-        currentOrigin = { origin },
-        originOf = { origins[it] },
-        upload = {
-            uploaded += it
-            outcome(it)
-        },
-        onTooLarge = { tooLarge += it },
-    )
+    private var selected = true
+
+    private val wiki = object : UploadUnsyncedChanges.Source {
+        override val origin = "server"
+        override val isSelected get() = selected
+        override fun pending() = pending.toSet()
+        override suspend fun followMoves() {
+            moves++
+        }
+
+        override fun originOf(documentId: String) = origins[documentId]
+        override suspend fun upload(documentId: String): Outcome {
+            uploaded += documentId
+            return outcome(documentId)
+        }
+
+        override fun onTooLarge(documentId: String) {
+            tooLarge += documentId
+        }
+    }
+    private var source: UploadUnsyncedChanges.Source? = wiki
+    private val upload = UploadUnsyncedChanges(source = { source })
 
     @Test
     fun `all documents are uploaded, after following moves`() = runTest {
@@ -91,8 +101,19 @@ class UploadUnsyncedChangesTest {
     @Test
     fun `without a backend nothing happens`() = runTest {
         documents("a")
-        origin = null
+        source = null
         assertEquals(Result.Finished, upload())
         assertEquals(emptyList(), uploaded)
+    }
+
+    @Test
+    fun `after another wiki was selected, the run ends with the page it uploads`() = runTest {
+        documents("a", "b")
+        outcome = {
+            selected = false
+            Outcome.Done
+        }
+        assertEquals(Result.Finished, upload())
+        assertEquals(listOf("a"), uploaded)
     }
 }

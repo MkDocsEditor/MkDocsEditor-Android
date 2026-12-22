@@ -38,7 +38,7 @@ class DownloadResourceUseCaseTest {
             error("the whole file in memory")
     }
 
-    private val useCase = DownloadResourceUseCase(client, { files }, { 1_000 })
+    private val useCase = DownloadResourceUseCase({ DownloadResourceUseCase.Source(client, files) }, { 1_000 })
 
     @AfterTest
     fun cleanUp() {

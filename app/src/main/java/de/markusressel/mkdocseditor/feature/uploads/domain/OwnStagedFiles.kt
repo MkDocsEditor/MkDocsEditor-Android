@@ -5,8 +5,6 @@ import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocseditor.service.StagedFilesScheduler
-import de.markusressel.mkdocsrestclient.IMkDocsRestClient
-import de.markusressel.mkdocsrestclient.reservation.ReservationApi
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -25,12 +23,13 @@ internal class OwnStagedFiles(
     private val owner: suspend () -> UploadOwner?,
     /** a file registers again: the gate waits for it, and a run sends it now */
     private val onRestaged: suspend () -> Unit,
-    private val api: ReservationApi,
+    /** the staged files of the selected server and account, for what the user does with one */
+    private val target: suspend () -> UploadTarget?,
     private val newReservationId: () -> String = { UUID.randomUUID().toString() },
 ) {
     @Inject
-    constructor(store: StagedUploadStore, owners: UploadOwners, scheduler: StagedFilesScheduler, restClient: IMkDocsRestClient) :
-        this(store, { owners.current()?.owner }, { scheduler.sendNow() }, restClient)
+    constructor(store: StagedUploadStore, owners: UploadOwners, scheduler: StagedFilesScheduler, wikis: BoundWikis) :
+        this(store, { owners.current()?.owner }, { scheduler.sendNow() }, { wikis.current()?.uploads })
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val files: Flow<List<StagedUpload>> = store.changes.mapLatest { list ->
@@ -43,12 +42,14 @@ internal class OwnStagedFiles(
      * reservation id every time, so such a file registers under a new one; an own old reservation is given up.
      */
     suspend fun retry(reservationId: String) {
+        val target = target() ?: return
+        val store = target.store
         val current = withContext(Dispatchers.IO) { store.get(reservationId) } ?: return
         if (current.reason in NEEDS_NEW_ID) {
             val newId = newReservationId()
             withContext(Dispatchers.IO) { store.update(reservationId) { it.retried().withNewReservation(newId) } } ?: return
             // a reservation of another account can't be cancelled, and is none of ours to give up
-            if (current.reason == ReservationReason.CHANGED) cancelOnServer(reservationId)
+            if (current.reason == ReservationReason.CHANGED) target.cancelOnServer(reservationId)
         } else {
             withContext(Dispatchers.IO) { store.update(reservationId) { it.retried() } } ?: return
         }
@@ -57,6 +58,7 @@ internal class OwnStagedFiles(
 
     /** the user does not want to wait for the next try after an error: the file is due again right away */
     suspend fun tryNow(reservationId: String) {
+        val store = target()?.store ?: return
         withContext(Dispatchers.IO) { store.update(reservationId) { it.recovered() } } ?: return
         onRestaged()
     }
@@ -66,12 +68,13 @@ internal class OwnStagedFiles(
      * is told too, so the registration no longer counts towards its limits and no longer shows as failed to others.
      */
     suspend fun discard(reservationId: String) {
-        withContext(Dispatchers.IO) { store.remove(reservationId) } ?: return
-        cancelOnServer(reservationId)
+        val target = target() ?: return
+        withContext(Dispatchers.IO) { target.store.remove(reservationId) } ?: return
+        target.cancelOnServer(reservationId)
     }
 
     /** best effort: offline the registration stays on the server until it expires */
-    private suspend fun cancelOnServer(reservationId: String) {
+    private suspend fun UploadTarget.cancelOnServer(reservationId: String) {
         api.cancelReservation(reservationId).fold(
             success = { },
             failure = { error -> Timber.w(error) { "Could not cancel the reservation $reservationId on the server" } },
