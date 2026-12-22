@@ -432,6 +432,11 @@ private fun List<Change>.toInserts(base: String): List<Insert?> = mapIndexed { i
  * The splices from [server] to [local] when the server has an earlier version of the local text: all that is gone there is gone
  * here too, in the same place ([isGoneInBoth]), and it has nothing that is not here. So nothing can get lost. Null when that is
  * not so, or not certain.
+ *
+ * Known limits, all with equal lines next to each other, as nothing tells which one of them somebody changed:
+ * - I replace a word in several of them, and the server has a part of that: one can get lost, and another one be there twice.
+ * - The server has my deletion of one of two, and others removed the blank line below: both can be gone.
+ * - Trailing spaces or an indent that others removed in one of two can come back, also with a blank line between the two.
  */
 private fun onTop(base: String, local: String, server: String, deadline: Long): List<TextSplice>? {
     fun count(text: String) = text.words().map(text::substring).groupingBy { it }.eachCount()
@@ -496,10 +501,31 @@ private fun isGoneInBoth(base: Page, local: Page, server: Page, deadline: Long):
         }
         return false
     }
+    /**
+     * Whether these lines are gone here, as one block, which a diff can also take one or more lines earlier or later. By single
+     * lines, a line that is still here could count as gone.
+     */
+    fun takeBlockGone(oldFrom: Int, oldTo: Int): Boolean {
+        fun take(from: Int, to: Int): Boolean {
+            if ((from until to).any { !isGone[it] }) return false
+            isGone.fill(false, from, to)
+            return true
+        }
+        var from = oldFrom
+        var to = oldTo
+        while (from > 0 && base.lines[from - 1] == base.lines[to - 1]) {
+            from--
+            to--
+        }
+        var isFound = take(from, to)
+        while (!isFound && to < base.lines.size && base.lines[from] == base.lines[to]) isFound = take(++from, ++to)
+        return isFound
+    }
     return theirs.all { hunk ->
         if (System.nanoTime() > deadline) return false
-        (hunk.oldFrom until hunk.oldTo).all(::takeGone) &&
-            (hunk.newFrom == hunk.newTo || isPartGoneInBoth(base, local, server, hunk, mine, theirs))
+        val isDeletion = hunk.newFrom == hunk.newTo
+        (isDeletion && takeBlockGone(hunk.oldFrom, hunk.oldTo) || (hunk.oldFrom until hunk.oldTo).all(::takeGone)) &&
+            (isDeletion || isPartGoneInBoth(base, local, server, hunk, mine, theirs))
     } && areBlanksGoneInBoth(base, local, server, base.placesWith(mine), base.placesWith(theirs))
 }
 

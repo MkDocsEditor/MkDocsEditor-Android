@@ -491,6 +491,15 @@ class TextRebaseTest {
     }
 
     @Test
+    fun `an equal line that stays is not taken for one that the server got the deletion of`() {
+        val cases = listOf(
+            listOf("- [ ] Milch\n- [ ] Brot\n- [ ] Milch\n- [ ] Milch\n", "- [ ] Milch\n", "- [ ] Milch\n- [ ] Milch\n"),
+            listOf("- Milch\nBrot\n- Milch\n\n## Di\n", "- Milch\nEier\n", "- Milch\n\n## Di\n"),
+        )
+        assertEquals(cases.map { it[1] }, cases.map { (base, local, server) -> rebase(base, local, server) })
+    }
+
+    @Test
     fun `what someone else took out of a line that I changed as well stays away`() {
         val cases = listOf(
             listOf("- [ ] **A** b\nC\n", "- [x] **A** b\nC neu\n", "- [x] A b\nC\n", "- [x] A b\nC neu\n"),
