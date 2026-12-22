@@ -91,7 +91,7 @@ internal class ReplaceOutcomes(
 
     /** registers [upload] again: the server answers with the outcome of the finished replace, and changes nothing */
     private suspend fun registrationOf(upload: StagedUpload): Told {
-        val answer = wiki.reservations.registerReservations(ReservationRequestModel(null, listOf(upload.toItem()))).fold(
+        val answer = wiki.reservations.registerReservations(ReservationRequestModel(null, listOf(upload.toItem(pages = null)))).fold(
             success = { it.results.firstOrNull() },
             failure = { error ->
                 val status = error.response.statusCode

@@ -222,6 +222,21 @@ class AutomergeTextDocument private constructor(
     }
 
     /**
+     * @return the actors (hex) who wrote the characters of [part], wherever the text has it. automerge-java has no call for
+     * that, but a cursor names the operation that inserted the character: `<counter>@<actor>`.
+     */
+    fun writersOf(part: String): Set<String> {
+        if (part.isEmpty()) return emptySet()
+        val writers = mutableSetOf<String>()
+        var at = text.indexOf(part)
+        while (at >= 0) {
+            part.indices.mapTo(writers) { makeCursor(at + it).substringAfter('@') }
+            at = text.indexOf(part, at + part.length)
+        }
+        return writers
+    }
+
+    /**
      * Resolves an Automerge cursor to a UTF-16 position in the current text.
      *
      * @return the position, or null if the cursor cannot be resolved (yet)

@@ -616,7 +616,31 @@ internal class LocalPages(
                 val links = LinkDestinations.byTarget(placesOf(content.documentId), content.text)[page.path] ?: return@flatMap emptyList()
                 actorsOf(content.documentId).flatMap { actorId -> links.map { LinkingPage(content.documentId, actorId, it.pagePath, it.destination) } }
             }
+            .let(::ofWriters)
             .withinLimit()
+    }
+
+    /**
+     * A page can have a new actor for each time it was open. The server keeps a limited number of them for an item, so its
+     * registration names only those who wrote a link to it that is still in the text. That includes links the server has
+     * already: the page can have synced while the item could not register. And the newest actors, who can have written one
+     * that is not in the stored copy yet.
+     *
+     * @return [links] without those of the other actors
+     */
+    fun ofWriters(links: List<LinkingPage>): List<LinkingPage> = links.groupBy { it.id }.flatMap { (id, ofPage) ->
+        if (ofPage.distinctBy { it.actorId }.size == 1) return@flatMap ofPage
+        val copy = load(id) ?: return@flatMap ofPage
+        val newest = setOfNotNull(synchronized(lock) { shared.actors[owner to id] }, copy.actorId)
+        try {
+            AutomergeTextDocument.load(copy.documentState).use { document ->
+                val writers = ofPage.map { it.destination }.distinct().associateWith(document::writersOf)
+                ofPage.filter { it.actorId in newest || it.actorId in writers.getValue(it.destination) }
+            }
+        } catch (e: Exception) {
+            Timber.e(e) { "Could not read who wrote the links in $id" }
+            ofPage
+        }
     }
 
     /**
@@ -725,7 +749,7 @@ internal class LocalPages(
             sha256 = item.sha256,
             size = item.size.takeIf { item.sha256 != null },
             mimeType = item.mimeType,
-            documents = links.withinLimit().map { it.toModel() },
+            documents = ofWriters(links).withinLimit().map { it.toModel() },
         )
         return item.copy(waiting = links) to model
     }

@@ -147,7 +147,7 @@ internal class PendingRegistrations(
         val pages = target.pages?.let { registerPages(it, target) } ?: RegistrationOutcome.Registered
         if (pages !is RegistrationOutcome.Registered) return pages
         // files that are staged while this runs wait for the next registration
-        val staged = withContext(io) { dueOf(target) }.map { RegistrationEntry(it, it.toItem()) }
+        val staged = withContext(io) { dueOf(target).map { RegistrationEntry(it, it.toItem(target.pages)) } }
         val files = RegistrationBatches<StagedUpload>(
             send = target.api::registerReservations,
             device = device,
@@ -341,7 +341,8 @@ internal fun <T> Sequence<T>.batched(maxItems: Int, maxSize: Int, sizeOf: (T) ->
     if (batch.isNotEmpty()) yield(batch)
 }
 
-internal fun StagedUpload.toItem() = ReservationItemModel(
+/** @param pages know who wrote the links to the file, see [LocalPages.ofWriters] */
+internal fun StagedUpload.toItem(pages: LocalPages?) = ReservationItemModel(
     reservationId = reservationId,
     type = ReservationItemModel.TYPE_RESOURCE,
     path = path,
@@ -351,7 +352,7 @@ internal fun StagedUpload.toItem() = ReservationItemModel(
     mode = if (replace != null) ReservationItemModel.MODE_REPLACE else ReservationItemModel.MODE_CREATE,
     base = replace?.let { ReservationBaseModel(it.baseSha256) },
     // a replace takes no pages: the links stay as they are
-    documents = if (replace != null) null else documents.withinLimit().map {
+    documents = if (replace != null) null else (pages?.ofWriters(documents) ?: documents).withinLimit().map {
         ReservationDocumentModel(id = it.id, actorId = it.actorId, path = it.path, destination = it.destination)
     },
 )
