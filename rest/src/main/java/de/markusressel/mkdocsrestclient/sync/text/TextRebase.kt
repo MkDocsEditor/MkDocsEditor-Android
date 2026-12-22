@@ -13,8 +13,8 @@ import timber.log.Timber
  * (`rebaseCases.json`): change both together.
  *
  * - When the local text has all of [server] in it, in order, and no word that is gone there, it is the result: the server
- *   has an earlier version of it. So it is when [server] only has fewer lines than [base], and those and their
- *   words are gone in the local text too ([onTop]).
+ *   has an earlier version of it. So it is when [server] only has fewer lines than [base]. In both cases all that is
+ *   gone there, also marks and blank lines, must be gone in the local text too, in the same place ([onTop]).
  * - A change that [server] has as well counts once. So does new text of which [server] has a part in the same place, or the
  *   other way round, unless the shorter one is only white space ([withoutKnown]).
  * - New text goes before what others inserted at the same place, and before what they put in the place of the text around
@@ -31,7 +31,7 @@ import timber.log.Timber
  * - Text for a line that others deleted, and text before a new line of others, ends with a line break. Nothing of others
  *   gets into a new word ([withoutChance]).
  * - Words of both that end up next to each other are kept apart, by a line break in a blank line, else by a space
- *   (`toSplices`). So is text that others typed into a blank line that is removed: it keeps its line.
+ *   (`toSplices`). So is text that others typed into a blank line that is removed: it keeps its line, and so does the next one.
  *
  * Known limits, as nothing tells who typed what [server] has: the same edit of two people in the same place counts once.
  * That is right for a line in a list, but when both add an "I" to the tally "III", it becomes "IIII". And a short insert
@@ -429,42 +429,146 @@ private fun List<Change>.toInserts(base: String): List<Insert?> = mapIndexed { i
 }
 
 /**
- * The splices from [server] to [local] when [local] has nothing of what is gone there, and only adds words to it, or the
- * server only removed lines ([onlyLinesGone]): the server has an earlier version of the local text, and nothing can get lost. Null when that is
- * not so.
+ * The splices from [server] to [local] when the server has an earlier version of the local text: all that is gone there is gone
+ * here too, in the same place ([isGoneInBoth]), and it has nothing that is not here. So nothing can get lost. Null when that is
+ * not so, or not certain.
  */
 private fun onTop(base: String, local: String, server: String, deadline: Long): List<TextSplice>? {
     fun count(text: String) = text.words().map(text::substring).groupingBy { it }.eachCount()
     val there = count(server)
     val own = count(local)
-    var isWordGone = false
-    count(base).forEach { (word, count) ->
-        val left = there[word] ?: 0
-        if (left >= count) return@forEach
-        // it is gone there, and still here
-        if ((own[word] ?: 0) > left) return null
-        isWordGone = true
+    // a word that is gone there, and still here
+    if (count(base).any { (word, count) -> (there[word] ?: 0).let { it < count && (own[word] ?: 0) > it } }) return null
+    val onlyAdded = onlyInserts(server, local)
+    if (onlyAdded == null && !base.lines().hasInOrder(server.lines())) return null
+    if (!isGoneInBoth(Page(base), Page(local), Page(server), deadline)) return null
+    // when the server only has fewer lines than the base, a diff can cut my edits together with that deletion, in another way
+    // than the deletion alone
+    return onlyAdded?.toSplices(server, local) ?: diffForMerge(server, local, deadline)
+}
+
+/** @return whether all of [part] are in this list, in the same order */
+private fun List<String>.hasInOrder(part: List<String>): Boolean {
+    var found = 0
+    forEach { if (found < part.size && it == part[found]) found++ }
+    return found == part.size
+}
+
+/** The [lines] of a text that are not blank, and how many blank ones are in front of each, and at the end */
+private class Page(text: String) {
+    val lines: List<String>
+    val blanks: IntArray
+
+    init {
+        val all = text.linesWithBreaks()
+        lines = all.filter { it.isNotBlank() }
+        blanks = IntArray(lines.size + 1)
+        var line = 0
+        all.forEach { if (it.isBlank()) blanks[line]++ else line++ }
     }
-    // others only took marks or white space away, like the ** around a word, or an indent
-    if (!isWordGone && onlyInserts(base, server) == null) return null
-    onlyInserts(server, local)?.let { return it.toSplices(server, local) }
-    return if (isWordGone && onlyLinesGone(base, local, server)) diffForMerge(server, local, deadline) else null
+
+    /** @return the parts of this page that differ in [other], in lines that are not blank, or null when out of time */
+    fun hunksTo(other: Page, deadline: Long) = lineHunks(lines.joinToString(""), other.lines.joinToString(""), deadline)
 }
 
 /**
- * @return whether [server] is [base] without some lines, which are gone in [local] as well: the server got the deletion, but
- * not the edits after it. A diff can cut such edits together with the deletion, in another way than the deletion alone.
+ * @return whether all that others took away is gone here too, also marks, indents and blank lines: each line of [base] that is
+ * not in [server] is not in [local] either, and where others changed a line, no part that they took out of it is here
  */
-private fun onlyLinesGone(base: String, local: String, server: String): Boolean {
-    val before = base.lines()
-    val there = server.lines()
-    var found = 0
-    before.forEach { if (found < there.size && it == there[found]) found++ }
-    if (found < there.size) return false
-    fun List<String>.count() = groupingBy { it }.eachCount()
-    val left = there.count()
-    val own = local.lines().count()
-    return before.count().all { (line, count) -> line.isBlank() || (left[line] ?: 0).let { it == count || (own[line] ?: 0) <= it } }
+private fun isGoneInBoth(base: Page, local: Page, server: Page, deadline: Long): Boolean {
+    val mine = base.hunksTo(local, deadline) ?: return false
+    val theirs = base.hunksTo(server, deadline) ?: return false
+    val isGone = BooleanArray(base.lines.size)
+    mine.forEach { isGone.fill(true, it.oldFrom, it.oldTo) }
+    /** Whether these lines are gone here; each of them counts for one change of others */
+    fun takeGone(from: Int, to: Int): Boolean {
+        if ((from until to).any { !isGone[it] }) return false
+        isGone.fill(false, from, to)
+        return true
+    }
+    return theirs.all { hunk ->
+        if (hunk.newFrom < hunk.newTo) {
+            takeGone(hunk.oldFrom, hunk.oldTo) && isPartGoneInBoth(base, local, server, hunk, mine, theirs)
+        } else {
+            // a diff can take any of several equal lines
+            var from = hunk.oldFrom
+            var to = hunk.oldTo
+            while (from > 0 && base.lines[from - 1] == base.lines[to - 1]) {
+                from--
+                to--
+            }
+            var isFound = takeGone(from, to)
+            while (!isFound && to < base.lines.size && base.lines[from] == base.lines[to]) isFound = takeGone(++from, ++to)
+            isFound
+        }
+    } && areBlanksGoneInBoth(base, local, server, base.placesWith(mine), base.placesWith(theirs))
+}
+
+/** @return how many lines these changes add up to [line] of the base, where none of them is */
+private fun List<Hunk>.shiftAt(line: Int) = filter { it.oldTo <= line }.sumOf { (it.newTo - it.newFrom) - (it.oldTo - it.oldFrom) }
+
+/** @return whether nothing that others took out of the lines of [hunk], one of [theirs], is in these lines here */
+private fun isPartGoneInBoth(base: Page, local: Page, server: Page, hunk: Hunk, mine: List<Hunk>, theirs: List<Hunk>): Boolean {
+    // up to where no change of either side crosses the edge
+    var from = hunk.oldFrom
+    var to = hunk.oldTo
+    do {
+        val length = to - from
+        (mine + theirs).filter { it.oldFrom <= to && it.oldTo >= from }.forEach {
+            from = minOf(from, it.oldFrom)
+            to = maxOf(to, it.oldTo)
+        }
+    } while (to - from > length)
+    fun count(lines: List<String>) = lines.flatMap { it.parts() }.groupingBy { it }.eachCount()
+    fun Page.changedBy(hunks: List<Hunk>) = lines.subList(from + hunks.filter { it.oldTo < from }.shiftAt(from), to + hunks.shiftAt(to))
+    val before = count(base.lines.subList(from, to))
+    val there = count(server.changedBy(theirs))
+    // a word that is new there is here as well, or the local text would not be compared: then it is my own edit
+    if (there.any { (part, count) -> part.hasWordAt() && count > (before[part] ?: 0) }) return true
+    val own = count(local.changedBy(mine))
+    return before.all { (part, count) -> (there[part] ?: 0).let { it >= count || (own[part] ?: 0) <= it } }
+}
+
+/** @return the indent of this line, its words, and each mark; spaces between them do not count */
+private fun String.parts(): List<String> = listOf(takeWhile { it.isWhitespace() }).filter { it.isNotEmpty() } + tokens().filter { it.isNotBlank() }
+
+/** @return for each line of this page where it is in the text with [hunks], -1 when it is gone, then the number of lines there */
+private fun Page.placesWith(hunks: List<Hunk>): IntArray {
+    val places = IntArray(lines.size + 1)
+    var line = 0
+    var shift = 0
+    hunks.forEach { hunk ->
+        while (line < hunk.oldFrom) places[line] = line++ + shift
+        while (line < hunk.oldTo) places[line++] = -1
+        shift = hunk.newTo - hunk.oldTo
+    }
+    while (line <= lines.size) places[line] = line++ + shift
+    return places
+}
+
+/**
+ * Whether the blank lines that others took away are gone here too: as many of them, between each two lines that are still in all
+ * texts. One that went together with the line next to it does not count, as it may be here because I added one in that place.
+ *
+ * @param here where the lines of [base] are in [local]
+ * @param there where they are in [server]
+ */
+private fun areBlanksGoneInBoth(base: Page, local: Page, server: Page, here: IntArray, there: IntArray): Boolean {
+    var before = 0
+    var gone = 0
+    var localFrom = 0
+    for (line in here.indices) {
+        before += base.blanks[line]
+        val isNextToLast = there[line] >= 0 && (line == 0 || there[line - 1] >= 0)
+        if (isNextToLast) gone += maxOf(base.blanks[line] - server.blanks[there[line]], 0)
+        if (here[line] < 0 || there[line] < 0) continue
+        val own = (localFrom..here[line]).sumOf { local.blanks[it] }
+        if (gone > 0 && own > before - gone) return false
+        before = 0
+        gone = 0
+        localFrom = here[line] + 1
+    }
+    return true
 }
 
 /**
@@ -611,6 +715,7 @@ private class ChangeRebase(
      * Keeps words apart that are next to each other now, but in the text of neither side: two people typed in the same place,
      * or one typed where the other one removed something. A line break where one was in the text of this device (both typed into
      * the same blank line), else a space. Text of one side alone always has the neighbours it has there, so it stays as it is.
+     * And what starts a line on both sides still does, also a mark like that of a list, behind a removed blank line.
      */
     private fun toSplices(server: String): List<TextSplice> {
         val splices = ArrayList<TextSplice>()
@@ -627,7 +732,11 @@ private class ChangeRebase(
             val goesOn = server.getOrNull(position - 1).isInWord()
             if (insert.isEmpty()) {
                 val isOneWord = replaced.before.isInWord() && replaced.after.isInWord() || isBegun && goesOn
-                if (last.isInWord() && next.isInWord() && !isOneWord) {
+                // it starts a line in the texts of both sides
+                val startsLine = replaced.before == '\n' && server.getOrNull(position - 1) == '\n'
+                if (startsLine && last != null && last != '\n' && next != null && next != '\n') {
+                    insert = "\n"
+                } else if (last.isInWord() && next.isInWord() && !isOneWord) {
                     insert = if (server.indexOf('\n', replaced.at) in replaced.at until position) "\n" else " "
                 }
             } else {

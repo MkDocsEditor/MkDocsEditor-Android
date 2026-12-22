@@ -94,7 +94,13 @@ private fun lineDiffs(old: String, new: String, deadline: Long): List<Pair<Opera
     return diffs.map { diff -> diff.operation to diff.text.map { texts[it.code] } }
 }
 
-private fun String.linesWithBreaks(): List<String> {
+/** @return the parts that differ, by lines, or null when they were not found by [deadline] */
+internal fun lineHunks(old: String, new: String, deadline: Long): List<Hunk>? {
+    val diffs = lineDiffs(old, new, deadline) ?: return null
+    return hunksOf(diffs.map { (operation, lines) -> operation to lines.size })
+}
+
+internal fun String.linesWithBreaks(): List<String> {
     val result = ArrayList<String>()
     var from = 0
     while (from < length) {
@@ -153,28 +159,32 @@ internal fun onlyInserts(old: String, new: String): List<Diff>? {
     }
 }
 
-/** A part that differs: [oldFrom, oldTo) of the old text is [newFrom, newTo) of the new one */
-private class Hunk(var oldFrom: Int, var oldTo: Int, var newFrom: Int, var newTo: Int)
+/** A part that differs: [oldFrom, oldTo) of the old text is [newFrom, newTo) of the new one, by characters or by lines */
+internal class Hunk(var oldFrom: Int, var oldTo: Int, var newFrom: Int, var newTo: Int)
 
-/** @receiver the diff from [old] to [new]. @return its splices, never within a surrogate pair */
-internal fun List<Diff>.toSplices(old: String, new: String): List<TextSplice> {
+/** @param diffs what stayed and what changed, with the length of each. @return the parts that differ. */
+private fun hunksOf(diffs: List<Pair<Operation, Int>>): List<Hunk> {
     val hunks = ArrayList<Hunk>()
     var oldAt = 0
     var newAt = 0
-    forEach { diff ->
-        val length = diff.text.length
-        if (diff.operation == Operation.EQUAL) {
+    diffs.forEach { (operation, length) ->
+        if (operation == Operation.EQUAL) {
             oldAt += length
             newAt += length
             return@forEach
         }
         val hunk = hunks.lastOrNull()?.takeIf { it.oldTo == oldAt && it.newTo == newAt }
             ?: Hunk(oldAt, oldAt, newAt, newAt).also { hunks += it }
-        if (diff.operation == Operation.DELETE) oldAt += length else newAt += length
+        if (operation == Operation.DELETE) oldAt += length else newAt += length
         hunk.oldTo = oldAt
         hunk.newTo = newAt
     }
+    return hunks
+}
 
+/** @receiver the diff from [old] to [new]. @return its splices, never within a surrogate pair */
+internal fun List<Diff>.toSplices(old: String, new: String): List<TextSplice> {
+    val hunks = hunksOf(map { it.operation to it.text.length })
     fun String.hasLowSurrogateAt(index: Int) = index < length && this[index].isLowSurrogate()
     val merged = ArrayList<Hunk>(hunks.size)
     hunks.forEach { hunk ->

@@ -400,6 +400,9 @@ class TextRebaseTest {
             listOf("Brot\n\nMilch\n", "Brot\nMilch\n", "Brot\nxyz uvw\nMilch\n", "Brot\nxyz uvw\nMilch\n"),
             listOf("Milch\n11\n\n", "Milch\n", "Milch\n11\nxyz\n", "Milch\nxyz\n"),
             listOf("Brot\n\nMilch 12\n", "Brot abc\ndef Milch 12\n", "Brot\nxyz\nMilch 12\n", "Brot abc\ndef xyz\nMilch 12\n"),
+            listOf("Brot\n\n* Milch\n", "Brot\n* Milch\n", "Brot\nxyz\n* Milch\n", "Brot\nxyz\n* Milch\n"),
+            listOf("Mo\n\n\n\n\n* Tee\n", "Mo\n\n\n\n* Tee\n", "Mo 5\n\n\nitfp3\n* Tee\n", "Mo 5\n\n\nitfp3\n* Tee\n"),
+            listOf("Brot\n\n## Mo\n", "Brot\n## Mo\n", "Brot\nxyz\n## Mo\n", "Brot\nxyz\n## Mo\n"),
             // and what I typed into one that someone else deleted
             listOf("Brot\n\nMilch\n", "Brot\nabc\nMilch\n", "Brot\nMilch\n", "Brot\nabc\nMilch\n"),
         )
@@ -429,6 +432,43 @@ class TextRebaseTest {
         assertEquals(server, rebase(base, "start\nzwei\n", server))
         for (local in listOf("drei\nstart\nzwei\n", "start\ndrei\nzwei\n", "start\nzwei\nabcdefgh\n")) {
             assertTrue("zdrueiic" in rebase(base, local, server).split(Regex("\\s")), local)
+        }
+    }
+
+    @Test
+    fun `what someone else took away stays away when both deleted the same line`() {
+        val cases = listOf(
+            // a heading, an indent, a list mark, marks around words, and a full stop
+            listOf("# A\n## Mo\nTee\nErledigt\n", "# A\n## Mo\nTee kochen\n", "# A\nMo\nTee\n", "# A\nMo\nTee kochen\n"),
+            listOf("- A\n  - B\nErledigt\n", "- A\n  - B neu\n", "- A\n- B\n", "- A\n- B neu\n"),
+            listOf("- A\n- B\n- Erledigt\n", "- A\n- B neu\n", "A\n- B\n", "A\n- B neu\n"),
+            listOf("~~A~~\nB\nErledigt\n", "~~A~~\nB neu\n", "A\nB\n", "A\nB neu\n"),
+            listOf("**Obst** kaufen\nBrot\n", "**Obst** kaufen heute\n", "Obst kaufen\n", "Obst kaufen heute\n"),
+            listOf("Ende.\nB\nErledigt\n", "Ende.\nB neu\n", "Ende\nB\n", "Ende\nB neu\n"),
+            // a line break in a paragraph, by two spaces
+            listOf("A  \nB\nErledigt\n", "A  \nB neu\n", "A\nB\n", "A\nB neu\n"),
+            // a rule and a blank line
+            listOf("A\n---\nB\nErledigt\n", "A\n---\nB neu\n", "A\nB\n", "A\nB neu\n"),
+            listOf("A\nB\n\nC\nErledigt\n", "A\nB\n\nC neu\n", "A\nB\nC\n", "A\nB\nC neu\n"),
+        )
+        assertEquals(cases.map { it[3] }, cases.map { (base, local, server) -> rebase(base, local, server) })
+    }
+
+    @Test
+    fun `a line that is there twice stays deleted where someone else deleted it`() {
+        val base = "## Mo\nMilch\n## Di\nMilch\nEier\n"
+        // both deleted a "Milch", but not the same one
+        assertEquals("## Mo\n## Di\nEier kochen\n", rebase(base, "## Mo\nMilch\n## Di\nEier kochen\n", "## Mo\n## Di\nMilch\nEier\n"))
+        // the same one, which the server got from me
+        assertEquals("## Mo\n## Di\nMilch\nEier kochen\n", rebase(base, "## Mo\n## Di\nMilch\nEier kochen\n", "## Mo\n## Di\nMilch\nEier\n"))
+    }
+
+    @Test
+    fun `my edits after a deletion that the server got are the result`() {
+        val base = "A\n\nErledigt.\n\nB\n\nC\n"
+        val server = "A\n\nB\n\nC\n"
+        for (local in listOf("A\n\nB neu\n\nC\n", "A\n\nBrot.\n\nB\n\nC\n", "A\n\n\nB\n\nC\n", "A\n\nB\n\nC\n\nD.\n")) {
+            assertEquals(local, rebase(base, local, server))
         }
     }
 }
