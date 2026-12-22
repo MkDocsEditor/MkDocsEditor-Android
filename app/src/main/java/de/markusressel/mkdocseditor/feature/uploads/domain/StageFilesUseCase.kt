@@ -262,7 +262,7 @@ internal class StageFilesUseCase(
             Timber.w { "The page ${page.documentId} has no local copy, its link is not registered" }
             return emptyList()
         }
-        return listOf(LinkingPage(page.documentId, lineage.epoch, lineage.actorId, page.path, destinationOf(page, path)))
+        return listOf(LinkingPage(page.documentId, lineage.actorId, page.path, destinationOf(page, path)))
     }
 
     /** the link from the page to the file, or the path from the root without a page */

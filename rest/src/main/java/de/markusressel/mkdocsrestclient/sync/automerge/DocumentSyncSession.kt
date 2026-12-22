@@ -5,7 +5,6 @@ import de.markusressel.mkdocsrestclient.sync.automerge.protocol.ActorInfo
 import de.markusressel.mkdocsrestclient.sync.automerge.protocol.AgentChangeMessage
 import de.markusressel.mkdocsrestclient.sync.automerge.protocol.AgentMessage
 import de.markusressel.mkdocsrestclient.sync.automerge.protocol.ActorMessage
-import de.markusressel.mkdocsrestclient.sync.automerge.protocol.DocumentRenamedMessage
 import de.markusressel.mkdocsrestclient.sync.automerge.protocol.ErrorMessage
 import de.markusressel.mkdocsrestclient.sync.automerge.protocol.HeartbeatMessage
 import de.markusressel.mkdocsrestclient.sync.automerge.protocol.HelloMessage
@@ -178,7 +177,7 @@ fun newInstanceId(random: SecureRandom = SecureRandom()): String =
  * [BackgroundRunner].
  */
 class DocumentSyncSession(
-    documentId: String,
+    val documentId: String,
     private val store: LocalDocumentStore,
     private val listener: Listener,
     private val clientName: String = "MkDocsEditor-Android",
@@ -236,8 +235,6 @@ class DocumentSyncSession(
          * See [hasUnsyncedChanges]
          */
         fun onUnsyncedChangesChanged(unsynced: Boolean) {}
-
-        fun onDocumentRenamed(oldDocumentId: String, newDocumentId: String) {}
 
         /**
          * The server started a new lineage and the unsynced edits were rebased onto it, with a new actor: links this
@@ -307,9 +304,6 @@ class DocumentSyncSession(
 
     private class ResolvedFocus(val selection: RemoteSelection, val viewport: RemoteViewport?)
 
-    var documentId: String = documentId
-        private set
-
     /** see [SyncedDocument.lineage] */
     val lineage: CopyLineage?
         get() = local?.let { CopyLineage(it.actorId, it.epoch) }
@@ -320,7 +314,7 @@ class DocumentSyncSession(
     /** the server of the copy, when it was written by a session that knows it */
     private var storedOrigin: String? = null
 
-    // Ids come from the path, so two servers can share one. A copy of another server stays in the store for that server
+    // Older ids are hashes of the path, so two servers can share one. A copy of another server stays in the store for that server
     // until this session persists, which keeps it aside (see reconcileWithStore). Its edits must never reach this server.
     private var local: LocalCopy? = loadStoredCopy()
 
@@ -501,7 +495,6 @@ class DocumentSyncSession(
                 reportAuthorColors()
             }
 
-            MessageType.DOCUMENT_RENAMED -> onDocumentRenamed(parse(text))
             MessageType.DOCUMENT_DELETED -> listener.onDocumentDeleted()
             MessageType.ERROR -> parse<ErrorMessage>(text).let { listener.onServerError(it.code, it.message) }
             MessageType.HEARTBEAT -> Unit
@@ -638,7 +631,7 @@ class DocumentSyncSession(
 
     /**
      * Never overwrites a copy that someone else wrote under this id since this session read or
-     * wrote it (a redirect may have re-keyed a copy of a moved document onto it): a copy of
+     * wrote it (a background upload may have run while the page opened): a copy of
      * the same lineage is merged into this one, any other copy is kept aside as a backup.
      */
     private fun reconcileWithStore(current: LocalCopy) {
@@ -1059,36 +1052,6 @@ class DocumentSyncSession(
         val top = viewport?.let { document.lookupCursor(it.top) } ?: return null
         val bottom = document.lookupCursor(viewport.bottom) ?: return null
         return RemoteViewport(top, bottom)
-    }
-
-    private fun onDocumentRenamed(message: DocumentRenamedMessage) {
-        val oldId = documentId
-        if (message.documentId != oldId) {
-            return
-        }
-        val newId = message.newDocumentId
-        // write the copy with all local edits under the old id, then move it in one step
-        local?.let { dirty = true }
-        persist()
-        store.move(oldId, newId)
-        documentId = newId
-        // the store may have merged an older copy of the new id into it
-        val current = local
-        store.load(newId)?.let { stored ->
-            storedState = stored.documentState
-            if (current == null || !stored.documentState.contentEquals(current.document.save())) {
-                local = LocalCopy(
-                    document = AutomergeTextDocument.load(stored.documentState, stored.actorId.hexToBytes()),
-                    actorId = stored.actorId,
-                    epoch = stored.epoch,
-                    serverHeads = stored.serverHeads,
-                )
-                reportUnsynced()
-                val text = local!!.document.text
-                if (current == null || text != current.document.text) listener.onTextReplaced(text)
-            }
-        }
-        listener.onDocumentRenamed(oldId, newId)
     }
 
     /**

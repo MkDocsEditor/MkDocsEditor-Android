@@ -23,13 +23,10 @@ import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.GetBackli
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.LaunchOpenInIntentUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.LaunchSendFileIntentUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.LoadWikiTreeUseCase
-import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.MoveItemUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.OwnFiles
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.ShareFileUseCase
-import de.markusressel.mkdocseditor.feature.filebrowser.ui.ItemActionsTest
 import de.markusressel.mkdocseditor.feature.model.data.ModelFiles
 import de.markusressel.mkdocseditor.feature.model.domain.LoadServerModelUseCase
-import de.markusressel.mkdocseditor.feature.resource.domain.FindMovedResourceUseCase
 import de.markusressel.mkdocseditor.feature.resource.domain.ResourceLookup
 import de.markusressel.mkdocseditor.feature.resource.ui.FileWiki
 import de.markusressel.mkdocseditor.feature.resource.ui.FileWikis
@@ -179,7 +176,6 @@ class ResourceViewModelTest {
                 sessions = { flowOf(null) }, connector = { _, _ -> emptyFlow() }, appForeground = { flowOf(true) }, defaultNetwork = { emptyFlow() },
                 clock = { 0 }, scope = appScope,
             ),
-            findMovedResourceUseCase = FindMovedResourceUseCase(client),
             downloadResourceUseCase = DownloadResourceUseCase({ DownloadResourceUseCase.Source(client, ResourceFiles(directory, { null })) }),
             shareFileUseCase = ShareFileUseCase(context, LaunchOpenInIntentUseCase(context), LaunchSendFileIntentUseCase(context)),
             getBacklinksUseCase = GetBacklinksUseCase(client),
@@ -188,7 +184,7 @@ class ResourceViewModelTest {
             wikis = FileWikis {
                 FileWiki(
                     ref = WikiRef(1, "anna", "a", switches = 1),
-                    move = MoveItemUseCase.Wiki(client, ItemActionsTest.NoStore),
+                    client = client,
                     delete = DeleteItemUseCase.Wiki(client, NoFiles, storedPathOf = { null }),
                     replaces = selected,
                 )

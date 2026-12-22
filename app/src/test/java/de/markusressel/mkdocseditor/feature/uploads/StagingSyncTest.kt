@@ -41,7 +41,7 @@ class StagingSyncTest {
     private fun stage(id: String, owner: UploadOwner = anna, state: StagedState = StagedState.Staged): StagedUpload = store.add(
         StagedUpload(
             reservationId = id, owner = owner, path = "$id.png", sha256 = "", size = 0, mimeType = "image/png", state = state,
-            documents = listOf(LinkingPage("page", "e1", "actor-1", "index.md", "$id.png")),
+            documents = listOf(LinkingPage("page", "actor-1", "index.md", "$id.png")),
         ),
         content = id.toByteArray(),
     )
@@ -94,19 +94,6 @@ class StagingSyncTest {
         assertEquals("actor-2", store.get("mine")!!.documents.single().actorId)
         assertEquals(StagedState.Registered, store.get("theirs")!!.state)
         assertEquals(1, restaged)
-    }
-
-    @Test
-    fun `a move of the page follows to its new id, and a new lineage after it finds the files`() = runTest {
-        stage("mine")
-        stage("theirs", owner = UploadOwner("wiki:443", "bob"))
-        val listener = listener()
-
-        listener.onDocumentRenamed("page", "moved")
-        listener.onLineageChanged(CopyLineage("actor-2", "e2"))
-
-        assertEquals(LinkingPage("moved", "e2", "actor-2", "index.md", "mine.png"), store.get("mine")!!.documents.single())
-        assertEquals("page", store.get("theirs")!!.documents.single().id)
     }
 
     @Test

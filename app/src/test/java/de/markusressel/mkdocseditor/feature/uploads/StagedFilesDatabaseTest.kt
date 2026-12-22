@@ -85,7 +85,7 @@ class StagedFilesDatabaseTest {
 
     @Test
     fun `a file keeps every field through the database`() {
-        val page = LinkingPage("page", "e1", "actor-1", "garten/beete.md", "../bilder/a.png")
+        val page = LinkingPage("page", "actor-1", "garten/beete.md", "../bilder/a.png")
         stage("a", documents = listOf(page))
 
         store.update("a") { it.copy(state = StagedState.Registered, finalPath = "bilder/a-2.png", received = 4, failures = 2, retryAt = 99) }
@@ -255,7 +255,7 @@ class StagedFilesDatabaseTest {
 
     @Test
     fun `the files linked from a page are those of the owner only`() {
-        val page = LinkingPage("page", "e1", "actor-1", "index.md", "a.png")
+        val page = LinkingPage("page", "actor-1", "index.md", "a.png")
         stage("mine", documents = listOf(page))
         stage("other-server", owner = UploadOwner("other:443", "anna"), documents = listOf(page))
 

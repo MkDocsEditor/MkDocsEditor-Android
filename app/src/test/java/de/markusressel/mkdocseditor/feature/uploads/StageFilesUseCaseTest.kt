@@ -109,7 +109,7 @@ class StageFilesUseCaseTest {
         useCase()(wiki, target, uris("beet.png"))
 
         assertEquals(
-            listOf(LinkingPage("page-id", "epoch-1", "actor-1", "garten/beete.md", "bilder/beet.png")),
+            listOf(LinkingPage("page-id", "actor-1", "garten/beete.md", "bilder/beet.png")),
             store.all.single().documents,
         )
     }
@@ -237,7 +237,6 @@ class StageFilesUseCaseTest {
         useCase()(wiki, target.copy(page = page.copy(lineage = null)), uris("beet.png"))
 
         assertEquals("stored-actor", store.all.single().documents.single().actorId)
-        assertEquals("stored-epoch", store.all.single().documents.single().epoch)
     }
 
     @Test

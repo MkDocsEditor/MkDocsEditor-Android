@@ -36,10 +36,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
-/** how long opening a document waits for the redirect lookups of the local copies */
-private const val REDIRECT_TIMEOUT_MS = 5_000L
 private const val INDICATOR_DELAY_MS = 2_000L
 
 /**
@@ -148,16 +145,11 @@ internal interface DocumentWiki {
     /** Reads and parses the local copy, so this is not called on the main thread */
     fun createSyncedDocument(documentId: String, listener: AutomergeDocumentSyncManager.Listener, instanceId: String): SyncedDocument
 
-    fun hasLocalCopy(documentId: String): Boolean
-
     /** the texts the device kept for the document, see [LocalDocumentStore.keepText]. Reads files. */
     fun keptTexts(documentId: String): List<KeptText>
 
     /** Deletes the texts kept for the document. Writes files. */
     fun discardKeptTexts(documentId: String)
-
-    /** @return the current id of a document that may have moved */
-    suspend fun followRedirect(documentId: String): String
 
     /**
      * @param onCached called with what the database knows, before the server is asked
@@ -304,9 +296,6 @@ internal class DocumentSession(
     /** @return [wiki] as soon as the document is open */
     suspend fun awaitWiki(): DocumentWiki = _wiki.filterNotNull().first()
 
-    /** the current id of a document that moved, and the wiki that told it: the document opens there */
-    private var redirectedIn: Pair<String, DocumentWiki>? = null
-
     /** the document could not be loaded from the server, until the server is back */
     private var documentLoadFailed = false
 
@@ -359,34 +348,8 @@ internal class DocumentSession(
     }
 
     private suspend fun open(documentId: String?) {
-        if (documentId != null && syncedDocument?.documentId == documentId) {
-            // the open document moved: the manager already follows its new id
-            _state.update { old -> old.copy(documentId = documentId) }
-            environment.onDocumentOpen(wiki, documentId)
-            scope.launch { host.loadWikiTree(documentId) }
-            load(documentId, connect = false)
-            return
-        }
         // everything from here on is about this wiki, also when the user selects another one before the document is open
-        val redirected = redirectedIn?.takeIf { (id) -> id == documentId }?.second
-        redirectedIn = null
-        val wiki = if (documentId == null) null else redirected ?: environment.currentWiki()
-        if (documentId != null && wiki != null &&
-            withContext(environment.ioDispatcher) { !wiki.hasLocalCopy(documentId) }
-        ) {
-            // a copy held under an old id of this document (moved while the app was
-            // offline) must be re-keyed before the copy is loaded, or its edits would not
-            // show up
-            _state.update { old -> old.copy(loading = true) }
-            val currentId = withTimeoutOrNull(REDIRECT_TIMEOUT_MS) {
-                withContext(environment.ioDispatcher) { wiki.followRedirect(documentId) }
-            }
-            if (currentId != null && currentId != documentId) {
-                redirectedIn = currentId to wiki
-                _documentId.value = currentId
-                return
-            }
-        }
+        val wiki = if (documentId == null) null else environment.currentWiki()
         _state.update { old ->
             old.copy(
                 documentId = documentId,
@@ -449,7 +412,7 @@ internal class DocumentSession(
             if (status.isTooLarge) {
                 // the manager does not reconnect, the changes stay in the local copy
                 _state.update { old -> old.copy(tooLargeForServer = true) }
-                wiki.onTooLarge(syncedDocument?.documentId ?: documentId, true)
+                wiki.onTooLarge(documentId, true)
             }
             _connectionStatus.value = status
             // without a local copy the text is still on its way. A failed connection
@@ -464,7 +427,7 @@ internal class DocumentSession(
             _state.update { old -> old.copy(loading = false, noOfflineVersion = false) }
 
             scope.launch {
-                wiki.pages.saveText(syncedDocument?.documentId ?: documentId, text)
+                wiki.pages.saveText(documentId, text)
             }
         }
 
@@ -505,17 +468,12 @@ internal class DocumentSession(
             text.onPresenceKnownChanged(known)
         }
 
-        override fun onDocumentRenamed(oldDocumentId: String, newDocumentId: String) {
-            // the copy moved with the document; follow it without reconnecting the editor
-            _documentId.value = newDocumentId
-        }
-
         override fun onUnsyncedChangesChanged(unsynced: Boolean) {
             unsyncedChanges.value = unsynced
             if (!unsynced) {
                 // the server took them after all, after a try of the user: its limits may have changed
                 _state.update { old -> old.copy(tooLargeForServer = false) }
-                wiki.onTooLarge(syncedDocument?.documentId ?: documentId, false)
+                wiki.onTooLarge(documentId, false)
             }
         }
 
@@ -529,12 +487,12 @@ internal class DocumentSession(
         }
 
         override fun onLocalEditsKeptAside() {
-            scope.launch { loadKeptTexts(syncedDocument?.documentId ?: documentId) }
+            scope.launch { loadKeptTexts(documentId) }
         }
     }
 
     /**
-     * @param connect false when the document is connected already (after a move)
+     * @param connect false when the document is connected or connects already
      */
     private suspend fun load(documentId: String, connect: Boolean) {
         // the text comes through the connection, it does not wait for the item tree
@@ -641,14 +599,12 @@ internal class DocumentSession(
         }
     }
 
-    private fun updateTitle(document: CachedDocument?) {
-        _state.update { old ->
-            old.copy(
-                title = document?.name ?: "",
-                pageTitle = document?.title,
-                pageMetaTitle = document?.metaTitle,
-            )
-        }
+    private fun updateTitle(document: CachedDocument?) =
+        showName(document?.name ?: "", document?.title, document?.metaTitle)
+
+    /** Shows the name the newest tree has for the open document: a rename keeps its id and its connection */
+    fun showName(name: String, pageTitle: String?, pageMetaTitle: String?) {
+        _state.update { old -> old.copy(title = name, pageTitle = pageTitle, pageMetaTitle = pageMetaTitle) }
     }
 
     /**

@@ -72,16 +72,14 @@ data class KeptBothModel(
  * A page that links to a registered item. The server rewrites only links whose destination [actorId] inserted, when the
  * item lands on another path than requested.
  *
- * @param uuid the uuid of the page's state, from `initial-content`; until the client has it, [id] and [epoch] name the page
+ * @param id the id of the page
  * @param actorId the actor of this client's copy of the page
  * @param path the page's path relative to the docs folder
  * @param destination the link destination as written in the page
  */
 @JsonClass(generateAdapter = true)
 data class ReservationDocumentModel(
-    val uuid: String? = null,
-    val id: String? = null,
-    val epoch: String? = null,
+    val id: String,
     val actorId: String,
     val path: String,
     val destination: String,

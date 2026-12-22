@@ -2,6 +2,7 @@ package de.markusressel.mkdocseditor.feature.backendconfig.common.domain
 
 import android.app.Application
 import de.markusressel.mkdocsrestclient.MkDocsRestClient
+import de.markusressel.mkdocsrestclient.RequestKind
 import de.markusressel.mkdocsrestclient.RequestManager
 import de.markusressel.mkdocsrestclient.RequestTarget
 import kotlinx.coroutines.runBlocking
@@ -20,12 +21,12 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * Opening a document without a local copy first asks the server whether it moved. A coroutine timeout can not end the
- * blocking request, so the request has to end itself: before, a server that hung kept the editor blank for 15 s.
+ * A screen that waits for an answer has another source for it. A coroutine timeout can not end the blocking request, so
+ * the request has to end itself.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [36])
-class MovedLookupTimeoutTest {
+class BlockingRequestTimeoutTest {
 
     /** accepts connections and never answers, like a server or a proxy that hangs */
     private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
@@ -48,11 +49,11 @@ class MovedLookupTimeoutTest {
     }
 
     @Test
-    fun `looking up moves gives up soon on a server that does not answer`() = runBlocking<Unit> {
+    fun `a request a screen waits for gives up soon on a server that does not answer`() = runBlocking<Unit> {
         val client = MkDocsRestClient(RequestManager { RequestTarget("http://127.0.0.1:${server.localPort}/") })
 
         val startedAt = System.nanoTime()
-        val failure = client.getMoved(listOf("page")).component2()
+        val failure = client.getDocumentContent("page", RequestKind.Blocking).component2()
         val tookMs = (System.nanoTime() - startedAt) / 1_000_000
 
         assertNotNull(failure)

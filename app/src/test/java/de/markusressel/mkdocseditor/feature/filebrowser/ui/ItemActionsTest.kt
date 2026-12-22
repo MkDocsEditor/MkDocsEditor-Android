@@ -45,9 +45,6 @@ import de.markusressel.mkdocsrestclient.reference.BacklinkModel
 import de.markusressel.mkdocsrestclient.reference.ItemType
 import de.markusressel.mkdocsrestclient.reference.MoveRequestModel
 import de.markusressel.mkdocsrestclient.reference.MoveResultModel
-import de.markusressel.mkdocsrestclient.sync.automerge.KeptText
-import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
-import de.markusressel.mkdocsrestclient.sync.automerge.StoredDocument
 import de.markusressel.mkdocseditor.feature.dashboard.domain.FeedAudience
 import de.markusressel.mkdocseditor.feature.notifications.domain.SignedInAccount
 import de.markusressel.mkdocseditor.feature.notifications.domain.WikiChangesServer
@@ -72,17 +69,6 @@ import kotlin.test.assertTrue
 
 class ItemActionsTest {
 
-    internal object NoStore : LocalDocumentStore {
-        override fun load(documentId: String): StoredDocument? = null
-        override fun save(documentId: String, document: StoredDocument) = Unit
-        override fun ids(): List<String> = emptyList()
-        override fun keepAside(documentId: String) = Unit
-        override fun keepText(text: KeptText) = Unit
-        override fun keptTexts(documentId: String) = emptyList<KeptText>()
-        override fun discardKeptTexts(documentId: String) = Unit
-        override fun move(fromDocumentId: String, toDocumentId: String) = Unit
-    }
-
     private fun fuelError(status: Int, body: String) = FuelError.wrap(
         HttpException(status, "error"),
         Response(
@@ -95,8 +81,7 @@ class ItemActionsTest {
     private val moveResult = MoveResultModel(
         dryRun = false,
         type = ItemType.SECTION,
-        oldId = "s",
-        newId = "s2",
+        id = "s",
         oldPath = "a",
         newPath = "b/a",
         moved = emptyList(),
@@ -134,7 +119,7 @@ class ItemActionsTest {
             state = DialogSlot({ state.value.currentDialogState }) { change ->
                 state.update { it.copy(currentDialogState = change(it.currentDialogState)) }
             },
-            moveItem = MoveItemUseCase(wiki = { MoveItemUseCase.Wiki(client, NoStore) }),
+            moveItem = MoveItemUseCase(client = { client }),
             getBacklinks = backlinks,
             loadTree = tree,
             showMessage = { messages += it },
@@ -503,7 +488,7 @@ class ItemActionsTest {
             state = DialogSlot({ state.value.currentDialogState }) { change ->
                 state.update { it.copy(currentDialogState = change(it.currentDialogState)) }
             },
-            moveItem = MoveItemUseCase(wiki = { MoveItemUseCase.Wiki(DummyMkDocsRestClient(), NoStore) }),
+            moveItem = MoveItemUseCase(client = { DummyMkDocsRestClient() }),
             getBacklinks = { Result.success(emptyList()) },
             loadTree = { null },
             showMessage = { messages += it },
@@ -1009,7 +994,7 @@ class ItemActionsTest {
             state = DialogSlot({ state.value.currentDialogState }) { change ->
                 state.update { it.copy(currentDialogState = change(it.currentDialogState)) }
             },
-            moveItem = MoveItemUseCase(wiki = { MoveItemUseCase.Wiki(server, NoStore) }),
+            moveItem = MoveItemUseCase(client = { server }),
             getBacklinks = { Result.success(emptyList()) },
             loadTree = { audienceTree },
             showMessage = { messages += it },

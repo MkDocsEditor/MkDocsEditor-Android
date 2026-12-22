@@ -29,7 +29,6 @@ import de.markusressel.mkdocsrestclient.reference.LinkedResourcesModel
 import de.markusressel.mkdocsrestclient.resource.ConditionalDeleteAnswer
 import de.markusressel.mkdocsrestclient.reference.MoveRequestModel
 import de.markusressel.mkdocsrestclient.reference.MoveResultModel
-import de.markusressel.mkdocsrestclient.reference.MovedListModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationContentAnswer
 import de.markusressel.mkdocsrestclient.reservation.ReservationModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationRequestModel
@@ -295,9 +294,6 @@ class DummyMkDocsRestClient : IMkDocsRestClient {
         Result.error(FuelError.wrap(UnsupportedOperationException("not in the demo")))
 
     override suspend fun move(request: MoveRequestModel): Result<MoveResultModel, FuelError> =
-        Result.error(FuelError.wrap(UnsupportedOperationException("not in the demo")))
-
-    override suspend fun getMoved(oldIds: List<String>): Result<MovedListModel, FuelError> =
         Result.error(FuelError.wrap(UnsupportedOperationException("not in the demo")))
 
     override suspend fun getLinkedResources(): Result<LinkedResourcesModel, FuelError> = Result.success(LinkedResourcesModel())

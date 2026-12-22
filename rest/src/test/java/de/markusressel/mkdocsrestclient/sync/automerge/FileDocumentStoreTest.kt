@@ -1,17 +1,14 @@
 package de.markusressel.mkdocsrestclient.sync.automerge
 
-import java.io.File
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFails
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 class FileDocumentStoreTest {
 
     @Test
-    fun `documents survive a new store instance and can be moved`() {
+    fun `documents survive a new store instance`() {
         val dir = createTempDirectory("store").toFile()
         try {
             FileDocumentStore(dir).save(
@@ -26,9 +23,6 @@ class FileDocumentStoreTest {
             assertEquals("e1", loaded.epoch)
             assertEquals(listOf("abcd"), loaded.serverHeads)
 
-            store.move("a/b c", "new-id")
-            assertNull(store.load("a/b c"))
-            assertEquals("e1", store.load("new-id")?.epoch)
             assertNull(store.load("missing"))
         } finally {
             dir.deleteRecursively()
@@ -44,52 +38,7 @@ class FileDocumentStoreTest {
     }
 
     @Test
-    fun `moving onto a copy of the same lineage merges both`() {
-        val dir = createTempDirectory("store").toFile()
-        try {
-            val store = FileDocumentStore(dir)
-            val base = FakeSyncServer("base").document.save()
-            val actor = "0b".repeat(16)
-            // two copies that share the start and each have their own edit
-            val a = AutomergeTextDocument.load(base, actor.hexToBytes()).apply { applyLocalText("base A") }
-            val b = AutomergeTextDocument.load(base, "0c".repeat(16).hexToBytes()).apply { applyLocalText("B base") }
-            store.save("old", StoredDocument(a.save(), actor, "e1", listOf("aa")))
-            store.save("new", StoredDocument(b.save(), "0c".repeat(16), "e1", listOf("bb")))
-
-            store.move("old", "new")
-
-            assertEquals(listOf("new"), store.ids())
-            val merged = requireNotNull(store.load("new"))
-            assertEquals("B base A", AutomergeTextDocument.load(merged.documentState).text)
-            assertEquals("0c".repeat(16), merged.actorId)
-            assertEquals(listOf("bb"), merged.serverHeads)
-            assertTrue(store.backups().isEmpty())
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun `a copy that cannot be merged is kept as a backup`() {
-        val dir = createTempDirectory("store").toFile()
-        try {
-            val store = FileDocumentStore(dir)
-            val good = FakeSyncServer("good").document.save()
-            store.save("old", StoredDocument(byteArrayOf(1, 2, 3), "00ff", "e1", emptyList()))
-            store.save("new", StoredDocument(good, "0d".repeat(16), "e1", emptyList()))
-
-            store.move("old", "new")
-
-            assertEquals(listOf("new"), store.ids())
-            assertEquals("good", AutomergeTextDocument.load(store.load("new")!!.documentState).text)
-            assertEquals(1, store.backups().size)
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun `kept texts survive a new store instance, add up, follow a move and go when discarded`() {
+    fun `kept texts survive a new store instance, add up and go when discarded`() {
         val dir = createTempDirectory("store").toFile()
         try {
             val store = FileDocumentStore(dir)
@@ -104,13 +53,8 @@ class FileDocumentStoreTest {
             assertEquals(setOf("a/b c"), again.keptTextIds.value)
             assertEquals(listOf("first", "second"), again.keptTexts("a/b c").map { it.text })
 
-            again.move("a/b c", "new-id")
+            again.discardKeptTexts("a/b c")
             assertEquals(emptyList(), again.keptTexts("a/b c"))
-            assertEquals(listOf("first", "second"), again.keptTexts("new-id").map { it.text })
-            assertEquals(setOf("new-id"), again.keptTextIds.value)
-
-            again.discardKeptTexts("new-id")
-            assertEquals(emptyList(), again.keptTexts("new-id"))
             assertEquals(emptySet(), again.keptTextIds.value)
         } finally {
             dir.deleteRecursively()
@@ -140,25 +84,6 @@ class FileDocumentStoreTest {
     }
 
     @Test
-    fun `kept texts stay with a copy whose move failed`() {
-        val dir = createTempDirectory("store").toFile()
-        try {
-            val store = FileDocumentStore(dir)
-            store.save("old", StoredDocument(byteArrayOf(1), "00ff", "e1", emptyList()))
-            store.save("new", StoredDocument(byteArrayOf(2), "00ff", "e2", emptyList()))
-            store.keepText(KeptText("old", "kept", keptAt = 1, origin = null))
-            // the backup directory cannot be created, so keeping "new" aside fails
-            File(dir, "replaced").writeText("not a directory")
-
-            assertFails { store.move("old", "new") }
-            assertEquals(listOf("kept"), store.keptTexts("old").map { it.text })
-            assertEquals(emptyList(), store.keptTexts("new"))
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
-    @Test
     fun `old backups of replaced copies are pruned, recent ones stay`() {
         val dir = createTempDirectory("store").toFile()
         val store = FileDocumentStore(dir)
@@ -181,21 +106,5 @@ class FileDocumentStoreTest {
         store.keepText(KeptText("b", "kept", keptAt = 1, origin = "two:1"))
         assertEquals(setOf("a", "b"), store.pagesToLose(null))
         assertEquals(setOf("a"), store.pagesToLose("one:1"))
-    }
-
-    @Test
-    fun `kept texts follow a move also without a copy to move, and when the moved copy is kept aside`() {
-        val store = FileDocumentStore(createTempDirectory("store").toFile())
-        store.keepText(KeptText("a", "without a copy", keptAt = 1))
-        store.move("a", "b")
-        assertEquals(listOf("without a copy"), store.keptTexts("b").map { it.text })
-
-        // copies of the same lineage that cannot be merged: the moved one is kept aside
-        store.save("c", StoredDocument(byteArrayOf(1), "00ff", "e1", emptyList()))
-        store.save("d", StoredDocument(byteArrayOf(2), "00ff", "e1", emptyList()))
-        store.keepText(KeptText("c", "of the kept aside copy", keptAt = 1))
-        store.move("c", "d")
-        assertEquals(listOf("of the kept aside copy"), store.keptTexts("d").map { it.text })
-        assertEquals(emptyList(), store.keptTexts("c"))
     }
 }

@@ -46,7 +46,7 @@ import de.markusressel.mkdocseditor.feature.model.domain.MAX_MODEL_TRIANGLES
 import de.markusressel.mkdocseditor.feature.model.domain.ServerModel
 import de.markusressel.mkdocseditor.feature.model.domain.StlParser
 import de.markusressel.mkdocseditor.feature.model.domain.isOpenScad
-import de.markusressel.mkdocseditor.feature.resource.domain.FindMovedResourceUseCase
+import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocseditor.feature.resource.domain.MAX_SVG_BYTES
 import de.markusressel.mkdocseditor.feature.resource.domain.MAX_TEXT_PREVIEW_BYTES
 import de.markusressel.mkdocseditor.feature.resource.domain.PreviewKind
@@ -95,28 +95,27 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 
 /** One wiki as the page of a file needs it, see [BoundWiki] */
-internal class FileWiki(val ref: WikiRef, val move: MoveItemUseCase.Wiki, val delete: DeleteItemUseCase.Wiki, val replaces: ReplaceWiki)
+internal class FileWiki(val ref: WikiRef, val client: IMkDocsRestClient, val delete: DeleteItemUseCase.Wiki, val replaces: ReplaceWiki)
 
 /** @param current the wiki selected now, null without one */
 internal class FileWikis(val current: suspend () -> FileWiki?) {
     @Inject
     constructor(wikis: BoundWikis, dataRepository: DataRepository) : this(
         current = {
-            wikis.current()?.let { FileWiki(it.ref, MoveItemUseCase.Wiki(it), DeleteItemUseCase.Wiki(it, dataRepository), it.replaces) }
+            wikis.current()?.let { FileWiki(it.ref, it.client, DeleteItemUseCase.Wiki(it, dataRepository), it.replaces) }
         },
     )
 }
 
 /**
  * The page of a file of the wiki: its preview, facts, the pages that use it, and what can be done with it. The page
- * follows the file through the tree: a new version loads again, a move goes to its new id.
+ * follows the file through the tree: a new version loads again, a move shows its new path.
  */
 @HiltViewModel
 internal class ResourceViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val wikiTreeHolder: WikiTreeHolder,
     private val serverEvents: ServerEvents,
-    private val findMovedResourceUseCase: FindMovedResourceUseCase,
     private val downloadResourceUseCase: DownloadResourceUseCase,
     private val shareFileUseCase: ShareFileUseCase,
     private val getBacklinksUseCase: GetBacklinksUseCase,
@@ -136,7 +135,7 @@ internal class ResourceViewModel @Inject constructor(
     private val _events = Channel<ResourceEvent>(Channel.BUFFERED)
     val events = _events.receiveAsFlow()
 
-    /** the id of the file; it changes when the file moves */
+    /** the id of the file, once the page opened */
     private val resourceId = MutableStateFlow<String?>(null)
 
     /** the tree came from the server, not only from the store */
@@ -168,11 +167,11 @@ internal class ResourceViewModel @Inject constructor(
         state = DialogSlot({ _uiState.value.dialog }) { change ->
             _uiState.update { it.copy(dialog = change(it.dialog)) }
         },
-        moveItem = MoveItemUseCase(wiki = { openedIn.await()?.move }),
+        moveItem = MoveItemUseCase(client = { openedIn.await()?.client }),
         getBacklinks = { getBacklinksUseCase(it) },
         loadTree = { loadWikiTreeUseCase() },
         showMessage = { _events.send(ResourceEvent.Toast(it.text(context))) },
-        // a move gives the file a new id, the newer tree leads to it
+        // the newer tree has the new path
         reload = { launch { refreshTree() } },
         deleteItem = { item, force, seen -> deleteItem(item, force, seen) },
         onDeleted = { _events.send(ResourceEvent.Close) },
@@ -210,15 +209,8 @@ internal class ResourceViewModel @Inject constructor(
     private suspend fun followTree() {
         combine(resourceId.filterNotNull(), wikiTreeHolder.tree, treeIsFresh, _uiState.map { it.refreshing }) { id, tree, fresh, refreshing ->
             // offline, the stored tree is the newest there is
-            id to lookUpResource(tree, id, fresh = fresh || (tree != null && !refreshing))
-        }.distinctUntilChanged().collect { (id, lookup) ->
-            if (lookup is ResourceLookup.Missing) {
-                val newId = findMovedResourceUseCase(id)
-                if (newId != null && newId != id) {
-                    resourceId.value = newId
-                    return@collect
-                }
-            }
+            lookUpResource(tree, id, fresh = fresh || (tree != null && !refreshing))
+        }.distinctUntilChanged().collect { lookup ->
             _uiState.update { it.copy(lookup = lookup) }
         }
     }

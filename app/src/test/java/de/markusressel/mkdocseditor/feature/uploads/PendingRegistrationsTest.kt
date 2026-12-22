@@ -61,7 +61,7 @@ class PendingRegistrationsTest {
         store.add(
             StagedUpload(
                 reservationId = id, owner = owner, path = path, sha256 = "", size = 0, mimeType = "image/jpeg",
-                documents = listOf(LinkingPage("page", "e1", "actor-1", "garten/beete.md", "../$path")),
+                documents = listOf(LinkingPage("page", "actor-1", "garten/beete.md", "../$path")),
                 createdAt = id.hashCode().toLong(),
             ),
             content = id.toByteArray(),
@@ -277,7 +277,7 @@ class PendingRegistrationsTest {
         assertEquals(StagedState.Staged, upload.state)
         assertNull(upload.reason)
         assertEquals(0, upload.failures)
-        assertEquals(LinkingPage("page", "e2", "actor-2", "garten/beete.md", "../bilder/a.jpg"), upload.documents.single())
+        assertEquals(LinkingPage("page", "actor-2", "garten/beete.md", "../bilder/a.jpg"), upload.documents.single())
     }
 
     @Test
@@ -287,11 +287,10 @@ class PendingRegistrationsTest {
         stage("other-account", owner = UploadOwner("wiki:443", "bob"))
 
         store.onLineageChanged(owner, "page", CopyLineage("actor-2", "e2"))
-        store.onDocumentRenamed(owner, "page", "moved")
 
-        assertEquals("moved", store.get("mine")!!.documents.single().id)
+        assertEquals("actor-2", store.get("mine")!!.documents.single().actorId)
         listOf("other-server", "other-account").forEach { id ->
-            assertEquals(LinkingPage("page", "e1", "actor-1", "garten/beete.md", "../bilder/$id.jpg"), store.get(id)!!.documents.single())
+            assertEquals(LinkingPage("page", "actor-1", "garten/beete.md", "../bilder/$id.jpg"), store.get(id)!!.documents.single())
             assertEquals(StagedState.Staged, store.get(id)!!.state)
             assertEquals(0, store.get(id)!!.revision)
         }

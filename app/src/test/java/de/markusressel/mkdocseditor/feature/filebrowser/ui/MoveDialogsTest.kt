@@ -179,14 +179,13 @@ class MoveDialogsTest {
         val result = MoveResultModel(
             dryRun = true,
             type = "document",
-            oldId = "d-setup",
-            newId = "d-new",
+            id = "d-setup",
             oldPath = "guide/setup.md",
             newPath = "notes/setup.md",
-            moved = listOf(MovedItemModel("document", "d-setup", "d-new", "guide/setup.md", "notes/setup.md")),
+            moved = listOf(MovedItemModel("document", "d-setup", "guide/setup.md", "notes/setup.md")),
             documents = listOf(
-                MovedDocumentModel("d-index", "d-index", "index.md", "index.md", listOf(LineEditModel(3, "[Setup](guide/setup.md)", "[Setup](notes/setup.md)"))),
-                MovedDocumentModel("d-setup", "d-new", "guide/setup.md", "notes/setup.md", listOf(LineEditModel(1, "![](../logo.png)", "![](../logo.png)"))),
+                MovedDocumentModel("d-index", "index.md", "index.md", listOf(LineEditModel(3, "[Setup](guide/setup.md)", "[Setup](notes/setup.md)"))),
+                MovedDocumentModel("d-setup", "guide/setup.md", "notes/setup.md", listOf(LineEditModel(1, "![](../logo.png)", "![](../logo.png)"))),
             ),
             config = emptyList(),
         )
@@ -205,7 +204,7 @@ class MoveDialogsTest {
 
     @Test
     fun `a preview without edits says so`() {
-        val result = MoveResultModel(true, "section", "s-notes", "s-n2", "notes", "guide/notes", emptyList(), emptyList(), emptyList())
+        val result = MoveResultModel(true, "section", "s-notes", "notes", "guide/notes", emptyList(), emptyList(), emptyList())
         moveDialog(DialogState.Move(item = WikiItem.Section(notes), renameOnly = false, tree = tree, preview = MovePreview("s-guide", null, result)))
         composeRule.onNodeWithTag("move-no-edits").assertExists()
     }

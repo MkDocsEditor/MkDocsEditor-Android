@@ -30,7 +30,7 @@ import kotlin.test.assertTrue
 class DocumentSessionTest {
 
     private class FakeDocument(
-        override var documentId: String,
+        override val documentId: String,
         override var text: String? = null,
         val listener: AutomergeDocumentSyncManager.Listener,
     ) : SyncedDocument {
@@ -104,11 +104,6 @@ class DocumentSessionTest {
         var backend: BackendConfig? = backendConfig(1)
         val documents = mutableListOf<FakeDocument>()
         var localCopyText: String? = null
-        var localCopyInStore = true
-        var redirects = mapOf<String, String>()
-        var redirectLookups = 0
-        /** the lookup waits for it, if set */
-        var redirectAnswer: CompletableDeferred<Unit>? = null
         var cached: CachedDocument? = null
         var loadAnswer: CompletableDeferred<DocumentLoad>? = null
         var loadCount = 0
@@ -156,19 +151,12 @@ class DocumentSessionTest {
             openDocument = documentId
         }
 
-        override fun hasLocalCopy(documentId: String) = localCopyInStore
-
         val kept = mutableMapOf<String, List<KeptText>>()
 
         override fun keptTexts(documentId: String) = kept[documentId].orEmpty()
 
         override fun discardKeptTexts(documentId: String) {
             kept.remove(documentId)
-        }
-        override suspend fun followRedirect(documentId: String): String {
-            redirectLookups++
-            redirectAnswer?.await()
-            return redirects[documentId] ?: documentId
         }
 
         override suspend fun loadDocument(documentId: String, onCached: (CachedDocument?) -> Unit): DocumentLoad {
@@ -455,14 +443,6 @@ class DocumentSessionTest {
     }
 
     @Test
-    fun `the loading shows while it looks for a moved copy`() = test { f ->
-        f.environment.localCopyInStore = false
-        f.environment.redirectAnswer = CompletableDeferred()
-        f.open()
-        assertTrue(f.session.showsLoading.value)
-    }
-
-    @Test
     fun `retrying asks the server again, and stops waiting again`() = test { f ->
         f.environment.loadAnswer = CompletableDeferred(DocumentLoad(null, IOException("no server")))
         f.open()
@@ -503,50 +483,18 @@ class DocumentSessionTest {
     }
 
     @Test
-    fun `a moved document keeps its connection`() = test { f ->
+    fun `a moved document keeps its connection and shows its new name`() = test { f ->
+        f.environment.cached = CachedDocument("page.md", "text", title = "Page")
         f.open()
-        val document = f.document
-        document.documentId = "moved"
-        document.listener.onDocumentRenamed("page", "moved")
+        f.document.connected()
 
+        f.session.showName("renamed.md", "Renamed", null)
+
+        assertEquals("renamed.md", f.state.title)
+        assertEquals("Renamed", f.state.pageTitle)
         assertEquals(1, f.environment.documents.size)
-        assertEquals(1, document.connects)
-        assertEquals("moved", f.state.documentId)
-        assertEquals(listOf("page", "moved"), f.host.treesLoaded)
-    }
-
-    @Test
-    fun `a copy under an old id opens under the current id`() = test { f ->
-        f.environment.localCopyInStore = false
-        f.environment.redirects = mapOf("old" to "current")
-        f.open("old")
-        assertEquals(listOf("current"), f.environment.documents.map { it.documentId })
-        assertEquals("current", f.state.documentId)
-    }
-
-    @Test
-    fun `a moved document opens in the wiki that told its current id, not in the one selected meanwhile`() = test { f ->
-        val other = FakeEnvironment(this).apply { backend = backendConfig(2) }
-        f.environment.localCopyInStore = false
-        f.environment.redirects = mapOf("old" to "current")
-        val answer = CompletableDeferred<Unit>().also { f.environment.redirectAnswer = it }
-        f.open("old")
-        f.environment.selected = other
-        answer.complete(Unit)
-
-        assertEquals(listOf("current"), f.environment.documents.map { it.documentId })
-        assertTrue(other.documents.isEmpty())
-        assertEquals(1, f.session.wiki?.backendId)
-
-        // only that one document: the next one opens in the selected wiki
-        f.session.setDocument("page")
-        assertEquals(listOf("page"), other.documents.map { it.documentId })
-    }
-
-    @Test
-    fun `an existing copy opens without looking for moved copies`() = test { f ->
-        f.open()
-        assertEquals(0, f.environment.redirectLookups)
+        assertEquals(1, f.document.connects)
+        assertFalse(f.document.shutDown)
     }
 
     @Test

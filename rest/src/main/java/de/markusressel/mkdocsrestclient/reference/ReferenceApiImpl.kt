@@ -35,15 +35,6 @@ class ReferenceApiImpl(
             kind = RequestKind.LongAction,
         )
 
-    override suspend fun getMoved(oldIds: List<String>): Result<MovedListModel, FuelError> =
-        requestManager.doRequest(
-            url = "/moved/",
-            urlParameters = oldIds.map { "id" to it },
-            method = Method.GET,
-            // opening a document waits for this answer, and a coroutine timeout can not end a blocking request
-            kind = RequestKind.Blocking,
-        )
-
     override suspend fun getLinkedResources(): Result<LinkedResourcesModel, FuelError> =
         // the server reads the reference index of the whole wiki
         requestManager.doRequest(url = "/references/resources/", method = Method.GET, kind = RequestKind.LongAction)

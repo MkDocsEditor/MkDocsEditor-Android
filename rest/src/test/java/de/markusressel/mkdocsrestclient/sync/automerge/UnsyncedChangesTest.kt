@@ -115,7 +115,7 @@ class UnsyncedChangesTest {
     }
 
     @Test
-    fun `a move takes the state along, keeping aside removes it`() {
+    fun `keeping a copy aside removes it from the unsynced ones`() {
         val server = FakeSyncServer("text")
         val session = session(server)
         val connection = server.connect(session)
@@ -124,10 +124,9 @@ class UnsyncedChangesTest {
         assertTrue(session.onLocalTextChanged("text offline"))
         session.persist()
 
-        store.move(server.documentId, "moved")
-        assertEquals(setOf("moved"), store.unsyncedIds.value)
+        assertEquals(setOf(server.documentId), store.unsyncedIds.value)
 
-        store.keepAside("moved")
+        store.keepAside(server.documentId)
         assertEquals(emptySet(), store.unsyncedIds.value)
     }
 

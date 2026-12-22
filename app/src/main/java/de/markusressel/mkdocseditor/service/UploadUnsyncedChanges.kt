@@ -6,7 +6,6 @@ import de.markusressel.mkdocseditor.feature.editor.domain.SyncedDocumentFactory
 import de.markusressel.mkdocseditor.feature.editor.domain.TooLargeCopies
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
-import de.markusressel.mkdocsrestclient.sync.automerge.LocalCopyRedirects
 import de.markusressel.mkdocsrestclient.sync.automerge.UnsyncedUploadWatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -17,8 +16,8 @@ import javax.inject.Inject
 /**
  * Brings the unsynced changes of the local copies to the server, one document at a time.
  *
- * A copy only goes to the server it came from: ids derive from paths, so the same id on another
- * backend is another page. Old copies that do not know their server wait until they are opened.
+ * A copy only goes to the server it came from: older ids are hashes of paths, so the same id on
+ * another backend can be another page. Old copies that do not know their server wait until they are opened.
  *
  * A run stays with the server and account that were selected when it began. When the user selects another one, it ends
  * after the current document, and the run for the other one follows, see [UnsyncedChangesScheduler].
@@ -35,7 +34,8 @@ internal class UploadUnsyncedChanges(
 
         fun pending(): Set<String>
 
-        suspend fun followMoves()
+        /** finds the copies with changes again, see [pending] */
+        suspend fun scan()
 
         fun originOf(documentId: String): String?
 
@@ -59,14 +59,13 @@ internal class UploadUnsyncedChanges(
     constructor(
         wikis: BoundWikis,
         pendingUploads: PendingUploads,
-        redirects: LocalCopyRedirects,
         factory: SyncedDocumentFactory,
         tooLargeCopies: TooLargeCopies,
-    ) : this(source = { wikis.current()?.let { BoundSource(it, pendingUploads, redirects, factory, tooLargeCopies) } })
+    ) : this(source = { wikis.current()?.let { BoundSource(it, pendingUploads, factory, tooLargeCopies) } })
 
     suspend operator fun invoke(): Result {
         val source = source() ?: return Result.Finished
-        source.followMoves()
+        source.scan()
         // uploading takes a while, and another document may get changes meanwhile
         val attempted = mutableSetOf<String>()
         while (source.isSelected) {
@@ -90,7 +89,6 @@ internal class UploadUnsyncedChanges(
     private class BoundSource(
         private val wiki: BoundWiki,
         private val pendingUploads: PendingUploads,
-        private val redirects: LocalCopyRedirects,
         private val factory: SyncedDocumentFactory,
         private val tooLargeCopies: TooLargeCopies,
     ) : Source {
@@ -100,12 +98,7 @@ internal class UploadUnsyncedChanges(
 
         override fun pending() = pendingUploads.of(wiki.documents)
 
-        override suspend fun followMoves() {
-            withContext(Dispatchers.IO) {
-                wiki.documents.scanUnsynced()
-                redirects.followAll(wiki.copies)
-            }
-        }
+        override suspend fun scan() = withContext(Dispatchers.IO) { wiki.documents.scanUnsynced() }
 
         override fun originOf(documentId: String) = wiki.documents.load(documentId)?.origin
 

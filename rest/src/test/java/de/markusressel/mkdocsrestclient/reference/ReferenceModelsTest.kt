@@ -55,22 +55,16 @@ class ReferenceModelsTest {
     }
 
     @Test
-    fun `move result and moved`() {
+    fun `move result`() {
         val result = """
-            {"dryRun":true,"type":"document","oldId":"1","newId":"3","oldPath":"guide/setup.md","newPath":"setup.md",
-             "moved":[{"type":"document","oldId":"1","newId":"3","oldPath":"guide/setup.md","newPath":"setup.md"}],
-             "documents":[{"documentId":"1","newDocumentId":"3","path":"guide/setup.md","newPath":"setup.md",
+            {"dryRun":true,"type":"document","id":"1","oldPath":"guide/setup.md","newPath":"setup.md",
+             "moved":[{"type":"document","id":"1","oldPath":"guide/setup.md","newPath":"setup.md"}],
+             "documents":[{"documentId":"1","path":"guide/setup.md","newPath":"setup.md",
                "edits":[{"line":3,"before":"[home](../index.md)","after":"[home](index.md)"}]}],
              "config":[{"file":"mkdocs.yml","line":7,"before":"  - guide/setup.md","after":"  - setup.md"}]}
         """.toEntity<MoveResultModel>()
         assertEquals("[home](index.md)", result.documents.single().edits.single().after)
         assertNull(result.commit)
-
-        val moved = """
-            {"oldId":"1","type":"document","item":{"type":"document","id":"3","path":"setup.md","name":"setup"},
-             "movedAt":"2026-11-01T10:00:00Z"}
-        """.toEntity<MovedModel>()
-        assertEquals("3", moved.item.id)
     }
 
     @Test

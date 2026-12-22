@@ -370,8 +370,8 @@ enum class RequestKind(val readTimeoutMs: Int) {
     Quick(readTimeoutMs = 10_000),
 
     /**
-     * A lookup that a screen waits for before it shows anything: the move lookup when a page without a local copy
-     * opens. A coroutine timeout can not end the blocking request, so the request has to end soon by itself.
+     * A lookup that a screen waits for before it shows anything: the text of a page to print, which has another source.
+     * A coroutine timeout can not end the blocking request, so the request has to end soon by itself.
      */
     Blocking(readTimeoutMs = 3_000),
 

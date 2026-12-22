@@ -78,18 +78,6 @@ interface LocalDocumentStore {
     fun ids(): List<String>
 
     /**
-     * Moves a stored document to a new id (after the document moved or was renamed on the
-     * server). A copy is never lost:
-     *
-     * - without a copy at the new id, the copy moves;
-     * - a copy of the same lineage (epoch) at the new id, for example from an interrupted
-     *   earlier move, is merged with the moved copy;
-     * - a copy of another lineage at the new id is kept aside as a backup, and the moved copy
-     *   takes its place (the server document at the new id is the moved one).
-     */
-    fun move(fromDocumentId: String, toDocumentId: String)
-
-    /**
      * Moves the copy of a document out of the way into a backup, so that it is not lost when
      * another copy takes its id
      */
@@ -223,7 +211,7 @@ class FileDocumentStore(
         }
     }
 
-    /** Backups of copies that a move replaced are deleted after a while, like the server drops old epochs */
+    /** Backups of copies that another copy replaced are deleted after a while, like the server drops old epochs */
     private fun pruneBackups(now: Long = System.currentTimeMillis()) {
         backups().filter { now - it.lastModified() > BACKUP_MAX_AGE_MS }.forEach { backup ->
             if (backup.delete()) Timber.i("Deleted the old backup $backup") else Timber.w("Could not delete $backup")
@@ -276,69 +264,11 @@ class FileDocumentStore(
         }.sorted()
     }
 
-    @Synchronized
-    override fun move(fromDocumentId: String, toDocumentId: String) {
-        if (fromDocumentId == toDocumentId) return
-        moveCopy(fromDocumentId, toDocumentId)
-        // also when there was no copy to move, or it was kept aside; not when moving it failed, the texts stay with it
-        moveKeptTexts(fromDocumentId, toDocumentId)
-    }
-
-    private fun moveCopy(fromDocumentId: String, toDocumentId: String) {
-        val moved = load(fromDocumentId) ?: return
-        val existing = load(toDocumentId)
-        val result = when {
-            existing == null -> moved
-            existing.epoch == moved.epoch -> merge(existing, moved) ?: run {
-                // keep both: the moved copy as a backup, the existing copy stays
-                keepAside(fromDocumentId)
-                return
-            }
-
-            else -> {
-                keepAside(toDocumentId)
-                moved
-            }
-        }
-        // the new copy is complete on disk before the old one goes
-        save(toDocumentId, result)
-        fileFor(fromDocumentId).delete()
-        trackUnsynced(fromDocumentId, false)
-    }
-
-    /** kept texts follow their document, those at the new id stay */
-    private fun moveKeptTexts(fromDocumentId: String, toDocumentId: String) {
-        val moved = keptTexts(fromDocumentId)
-        if (moved.isEmpty()) return
-        moved.forEach { keepText(KeptText(toDocumentId, it.text, it.keptAt, it.origin)) }
-        discardKeptTexts(fromDocumentId)
-    }
-
     /**
-     * Copies of documents that were replaced by a move, kept so that no edit is ever lost
+     * Copies of documents that another copy replaced, kept so that no edit is ever lost
      */
     @Synchronized
     fun backups(): List<File> = File(directory, BACKUP_DIRECTORY).listFiles()?.sortedBy { it.name } ?: emptyList()
-
-    /**
-     * Merges two copies of the same lineage. Uses the actor id and server heads of [target],
-     * which belongs to the new id.
-     */
-    private fun merge(target: StoredDocument, other: StoredDocument): StoredDocument? = try {
-        val document = AutomergeTextDocument.load(target.documentState, target.actorId.hexToBytes())
-        document.merge(AutomergeTextDocument.load(other.documentState))
-        StoredDocument(
-            documentState = document.save(),
-            actorId = target.actorId,
-            epoch = target.epoch,
-            serverHeads = target.serverHeads.ifEmpty { other.serverHeads },
-            heads = document.headsHex,
-            origin = target.origin ?: other.origin,
-        )
-    } catch (e: Exception) {
-        Timber.e(e, "Could not merge two local copies")
-        null
-    }
 
     @Synchronized
     override fun keepAside(documentId: String) {

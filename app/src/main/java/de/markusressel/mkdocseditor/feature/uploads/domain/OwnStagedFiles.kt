@@ -14,8 +14,8 @@ import java.util.UUID
 import javax.inject.Inject
 
 /**
- * The staged files of the selected server and account. The legacy storage can hold files of several servers, and page
- * ids are path hashes that are the same on each of them, so nothing outside these files may be shown or changed.
+ * The staged files of the selected server and account. The legacy storage can hold files of several servers, and older
+ * page ids are path hashes that can be the same on each of them, so nothing outside these files may be shown or changed.
  */
 internal class OwnStagedFiles(
     private val store: StagedUploadStore,

@@ -256,7 +256,7 @@ internal class CodeEditorViewModel @Inject constructor(
         getBacklinks = { getBacklinksUseCase(it) },
         loadTree = { loadWikiTreeUseCase() },
         showMessage = { showMessage(it.text(context)) },
-        // the page follows a move through its connection, the tree is for the pickers and the preview
+        // the page stays connected through a move, the tree has its new name and the paths for the pickers and the preview
         reload = { launch { uiState.value.documentId?.let { refreshWikiTree(it) } } },
         deleteItem = { item, force, seen -> deleteItem(item, force, seen) },
         ownConnection = true,
@@ -576,7 +576,7 @@ internal class CodeEditorViewModel @Inject constructor(
 
     /** loads the wiki tree from the server, after uploads and moves */
     private suspend fun refreshWikiTree(documentId: String) {
-        wikiTreeHolder.refresh()?.let { showWikiTree(it, documentId) }
+        wikiTreeHolder.refresh()?.let { showFreshTree(it, documentId) }
     }
 
     /**
@@ -585,8 +585,14 @@ internal class CodeEditorViewModel @Inject constructor(
      */
     internal suspend fun followTreeChanges() {
         wikiTreeHolder.follow(serverEvents.resyncOn(ServerEvent.TreeChanged::class)) { tree ->
-            session.documentId.value?.let { showWikiTree(tree, it) }
+            session.documentId.value?.let { showFreshTree(tree, it) }
         }
+    }
+
+    /** the page may have moved or got another name, here or elsewhere */
+    private fun showFreshTree(tree: WikiTree, documentId: String) {
+        tree.documentById(documentId)?.let { session.showName(it.name, it.title, it.metaTitle) }
+        showWikiTree(tree, documentId)
     }
 
     private fun showWikiTree(tree: WikiTree, documentId: String) {
@@ -1094,18 +1100,10 @@ internal class CodeEditorViewModel @Inject constructor(
         updateReferencesPanel { it.withFixedReference(reference, suggested) }
     }
 
-    /**
-     * Takes over the ratio saved for the document. There is none under a new id after a rename, and then the ratio
-     * at hand moves to that id.
-     */
+    /** Takes over the ratio saved for the document */
     private suspend fun loadSplitRatio(documentId: String) {
-        val pages = session.awaitWiki().pages
-        val saved = pages.splitRatio(documentId)
-        val current = uiState.value.splitRatio
-        when {
-            saved != null -> _uiState.update { it.copy(splitRatio = saved.coerceIn(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO)) }
-            current != DEFAULT_SPLIT_RATIO -> pages.saveSplitRatio(documentId, current)
-        }
+        val saved = session.awaitWiki().pages.splitRatio(documentId) ?: return
+        _uiState.update { it.copy(splitRatio = saved.coerceIn(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO)) }
     }
 
     private suspend fun saveSplitRatio() {

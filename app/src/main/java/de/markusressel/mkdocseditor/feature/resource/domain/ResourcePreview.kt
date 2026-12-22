@@ -89,7 +89,7 @@ internal sealed interface ResourceLookup {
     /** @param path in the wiki, like `folder/file.png` */
     data class Found(val resource: ResourceData, val path: String, val folder: String) : ResourceLookup
 
-    /** not in the newest tree: it moved or is gone */
+    /** not in the newest tree: it is gone */
     data object Missing : ResourceLookup
 }
 

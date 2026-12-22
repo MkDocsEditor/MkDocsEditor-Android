@@ -64,11 +64,6 @@ class AutomergeDocumentSyncManager(
                 listener.onLocalCopyChanged()
             }
 
-            override fun onDocumentRenamed(oldDocumentId: String, newDocumentId: String) {
-                listener.onDocumentRenamed(oldDocumentId, newDocumentId)
-                // the server closes with 4009, then we reconnect to the new id
-            }
-
             override fun onServerAnswered() {
                 // a connection only counts as working once the document arrived: one that fails before keeps backing off
                 reconnectAttempt = 0
@@ -309,7 +304,7 @@ class AutomergeDocumentSyncManager(
     }
 
     /**
-     * Connects once the gate is open; the url is read then, the document may have moved meanwhile. After a close with
+     * Connects once the gate is open. After a close with
      * [CloseCode.RATE_LIMITED] it waits until the server takes the document again, whoever asks for the connection.
      */
     private fun openConnection() {
@@ -449,9 +444,6 @@ class AutomergeDocumentSyncManager(
                 forbiddenRetried = true
                 handler.post(reconnectRunnable)
             }
-
-            // the session already switched to the new document id
-            CloseCode.RENAMED -> handler.post(reconnectRunnable)
 
             else -> {
                 val backoff = (RECONNECT_BASE_DELAY_MS shl reconnectAttempt.coerceAtMost(5))

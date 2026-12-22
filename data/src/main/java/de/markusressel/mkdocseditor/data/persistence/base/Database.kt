@@ -16,7 +16,7 @@ class FixedDatabase(store: BoxStore) : Database {
 
 /**
  * The wiki data of the selected server and account. Each pair has its own database, so a switch keeps everything for
- * offline use. Document ids are a hash of the path, so the data of two servers can't share one database.
+ * offline use. Older document ids are a hash of the path, so the data of two servers can't share one database.
  */
 class WikiDatabase(initial: BoxStore) : Database {
     private val _current = MutableStateFlow(initial)
