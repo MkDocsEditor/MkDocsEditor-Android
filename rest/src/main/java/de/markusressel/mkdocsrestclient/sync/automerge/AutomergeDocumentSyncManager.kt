@@ -5,10 +5,12 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.MainThread
 import androidx.annotation.VisibleForTesting
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import de.markusressel.mkdocsrestclient.AuthorizationProvider
@@ -38,6 +40,11 @@ class AutomergeDocumentSyncManager(
     instanceId: String? = null,
     /** awaited before every connect of the websocket, reconnects included */
     gate: ConnectGate = ConnectGate.OPEN,
+    /**
+     * waits for the answer of the server to the registration of this page, for a page created on this device. Until then
+     * the page does not connect, and every edit stays in its copy
+     */
+    registration: suspend () -> PageAdoption = { awaitCancellation() },
     /** the websocket; replaced in tests */
     private val connection: WebsocketConnectionHandler = WebsocketConnectionHandler(authorizationProvider),
     /** when the server takes the documents again after a close with [CloseCode.RATE_LIMITED], shared by all managers */
@@ -81,7 +88,20 @@ class AutomergeDocumentSyncManager(
 
     private val gateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private val gatedConnector = GatedConnector(gateScope, gate)
+    private val gatedConnector = GatedConnector(gateScope) {
+        try {
+            gate.awaitOpen()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.e(e, "The connect gate failed")
+        }
+        // not part of what may fail: a page the server does not know has nothing to connect to
+        if (session.isUnregistered) {
+            val adoption = registration()
+            recovering({}) { session.adopt(adoption) }
+        }
+    }
 
     /** for the work of the session that would block the main thread, see [runInBackground] */
     private val backgroundScope = CoroutineScope(SupervisorJob() + backgroundDispatcher)
@@ -149,6 +169,9 @@ class AutomergeDocumentSyncManager(
 
     override val lineage: CopyLineage?
         get() = session.lineage
+
+    override val isUnregistered: Boolean
+        get() = session.isUnregistered
 
     val isSyncing: Boolean
         get() = session.isSyncing
@@ -315,7 +338,9 @@ class AutomergeDocumentSyncManager(
             return
         }
         gatedConnector.connect {
-            if (wantConnection) {
+            if (session.isUnregistered) {
+                Timber.e("Not connecting ${session.documentId}, the server did not register it")
+            } else if (wantConnection) {
                 nextConnectionGeneration()
                 // the messages of the old socket must not keep the hello of the new one waiting
                 clearBacklog()

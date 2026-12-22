@@ -156,6 +156,9 @@ class DocumentNotLoadableException(cause: Throwable) : Exception("The document o
 /** How long a client waits for a revision of an agent it does not have yet, the wait limit of docs/agent-presence.md */
 const val AGENT_WAIT_MS = 30_000L
 
+/** A new actor of a copy: 32 lowercase hex characters */
+internal fun randomActorId(random: SecureRandom): String = ByteArray(16).also(random::nextBytes).toHex()
+
 /** A new id of a client instance, which the server expects as 32 lowercase hex characters */
 fun newInstanceId(random: SecureRandom = SecureRandom()): String =
     ByteArray(16).also { random.nextBytes(it) }.toHex()
@@ -263,8 +266,10 @@ class DocumentSyncSession(
     private class LocalCopy(
         val document: AutomergeTextDocument,
         val actorId: String,
-        val epoch: String,
+        var epoch: String,
         var serverHeads: List<String>,
+        /** see [StoredDocument.serverHeadsUnusable] */
+        var serverHeadsUnusable: Boolean = false,
     )
 
     private class Ghost(
@@ -327,6 +332,7 @@ class DocumentSyncSession(
                 actorId = stored.actorId,
                 epoch = stored.epoch,
                 serverHeads = stored.serverHeads,
+                serverHeadsUnusable = stored.serverHeadsUnusable,
             )
         }
 
@@ -395,7 +401,14 @@ class DocumentSyncSession(
      * true when the local copy holds changes the server has not confirmed yet
      */
     val hasUnsyncedChanges: Boolean
-        get() = local?.let { it.document.headsHex.toSet() != it.serverHeads.toSet() } ?: false
+        get() = local?.let { it.serverHeadsUnusable || it.document.headsHex.toSet() != it.serverHeads.toSet() } ?: false
+
+    /**
+     * true for a page created on this device that the server did not register yet. It must not connect: call [adopt]
+     * with the answer of the server first.
+     */
+    val isUnregistered: Boolean
+        get() = local?.let { PlaceholderEpoch.isPlaceholder(it.epoch) } ?: false
 
     /**
      * true while connected and the initial content was received
@@ -425,12 +438,31 @@ class DocumentSyncSession(
         get() = local?.epoch
 
     /**
+     * The server registered this page: the copy goes on in the lineage the server started for it. What was typed since
+     * the registration is an ordinary change that the next sync sends.
+     */
+    fun adopt(adoption: PageAdoption) {
+        val current = local ?: return
+        if (!isUnregistered) return
+        current.takeLineage(adoption.epoch, adoption.heads, unusable = !current.document.hasAdoptedHeads(adoption))
+        markDirty()
+        listener.onLineageChanged(CopyLineage(current.actorId, current.epoch))
+    }
+
+    private fun LocalCopy.takeLineage(epoch: String, serverHeads: List<String>, unusable: Boolean) {
+        this.epoch = epoch
+        this.serverHeads = if (unusable) emptyList() else serverHeads
+        serverHeadsUnusable = unusable
+    }
+
+    /**
      * Called when the websocket is open. Sends the hello message.
      *
      * @param send sends one text frame
      * @param ticket an optional websocket ticket (when not using Basic auth on the upgrade)
      */
     fun onConnected(send: (String) -> Unit, ticket: String? = null) {
+        check(!isUnregistered) { "The server does not know the page $documentId yet" }
         this.send = send
         syncState = null
         behindServer = false
@@ -440,7 +472,8 @@ class DocumentSyncSession(
             HelloMessage(
                 documentId = documentId,
                 actorId = actorId,
-                epoch = current?.epoch,
+                // without heads the server knows, its document comes and the copy is rebased onto it
+                epoch = current?.takeUnless { it.serverHeadsUnusable }?.epoch,
                 ticket = ticket,
                 client = clientName,
                 instanceId = instanceId,
@@ -622,6 +655,7 @@ class DocumentSyncSession(
                 serverHeads = current.serverHeads,
                 heads = current.document.headsHex,
                 origin = origin ?: storedOrigin,
+                serverHeadsUnusable = current.serverHeadsUnusable,
             )
         )
         storedState = state
@@ -636,9 +670,14 @@ class DocumentSyncSession(
      */
     private fun reconcileWithStore(current: LocalCopy) {
         val stored = store.load(documentId) ?: return
+        if (isUnregistered && !stored.isUnregistered && stored.actorId == current.actorId) {
+            // the server registered the page, and its answer is in the stored copy already
+            current.takeLineage(stored.epoch, stored.serverHeads, stored.serverHeadsUnusable)
+        }
         val known = storedState
         if (known != null && stored.documentState.contentEquals(known)) return
-        if (stored.epoch == current.epoch) {
+        // an unregistered copy with the same actor is an earlier state of this one
+        if (stored.epoch == current.epoch || (stored.isUnregistered && stored.actorId == current.actorId)) {
             try {
                 val splices = current.document.merge(AutomergeTextDocument.load(stored.documentState))
                 if (splices.isNotEmpty()) listener.onRemoteChange(current.document.text, splices, author = null)
@@ -679,11 +718,11 @@ class DocumentSyncSession(
         val bytes = Base64.getDecoder().decode(message.documentState)
 
         when {
-            current != null && current.epoch == message.epoch -> {
+            current != null && current.epoch == message.epoch && !current.serverHeadsUnusable -> {
                 // same lineage: keep the local copy, the sync merges offline edits
             }
 
-            // the server started a new lineage
+            // the server started a new lineage, or the heads it adopted for a new page are not in the copy
             current != null -> {
                 startNewLineage(current, bytes, message.epoch, baseHeads = current.serverHeads) {
                     finishInitialContent(message)
@@ -738,9 +777,10 @@ class DocumentSyncSession(
         val id = documentId
         val localText = current.document.text
         // without heads, textAt is the empty text, and every local character would be an unsynced edit
+        val serverIsBase = current.serverHeadsUnusable
         val base = baseHeads.takeIf { it.isNotEmpty() && current.document.hasHeads(it) }?.let { current.document.textAt(it) }
         background.run(
-            work = { prepareLineage(id, bytes, actorId, base, localText) },
+            work = { prepareLineage(id, bytes, actorId, base, localText, serverIsBase) },
             done = { result ->
                 initialContentStep {
                     // a failure belongs to the new document, the local copy is fine
@@ -766,10 +806,18 @@ class DocumentSyncSession(
         val localToMerged: List<TextSplice>?,
     )
 
-    /** the work of [startNewLineage] off the session thread: it touches no state of the session */
-    private fun prepareLineage(id: String, bytes: ByteArray, actorId: String, base: String?, localText: String): PreparedLineage {
+    /**
+     * the work of [startNewLineage] off the session thread: it touches no state of the session
+     *
+     * @param knownBase the text both sides had, null when that is not known
+     * @param serverIsBase the text of the server is the base: the result is exactly [localText]
+     */
+    private fun prepareLineage(
+        id: String, bytes: ByteArray, actorId: String, knownBase: String?, localText: String, serverIsBase: Boolean,
+    ): PreparedLineage {
         val document = AutomergeTextDocument.load(bytes, actorId.hexToBytes())
         val serverHeads = document.headsHex
+        val base = if (serverIsBase) document.text else knownBase
         if (base == null) return PreparedLineage(document, serverHeads, rebased = false, localToMerged = null)
         val deadline = System.nanoTime() + REBASE_BUDGET_MS * 1_000_000
         val splices = rebaseSplices(base = base, local = localText, server = document.text, deadline = deadline)
@@ -1185,11 +1233,7 @@ class DocumentSyncSession(
         }
     }
 
-    private fun newActorId(): String {
-        val bytes = ByteArray(16)
-        random.nextBytes(bytes)
-        return bytes.toHex()
-    }
+    private fun newActorId(): String = randomActorId(random)
 
     private inline fun <reified T : Any> sendMessage(message: T) {
         send?.invoke(moshi.adapter(T::class.java).toJson(message))

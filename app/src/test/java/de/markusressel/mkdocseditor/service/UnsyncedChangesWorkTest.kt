@@ -119,6 +119,7 @@ class UnsyncedChangesWorkTest {
         override fun save(documentId: String, document: StoredDocument) = Unit
         override fun ids() = emptyList<String>()
         override fun keepAside(documentId: String) = Unit
+        override fun discard(documentId: String) = Unit
         override fun keepText(text: KeptText) = Unit
         override fun keptTexts(documentId: String) = emptyList<KeptText>()
         override fun discardKeptTexts(documentId: String) = Unit
