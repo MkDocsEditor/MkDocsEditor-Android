@@ -573,10 +573,14 @@ internal class LocalPages(
         return readCopy(page.id)
     }
 
+    /** @param asOther the user did not write this change */
     private fun StoredDocument.changedTo(text: String, asOther: Boolean = false): StoredDocument {
         val document = AutomergeTextDocument.load(documentState, if (asOther) null else actorId.hexToBytes())
         document.applyLocalText(text)
-        return StoredDocument(document.save(), actorId, epoch, serverHeads, document.headsHex, origin, serverHeadsUnusable)
+        return StoredDocument(
+            document.save(), actorId, epoch, serverHeads, document.headsHex, origin, serverHeadsUnusable,
+            lastEditAt = if (asOther) lastEditAt else clock(),
+        )
     }
 
     /**
@@ -609,7 +613,7 @@ internal class LocalPages(
     private fun actorsOf(id: String): List<String> {
         val copy = load(id)
         if (copy == null || copy.isFromOtherServer(owner.origin)) return emptyList()
-        return listOfNotNull(synchronized(lock) { shared.actors[id] }, copy.actorId).distinct()
+        return listOfNotNull(synchronized(lock) { shared.actors[owner to id] }, copy.actorId).distinct()
     }
 
     private fun LinkingPage.toModel() = ReservationDocumentModel(id = id, actorId = actorId, path = path, destination = destination)
@@ -619,22 +623,28 @@ internal class LocalPages(
      * the page links to registers again, also what the server has already (docs/offline-resources.md section 5 of the
      * backend).
      *
+     * What the server has already can have another name since, and something else its old one. A link to the old name that
+     * was typed after that means the other thing, and the server would change it. So all edits it does not have must be from
+     * before: a link that is left alone can be seen, one that leads to the wrong page can't.
+     *
      * @param owner whose files and pages these are now
      * @param text of the page, null when it stayed as it was
      * @return whether something has to register again
      */
     fun onLineageChanged(owner: UploadOwner, id: String, lineage: CopyLineage, text: String?): Boolean = synchronized(lock) {
         // for the pages that register right now, or later
-        shared.actors[id] = lineage.actorId
+        shared.actors[owner to id] = lineage.actorId
         val links = text?.let { LinkDestinations.byTarget(placesOf(id), it) }.orEmpty()
             .mapValues { (_, written) -> written.map { LinkingPage(id, lineage.actorId, it.pagePath, it.destination) } }
         var changed = uploads.onLineageChanged(owner, id, lineage, links)
         sentItems.ofOwner(owner).forEach { item ->
-            val relinked = (item.waiting.filter { it.id == id }.map { it.copy(actorId = lineage.actorId) } + links[item.path].orEmpty()).distinct()
-            if (relinked.isNotEmpty()) {
-                sentItems.update(item.reservationId) { it.waitingFor(id, relinked) }
-                changed = true
-            }
+            val waiting = item.waiting.filter { it.id == id }
+            val writtenBefore = text == null || lineage.lastEditAt.let { it != null && it <= item.doneAt }
+            val relinked = if (writtenBefore) {
+                (waiting.map { it.copy(actorId = lineage.actorId) } + links[item.path].orEmpty()).distinct()
+            } else emptyList()
+            if (relinked != waiting) sentItems.update(item.reservationId) { it.waitingFor(id, relinked) }
+            if (relinked.isNotEmpty()) changed = true
         }
         changed
     }
@@ -759,7 +769,7 @@ internal class LocalPages(
         // its own links were written there
         if (path != page.path) pages.contents.rememberPath(page.id, page.path)
         val registered = shared.registeredLinks.remove(page.id).orEmpty().mapTo(mutableSetOf()) { it.id to it.actorId }
-        sentItems.put(
+        sentItems.add(
             SentItem(
                 reservationId = page.id, owner = page.owner, type = page.kind.value, path = page.path, doneAt = clock(),
                 waiting = linksTo(page).filter { (it.id to it.actorId) !in registered },
@@ -1160,8 +1170,8 @@ internal class LocalPages(
         /** the pages the user gave up on this device and no newer tree has, see [isDiscarded] */
         val givenUp = mutableSetOf<String>()
 
-        /** the actors pages got since the app started, see [onLineageChanged] */
-        val actors = mutableMapOf<String, String>()
+        /** the actors pages got since the app started, by account: the server refuses one of another. See [onLineageChanged]. */
+        val actors = mutableMapOf<Pair<UploadOwner, String>, String>()
 
         /** the links that went along with the last registration of a page */
         val registeredLinks = mutableMapOf<String, List<LinkingPage>>()

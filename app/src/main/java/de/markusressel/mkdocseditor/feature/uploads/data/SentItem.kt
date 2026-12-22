@@ -78,10 +78,10 @@ internal class SentItemStore(private val persistence: SentItemPersistenceManager
         Unit
     }
 
-    /** Adds a record, or the links it waits for to the one that is there */
+    /** Adds a record, or the links it waits for to the one that is there. That one knows since when the item is done. */
     fun add(item: SentItem) = persistence.inTransaction {
-        val waiting = persistence.byReservationId(item.reservationId)?.toModel()?.waiting.orEmpty()
-        put(item.copy(waiting = (waiting + item.waiting).distinct()))
+        val known = persistence.byReservationId(item.reservationId)?.toModel()
+        put(item.copy(waiting = (known?.waiting.orEmpty() + item.waiting).distinct(), doneAt = known?.doneAt ?: item.doneAt))
     }
 
     /** Changes a record in one transaction, so a change made meanwhile is not lost */

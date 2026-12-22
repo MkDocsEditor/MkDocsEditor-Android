@@ -204,7 +204,7 @@ class LocalPagesTest {
         val copy = assertNotNull(copies.load(id))
         val document = AutomergeTextDocument.load(copy.documentState, copy.actorId.hexToBytes())
         document.applyLocalText(text)
-        return StoredDocument(document.save(), copy.actorId, copy.epoch, copy.serverHeads, document.headsHex, copy.origin)
+        return StoredDocument(document.save(), copy.actorId, copy.epoch, copy.serverHeads, document.headsHex, copy.origin, lastEditAt = now)
     }
 
     private fun register() = runBlocking {
@@ -672,7 +672,7 @@ class LocalPagesTest {
     }
 
     private fun rebased(id: String, text: String, actorId: String = NEW_ACTOR) =
-        local.onLineageChanged(anna, id, CopyLineage(actorId, "e2"), text)
+        local.onLineageChanged(anna, id, CopyLineage(actorId, "e2", copies.load(id)?.takeIf { it.hasUnsyncedChanges }?.lastEditAt), text)
 
     private fun linksSent() = api.registrations.last().single().documents!!.map { Triple(it.id, it.actorId, it.path) }
 
@@ -966,6 +966,91 @@ class LocalPagesTest {
         assertEquals(listOf("photo"), api.cancelled, "it must not reserve a name for a file that never comes")
         assertFalse(local.hasWaiting())
         assertTrue(sentItems.ofOwner(anna).isEmpty())
+    }
+
+    @Test
+    fun `a link typed after a page got another name means the page that has the name`() {
+        local.create(PageKind.Page, "minze", "s-garten")
+        api.register = { done(it.reservationId, "garten/minze-2.md", renamed = true) }
+        register()
+
+        now += 1_000
+        writeUnsent("home", "[the other mint](garten/minze.md)")
+        rebased("home", "[the other mint](garten/minze.md)")
+        register()
+
+        assertEquals(1, api.registrations.size)
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `a link from before the new name is left alone too once the page was edited after it`() {
+        writeUnsent("home", "[mint](garten/minze.md)")
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        api.register = { done(it.reservationId, "garten/minze-2.md", renamed = true) }
+        register()
+        // edited before the answer came, rebased after it
+        now += 1_000
+        rebased("home", "[mint](garten/minze.md)")
+        assertEquals(listOf("home"), sentItems.ofOwner(anna).single().waiting.map { it.id })
+
+        // a second rebase, before the server heard of the first one
+        type("home", "[mint](garten/minze.md) and [the other mint](garten/minze.md)")
+        assertFalse(rebased("home", "[mint](garten/minze.md) and [the other mint](garten/minze.md)", actorId = "cc".repeat(16)))
+
+        assertFalse(local.hasWaiting())
+        assertEquals(listOf(page), sentItems.ofOwner(anna).map { it.reservationId })
+        register()
+        assertEquals(1, api.registrations.size)
+    }
+
+    @Test
+    fun `an unsent edit of an older version, whose time is not known, leaves the links alone`() {
+        writeUnsent("home", "[mint](garten/minze.md)")
+        local.create(PageKind.Page, "minze", "s-garten")
+        api.register = { done(it.reservationId, "garten/minze-2.md", renamed = true) }
+        register()
+
+        assertFalse(local.onLineageChanged(anna, "home", CopyLineage(NEW_ACTOR, "e2"), "[mint](garten/minze.md)"))
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `a link added to a file that waits stays valid when the file is done, whatever is typed later`() {
+        writeUnsent("beet", "![mint](minze.jpg)")
+        stagePhoto()
+        rebased("beet", "![mint](minze.jpg)")
+        now += 1_000
+        type("beet", "![mint](minze.jpg) more")
+        api.register = { fileDone(it.reservationId, "garten/minze-2.jpg") }
+
+        registerFiles()
+        registerFiles()
+
+        assertEquals(listOf("beet"), linksSent().map { it.first })
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `an item that is done stays done since the first time`() {
+        val item = SentItem(reservationId = "photo", owner = anna, type = "resource", path = "garten/minze.jpg", doneAt = 5)
+        sentItems.add(item)
+        sentItems.add(item.copy(doneAt = 9))
+        assertEquals(5, sentItems.ofOwner(anna).single().doneAt)
+    }
+
+    @Test
+    fun `the actor a page got for one account does not go along for another one`() {
+        val ben = UploadOwner("wiki:443", "ben")
+        writeUnsent("home", "[mint](garten/minze.md)")
+        local.onLineageChanged(ben, "home", CopyLineage(NEW_ACTOR, "e2"), "[mint](garten/minze.md)")
+        local.create(PageKind.Page, "minze", "s-garten")
+        pages.contents.insertOrUpdate(documentId = "home", text = "[mint](garten/minze.md)")
+        api.register = { done(it.reservationId, it.path) }
+
+        register()
+
+        assertEquals(listOf(copies.load("home")!!.actorId), linksSent().map { it.second })
     }
 
     @Test

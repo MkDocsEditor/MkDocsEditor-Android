@@ -119,6 +119,18 @@ class FileDocumentStoreTest {
     }
 
     @Test
+    fun `the time of the newest edit is stored only while the server lacks an edit`() {
+        val store = FileDocumentStore(createTempDirectory("store").toFile())
+        val copy = copyOf("text")
+        fun saved(serverHeads: List<String>): Long? {
+            store.save("a", StoredDocument(copy.documentState, copy.actorId, copy.epoch, serverHeads, copy.heads, lastEditAt = 7))
+            return store.load("a")!!.lastEditAt
+        }
+        assertEquals(7, saved(serverHeads = emptyList()))
+        assertNull(saved(serverHeads = copy.heads!!))
+    }
+
+    @Test
     fun `a damaged copy is told from one that can't be read now`() {
         val dir = createTempDirectory("store").toFile()
         val store = FileDocumentStore(dir)
