@@ -7,6 +7,9 @@ import de.markusressel.mkdocsrestclient.reservation.ReservationRequestModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationResponseModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationResultModel
 import com.github.kittinunf.result.Result
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
 
 /** something to register, with its item for the request */
 internal class RegistrationEntry<T>(val value: T, val item: ReservationItemModel)
@@ -82,3 +85,10 @@ internal class RegistrationBatches<T>(
         }
     }
 }
+
+/**
+ * Whether the request did not reach any server: no address, no route, or the connection was refused. The client streams
+ * the body, so it can't repeat a request on its own once the body went out: the error is always about the first try.
+ */
+internal fun FuelError.provesNothingWasSent(): Boolean = generateSequence<Throwable>(this) { it.cause }.take(10)
+    .any { it is UnknownHostException || it is NoRouteToHostException || it is ConnectException }

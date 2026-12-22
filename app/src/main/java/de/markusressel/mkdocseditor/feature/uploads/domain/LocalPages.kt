@@ -579,6 +579,16 @@ internal class LocalPages(
         records.update(id) { it.copy(failures = 0, retryAt = 0) }
     }
 
+    /**
+     * The registration [prepare] made for [page] never left this device, so the server can't have it from that one
+     *
+     * @param page as it was before
+     */
+    fun notSent(page: StagedPage) {
+        if (page.sent) return
+        records.update(page.id) { if (it.state == PageState.Staged) it.copy(sent = false) else it }
+    }
+
     /** no usable answer: it waits before it goes again */
     fun failed(id: String) {
         records.update(id) { it.failed(clock()) }

@@ -1,5 +1,10 @@
 package de.markusressel.mkdocseditor.feature.uploads
 
+import java.net.SocketTimeoutException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
+import java.net.ConnectException
+import com.github.kittinunf.fuel.core.FuelError
 import com.squareup.moshi.Moshi
 import de.markusressel.mkdocseditor.data.persistence.StagedPagePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
@@ -1277,5 +1282,48 @@ class LocalPagesTest {
     private fun storeSynced(id: String, text: String) {
         val copy = newStoredPage(id, text, anna.origin)
         copies.save(id, StoredDocument(copy.documentState, copy.actorId, "e1", copy.heads!!, copy.heads, copy.origin))
+    }
+
+    private fun failWith(error: Throwable?) {
+        api.failure = error?.let { FuelError.wrap(it) }
+    }
+
+    @Test
+    fun `a page whose registration never left the device does not count as sent`() {
+        for (error in listOf(ConnectException("refused"), UnknownHostException("wiki"), NoRouteToHostException("no route"))) {
+            val page = local.create(PageKind.Page, "minze", "s-garten")
+            failWith(error)
+            register()
+            assertFalse(local.get(page)!!.sent, "$error")
+            // so it can go without asking the server
+            assertEquals(DiscardOutcome.Discarded, runBlocking { discardLocal(local, page) { register() } })
+        }
+    }
+
+    @Test
+    fun `a page that may have reached the server stays sent`() {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        for (error in listOf(SocketTimeoutException("no answer"), IOException("reset"))) {
+            records.update(page) { it.copy(sent = false) }
+            failWith(error)
+            register()
+            assertTrue(local.get(page)!!.sent, "$error")
+        }
+        // that a later try does not get out says nothing about the one before
+        failWith(ConnectException("refused"))
+        register()
+        assertTrue(local.get(page)!!.sent)
+    }
+
+    @Test
+    fun `pages that reached the server together stay sent when the calls for each do not get out`() {
+        val ids = listOf("minze", "salbei").map { local.create(PageKind.Page, it, "s-garten") }
+        api.registrationFailure = { items ->
+            failWith(ConnectException("refused"))
+            500
+        }
+        register()
+        assertEquals(2, api.registrations.size)
+        assertTrue(ids.all { local.get(it)!!.sent })
     }
 }

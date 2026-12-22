@@ -45,6 +45,9 @@ internal class FakeReservationApi : ReservationApi {
     /** fails the whole registration call with this HTTP status, or without an answer for 0 */
     var registrationFailure: ((List<ReservationItemModel>) -> Int?)? = null
 
+    /** fails the whole registration call with this error */
+    var failure: FuelError? = null
+
     /** called before a chunk is taken; an answer replaces the server's own */
     var onChunk: (suspend (reservationId: String, offset: Long, length: Long) -> ReservationContentAnswer?)? = null
 
@@ -53,6 +56,7 @@ internal class FakeReservationApi : ReservationApi {
 
     override suspend fun registerReservations(request: ReservationRequestModel): Result<ReservationResponseModel, FuelError> {
         registrations += request.items
+        failure?.let { return Result.error(it) }
         registrationFailure?.invoke(request.items)?.let { status -> return Result.error(errorOf(status)) }
         return Result.success(ReservationResponseModel(request.items.filter { it.reservationId !in dropResults }.map { item ->
             register?.invoke(item) ?: ReservationResultModel(

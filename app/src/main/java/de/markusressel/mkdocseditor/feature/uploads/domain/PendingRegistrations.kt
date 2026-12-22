@@ -158,11 +158,20 @@ internal class PendingRegistrations(
     private suspend fun registerPages(pages: LocalPages, api: ReservationApi): RegistrationOutcome = withContext(io) {
         pages.repair()
         // one at a time in memory: the states of a hundred pages can be large
+        val prepared = mutableMapOf<String, StagedPage>()
         val batches = pages.due().asSequence()
-            .mapNotNull { page -> pages.prepare(page)?.let { RegistrationEntry(page, it) } }
+            .mapNotNull { page -> pages.prepare(page)?.let { RegistrationEntry(page, it) }?.also { prepared[page.id] = page } }
             .batched(ReservationApi.MAX_ITEMS_PER_REGISTRATION, MAX_BODY_BYTES) { it.item.documentState?.length ?: 0 }
-        RegistrationBatches<StagedPage>(
-            send = api::registerReservations,
+        // what may be on the server, also when this ends before the answer
+        val sent = mutableSetOf<String>()
+        val registration = RegistrationBatches<StagedPage>(
+            send = { request ->
+                val new = request.items.map { it.reservationId } - sent
+                sent += new
+                api.registerReservations(request).also { result ->
+                    if (result.component2()?.provesNothingWasSent() == true) sent -= new.toSet()
+                }
+            },
             device = device,
             apply = pages::apply,
             failed = { pages.failed(it.id) },
@@ -177,7 +186,12 @@ internal class PendingRegistrations(
             },
             // a reader can't create pages: that stays so until someone changes the account, and the user has to know
             refusedCall = REFUSED_CALL + 403,
-        ).registerAll(batches.asIterable())
+        )
+        try {
+            registration.registerAll(batches.asIterable())
+        } finally {
+            prepared.values.filter { it.id !in sent }.forEach(pages::notSent)
+        }
     }
 
     private suspend fun UploadTarget.applyResult(sent: StagedUpload, result: ReservationResultModel) {
