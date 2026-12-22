@@ -48,6 +48,16 @@ class FakeSyncServer(
     val receivedPresences = mutableListOf<String>()
     val boundActors = mutableMapOf<String, String>()
 
+    /** how many connections ended because Automerge did not take the changes of the client */
+    var refused = 0
+        private set
+
+    /** the client got no changes of the server yet, so the server is the first to notice */
+    var refusesNext = false
+
+    /** what the client does when that happens, after the connection ended */
+    var onRefused: (DocumentSyncSession) -> Unit = {}
+
     inner class Connection(
         val clientId: String,
         val username: String,
@@ -185,7 +195,24 @@ class FakeSyncServer(
                     shadow.receiveSyncMessage(state, Base64.getDecoder().decode(request.syncMessage))
                     return
                 }
-                document.receiveSyncMessage(state, Base64.getDecoder().decode(request.syncMessage))
+                val before = document.heads
+                try {
+                    if (refusesNext) throw RuntimeException("duplicate seq")
+                    document.receiveSyncMessage(state, Base64.getDecoder().decode(request.syncMessage))
+                } catch (e: RuntimeException) {
+                    if (e.message?.contains("duplicate seq") != true) throw e
+                    refused++
+                    refusesNext = false
+                    connection.session.onMessage("""{"type":"error","code":"bad-request","message":"unable to apply the sync message"}""")
+                    disconnect(connection)
+                    onRefused(connection.session)
+                    return
+                }
+                // like the backend, which binds the actor of each change
+                document.actorsSince(before).orEmpty().filter { it !in boundActors }.forEach { actor ->
+                    boundActors[actor] = connection.username
+                    connections.forEach { send(it, ActorMessage(actor, connection.username, color = colors[connection.username])) }
+                }
                 connections.forEach(::sendSync)
             }
 

@@ -29,9 +29,11 @@ import de.markusressel.mkdocsrestclient.sync.automerge.PageAdoption
 import de.markusressel.mkdocsrestclient.sync.automerge.StoredDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.hexToBytes
 import de.markusressel.mkdocsrestclient.sync.automerge.newStoredPage
+import de.markusressel.mkdocsrestclient.sync.automerge.randomActorId
 import de.markusressel.mkdocsrestclient.sync.automerge.UnreadableCopyException
 import de.markusressel.mkdocsrestclient.sync.automerge.loadOrNull
 import de.markusressel.mkdocsrestclient.sync.automerge.textOrNull
+import de.markusressel.mkdocsrestclient.sync.automerge.withFormer
 import de.markusressel.mkdocsrestclient.sync.automerge.withLineFeeds
 import java.io.IOException
 import java.util.Base64
@@ -584,13 +586,19 @@ internal class LocalPages(
         return readCopy(page.id)
     }
 
-    /** @param asOther the user did not write this change */
+    /**
+     * As in a session, the edits of a page the server has are those of a new actor, see [StoredDocument.formerActors]
+     *
+     * @param asOther the user did not write this change
+     */
     private fun StoredDocument.changedTo(text: String, asOther: Boolean = false): StoredDocument {
-        return AutomergeTextDocument.load(documentState, if (asOther) null else actorId.hexToBytes()).use { document ->
+        val newActorId = if (asOther || isUnregistered) actorId else randomActorId()
+        return AutomergeTextDocument.load(documentState, if (asOther) null else newActorId.hexToBytes()).use { document ->
             document.applyLocalText(text)
             StoredDocument(
-                document.save(), actorId, epoch, serverHeads, document.headsHex, origin, serverHeadsUnusable,
+                document.save(), newActorId, epoch, serverHeads, document.headsHex, origin, serverHeadsUnusable,
                 lastEditAt = if (asOther) lastEditAt else clock(),
+                formerActors = if (newActorId == actorId) formerActors else formerActors.withFormer(actorId),
             )
         }
     }
@@ -625,7 +633,7 @@ internal class LocalPages(
     private fun actorsOf(id: String): List<String> {
         val copy = load(id)
         if (copy == null || copy.isFromOtherServer(owner.origin)) return emptyList()
-        return listOfNotNull(synchronized(lock) { shared.actors[owner to id] }, copy.actorId).distinct()
+        return (listOfNotNull(synchronized(lock) { shared.actors[owner to id] }, copy.actorId) + copy.formerActors.asReversed()).distinct()
     }
 
     private fun LinkingPage.toModel() = ReservationDocumentModel(id = id, actorId = actorId, path = path, destination = destination)
@@ -651,9 +659,10 @@ internal class LocalPages(
         var changed = uploads.onLineageChanged(owner, id, lineage, links)
         sentItems.ofOwner(owner).forEach { item ->
             val waiting = item.waiting.filter { it.id == id }
+            val before = if (lineage.keepsHistory) waiting else emptyList()
             val relinked = if (text == null || item.isDoneSince(lineage.lastEditAt)) {
-                (waiting.map { it.copy(actorId = lineage.actorId) } + links[item.path].orEmpty()).distinct()
-            } else emptyList()
+                (before + waiting.map { it.copy(actorId = lineage.actorId) } + links[item.path].orEmpty()).distinct()
+            } else before
             if (relinked != waiting) sentItems.update(item.reservationId) { it.waitingFor(id, relinked) }
             if (relinked.isNotEmpty()) changed = true
         }
@@ -676,6 +685,19 @@ internal class LocalPages(
     private fun dropLaterLinks(id: String) {
         sentItems.ofOwner(owner).filter { item -> item.waiting.any { it.id == id } && !item.isDoneSinceEditsOf(id) }
             .forEach { item -> sentItems.update(item.reservationId) { it.waitingFor(id, emptyList()) } }
+    }
+
+    /**
+     * The next edits of a page are those of another actor, and those before stay as they are. A link typed from now on to a
+     * file or page the server does not have yet must reach it with that actor. What the server has already can have
+     * another name, so a link typed now means what has the name now.
+     *
+     * @return whether something has to register again
+     */
+    fun onActorAdded(owner: UploadOwner, id: String, lineage: CopyLineage): Boolean = synchronized(lock) {
+        // for the pages that register right now, or later
+        shared.actors[owner to id] = lineage.actorId
+        uploads.onActorAdded(owner, id, lineage.actorId)
     }
 
     /** what the server has and has to know new links to, see [onLineageChanged] */

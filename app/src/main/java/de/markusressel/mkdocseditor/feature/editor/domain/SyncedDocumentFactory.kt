@@ -48,6 +48,7 @@ internal class SyncedDocumentFactory @Inject constructor(
             listener = listener,
             documentId = documentId,
             onNewLineage = { lineage, text -> wiki.localPages.onLineageChanged(ownerNow(wiki).owner, documentId, lineage, text) },
+            onNewActor = { lineage -> wiki.localPages.onActorAdded(ownerNow(wiki).owner, documentId, lineage) },
             onRestaged = { scheduler.sendNow() },
             scope = stagingScope,
         ),

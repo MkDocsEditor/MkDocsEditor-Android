@@ -734,6 +734,40 @@ class LocalPagesTest {
     }
 
     @Test
+    fun `a new page registers with every actor that can have written the links to it`() {
+        storeSynced("home", "old")
+        type("home", "[mint](garten/minze.md)")
+        val copy = copies.load("home")!!
+        copies.save("home", StoredDocument(copy.documentState, copy.actorId, copy.epoch, copy.serverHeads, copy.heads, copy.origin, formerActors = listOf("a1", "a2")))
+        pages.contents.insertOrUpdate(documentId = "home", text = "[mint](garten/minze.md)")
+        local.create(PageKind.Page, "minze", "s-garten")
+        assertFalse(local.onActorAdded(anna, "home", CopyLineage(NEW_ACTOR, "e1", keepsHistory = true)))
+        api.register = { done(it.reservationId, it.path) }
+
+        register()
+
+        val documents = api.registrations.single().single().documents!!
+        assertEquals(listOf(NEW_ACTOR, copy.actorId, "a2", "a1"), documents.map { it.actorId })
+        assertEquals(setOf("home"), documents.map { it.id }.toSet())
+    }
+
+    @Test
+    fun `what the server has already gets no link of an actor that starts later`() {
+        writeUnsent("home", "![mint](garten/minze.jpg)")
+        stagePhoto()
+        assertTrue(local.onActorAdded(anna, "home", CopyLineage(NEW_ACTOR, "e1", keepsHistory = true)))
+        api.register = { fileDone(it.reservationId, "garten/minze-2.jpg") }
+        registerFiles()
+        assertEquals(listOf(OLD_ACTOR, NEW_ACTOR), linksSent().map { it.second })
+        assertFalse(local.hasWaiting())
+
+        assertFalse(local.onActorAdded(anna, "home", CopyLineage("a3", "e1", keepsHistory = true)))
+        assertFalse(local.hasWaiting())
+        registerFiles()
+        assertEquals(1, api.registrations.size)
+    }
+
+    @Test
     fun `a page that got a new actor while the page it links to registers makes that one register again`() {
         writeUnsent("home", "[mint](garten/minze.md)")
         val old = copies.load("home")!!.actorId

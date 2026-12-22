@@ -26,6 +26,8 @@ internal class StagingListener(
     private val documentId: String,
     /** @return whether something has to register again, see [LocalPages.onLineageChanged] */
     private val onNewLineage: (lineage: CopyLineage, text: String?) -> Boolean,
+    /** @return whether something has to register again, see [LocalPages.onActorAdded] */
+    private val onNewActor: (lineage: CopyLineage) -> Boolean,
     /** files or pages have to register again: the gate waits for them, and a run sends them now */
     private val onRestaged: suspend () -> Unit,
     private val scope: CoroutineScope,
@@ -43,9 +45,18 @@ internal class StagingListener(
     override fun onLineageChanged(lineage: CopyLineage) {
         val text = replacedText.also { replacedText = null }
         listener.onLineageChanged(lineage)
+        relink { onNewLineage(lineage, text) }
+    }
+
+    override fun onActorAdded(lineage: CopyLineage) {
+        listener.onActorAdded(lineage)
+        relink { onNewActor(lineage) }
+    }
+
+    private fun relink(change: () -> Boolean) {
         scope.launch {
             try {
-                if (withContext(io) { onNewLineage(lineage, text) }) onRestaged()
+                if (withContext(io) { change() }) onRestaged()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

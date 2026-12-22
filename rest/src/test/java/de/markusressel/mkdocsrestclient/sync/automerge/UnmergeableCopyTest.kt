@@ -39,12 +39,20 @@ class UnmergeableCopyTest {
         server.disconnect(connection)
     }
 
+    /** as another session of an older app would have done it: a session makes its changes with a new actor now */
+    private fun typeWithSameActor(text: String) = store.load(server.documentId)!!.let { copy ->
+        val document = AutomergeTextDocument.load(copy.documentState, copy.actorId.hexToBytes())
+        document.applyLocalText(text)
+        store.save(
+            server.documentId,
+            StoredDocument(document.save(), copy.actorId, copy.epoch, copy.serverHeads, document.headsHex, copy.origin),
+        )
+    }
+
     @Test
     fun `a copy that can't be merged leaves its text to the user`() {
         val first = synced()
-        val second = open()
-        second.onLocalTextChanged("start\nin the second\n")
-        second.persist()
+        typeWithSameActor("start\nin the second\n")
         first.onLocalTextChanged("start\nin the first\n")
         first.persist()
 
@@ -63,9 +71,7 @@ class UnmergeableCopyTest {
     @Test
     fun `nothing is told when the text is there already`() {
         val first = synced()
-        val second = open()
-        second.onLocalTextChanged("start\nsame\n")
-        second.persist()
+        typeWithSameActor("start\nsame\n")
         first.onLocalTextChanged("start\nbefore\nsame\n")
         first.persist()
 

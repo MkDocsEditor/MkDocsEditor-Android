@@ -43,6 +43,11 @@ class StoredDocument(
      * it.
      */
     val lastEditAt: Long? = null,
+    /**
+     * Who made the changes of this copy before [actorId], oldest first: each session with edits is another actor. What the text
+     * links to registers with all of them, as the server corrects only the links of the actors it is told.
+     */
+    val formerActors: List<String> = emptyList(),
 ) {
     /** a page created on this device that the server did not register yet, see [PlaceholderEpoch] */
     val isUnregistered: Boolean get() = PlaceholderEpoch.isPlaceholder(epoch)
@@ -216,6 +221,12 @@ fun LocalDocumentStore.textOrNull(documentId: String): String? = try {
 /** @return this text with lines that end with `\n` only: the server takes no page with a `\r` */
 fun String.withLineFeeds(): String = if ('\r' in this) replace("\r\n", "\n").replace('\r', '\n') else this
 
+/** The server takes this many links to an item, and one is of the newest actor */
+private const val MAX_FORMER_ACTORS = 99
+
+/** @return these actors of a copy and the one that made its changes until now */
+fun List<String>.withFormer(actorId: String): List<String> = (this - actorId + actorId).takeLast(MAX_FORMER_ACTORS)
+
 /**
  * @param lastEditAt when the user wrote [text], see [StoredDocument.lastEditAt]
  * @return the copy of a page created on this device, see [LocalDocumentStore.create]
@@ -247,6 +258,7 @@ fun StoredDocument.adopted(adoption: PageAdoption): StoredDocument {
         origin = origin,
         serverHeadsUnusable = !usable,
         lastEditAt = lastEditAt,
+        formerActors = formerActors,
     )
 }
 
@@ -276,6 +288,7 @@ class FileDocumentStore(
         val origin: String? = null,
         val serverHeadsUnusable: Boolean = false,
         val lastEditAt: Long? = null,
+        val formerActors: List<String> = emptyList(),
     )
 
     @JsonClass(generateAdapter = true)
@@ -346,6 +359,7 @@ class FileDocumentStore(
             origin = json.origin,
             serverHeadsUnusable = json.serverHeadsUnusable,
             lastEditAt = json.lastEditAt,
+            formerActors = json.formerActors,
         )
     }
 
@@ -474,6 +488,7 @@ class FileDocumentStore(
             origin = document.origin,
             serverHeadsUnusable = document.serverHeadsUnusable,
             lastEditAt = document.lastEditAt.takeIf { unsynced },
+            formerActors = document.formerActors,
         )
         val target = fileFor(documentId)
         val temp = File(directory, target.name + ".tmp")

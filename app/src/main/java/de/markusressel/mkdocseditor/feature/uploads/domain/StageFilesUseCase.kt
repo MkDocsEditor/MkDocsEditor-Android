@@ -51,7 +51,7 @@ internal data class StageTarget(
  *
  * @param documentId the id of the page
  * @param path the page's path below the docs folder, like `garten/beete.md`
- * @param lineage the actor and lineage of the page's copy as the editor has it, used when the stored copy can't be read
+ * @param lineage the actor and lineage of the page's copy as the editor has it, null when it has none
  */
 internal data class LinkSource(val documentId: String, val path: String, val lineage: CopyLineage? = null)
 
@@ -162,9 +162,10 @@ internal class StageFilesUseCase(
         // asked once; without an answer every name gets a part of its id, as offline
         val reserved = withContext(Dispatchers.IO) { reservedPaths(uploads.api) }
         val limit = wiki.maxUploadBytes()
-        val lineage = target.page?.let { page ->
-            withContext(Dispatchers.IO) { wiki.lineageOf(page.documentId) } ?: page.lineage
-        }
+        // the editor types the link with its next edit, which can be the first of a new actor, see [CopyLineage.actorId]
+        val lineages = target.page?.let { page ->
+            listOfNotNull(page.lineage, withContext(Dispatchers.IO) { wiki.lineageOf(page.documentId) }).distinctBy { it.actorId }
+        }.orEmpty()
         val staged = withContext(Dispatchers.IO) { store.ofOwner(owner) }
         val taken = mutableSetOf<String>()
         taken += target.namesInFolder
@@ -215,7 +216,7 @@ internal class StageFilesUseCase(
                         sha256 = bytes.blob.sha256,
                         size = bytes.blob.size,
                         mimeType = mimeTypeOf(name, withContext(Dispatchers.IO) { source.mimeType(uri) }),
-                        documents = linkingPages(target.page, lineage, path),
+                        documents = linkingPages(target.page, lineages, path),
                         createdAt = clock(),
                     )
                     withContext(Dispatchers.IO) { store.add(upload, bytes) }
@@ -256,14 +257,14 @@ internal class StageFilesUseCase(
         return StageResult(snippets, failure)
     }
 
-    private fun linkingPages(page: LinkSource?, lineage: CopyLineage?, path: String): List<LinkingPage> {
+    private fun linkingPages(page: LinkSource?, lineages: List<CopyLineage>, path: String): List<LinkingPage> {
         page ?: return emptyList()
-        lineage ?: run {
+        if (lineages.isEmpty()) {
             // the file still goes to the server, only a rename on the server would not reach the link
             Timber.w { "The page ${page.documentId} has no local copy, its link is not registered" }
             return emptyList()
         }
-        return listOf(LinkingPage(page.documentId, lineage.actorId, page.path, destinationOf(page, path)))
+        return lineages.map { LinkingPage(page.documentId, it.actorId, page.path, destinationOf(page, path)) }
     }
 
     /** the link from the page to the file, or the path from the root without a page */
