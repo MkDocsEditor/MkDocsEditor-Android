@@ -45,6 +45,8 @@ import de.markusressel.mkdocseditor.feature.filebrowser.ui.DialogState as FileBr
 import de.markusressel.mkdocseditor.feature.editor.domain.AuthorRuns
 import de.markusressel.mkdocseditor.feature.editor.domain.ChangeTarget
 import de.markusressel.mkdocseditor.feature.editor.domain.GetAuthorshipUseCase
+import de.markusressel.mkdocseditor.feature.editor.domain.PageInserter
+import de.markusressel.mkdocseditor.feature.editor.domain.PageInsertion
 import de.markusressel.mkdocseditor.feature.editor.domain.PageMeta
 import de.markusressel.mkdocseditor.feature.editor.domain.editorTitle
 import de.markusressel.mkdocseditor.feature.editor.data.ScrollSyncSetting
@@ -147,6 +149,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import de.markusressel.mkdocseditor.feature.common.data.TransferProgress
 import de.markusressel.mkdocseditor.feature.main.data.WikiPages
 import de.markusressel.mkdocseditor.feature.qr.data.PendingQrKey
@@ -155,6 +158,7 @@ import de.markusressel.mkdocseditor.feature.qr.domain.QrKey
 import de.markusressel.mkdocseditor.feature.qr.domain.QrKeys
 import de.markusressel.mkdocseditor.feature.qr.domain.QrLookup
 import de.markusressel.mkdocseditor.feature.qr.domain.ResolveQrCodeUseCase
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
 import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
 import de.markusressel.mkdocseditor.feature.uploads.domain.PageMemory
 import de.markusressel.mkdocseditor.feature.uploads.ui.compose.messageRes
@@ -170,6 +174,7 @@ internal class CodeEditorViewModel @Inject constructor(
     private val sessionEnvironment: AndroidDocumentSessionEnvironment,
     private val preferencesHolder: KutePreferencesHolder,
     private val stageFilesUseCase: StageFilesUseCase,
+    private val pageInserter: PageInserter,
     private val ownStagedFiles: OwnStagedFiles,
     private val pageReferencesLoader: PageReferencesLoader,
     private val editorFiles: EditorFiles,
@@ -903,11 +908,18 @@ internal class CodeEditorViewModel @Inject constructor(
                 section.subsections.map { it.name },
             page = LinkSource(documentId, tree.pathOf(WikiItem.Document(document)), session.lineage),
         )
-        // lazy: the job is known before it reports progress
-        val job = viewModelScope.async(start = CoroutineStart.LAZY) {
-            stageFilesUseCase(wiki, target, uris, altText, imageMaxWidth.value) { progress ->
+        val place = editorText.place()
+        // lazy: the job is known before it reports progress. It goes on when this editor is closed: the user added the files
+        val job = pageInserter.scope.async(start = CoroutineStart.LAZY) {
+            val result = stageFilesUseCase(wiki, target, uris, altText, imageMaxWidth.value) { progress ->
                 _uiState.update { old -> old.copy(uploadProgress = progress) }
             }
+            // the files are on their way to the server now, so nothing may keep their links out of the page
+            withContext(NonCancellable) {
+                _uiState.update { old -> old.copy(uploading = false, uploadProgress = null) }
+                if (result.snippets.isNotEmpty()) insertLinks(wiki, documentId, result.snippets, place, append)
+            }
+            result
         }
         uploadJob = job
         val result = try {
@@ -917,24 +929,39 @@ internal class CodeEditorViewModel @Inject constructor(
             currentCoroutineContext().ensureActive()
             return
         } finally {
-            if (uploadJob === job) uploadJob = null
-            _uiState.update { old -> old.copy(uploading = false, uploadProgress = null) }
+            // the next one can run already
+            if (uploadJob === job) {
+                uploadJob = null
+                _uiState.update { old -> old.copy(uploading = false, uploadProgress = null) }
+            }
         }
         result.failure?.let { showMessage(context.getString(R.string.upload_failed, context.getString(it))) }
-        if (result.snippets.isEmpty()) return
+    }
 
-        // another editor of the same page can have the document
-        session.waitsForDocument.first { !it }
-        if (append) {
-            editorText.appendParagraphs(result.snippets)
-        } else if (result.snippets.size == 1) {
-            dismissCurrentDialog()
-            editorText.insertAtSelection(result.snippets.single())
-        } else {
-            dismissCurrentDialog()
-            editorText.insertSnippets(result.snippets)
+    /**
+     * Puts links to new files into the page, also when this editor is closed or another one of the same page has the document
+     *
+     * @param before the cursor when the files were added
+     */
+    private suspend fun insertLinks(wiki: BoundWiki, documentId: String, snippets: List<String>, before: PageInsertion.Place, append: Boolean) {
+        val currentId = withContext(Dispatchers.IO) { wiki.localPages.currentIdOf(documentId) }
+        val shown = session.documentId.value.let { it == documentId || it == currentId }
+        val open = viewModelScope.isActive && shown
+        if (open && !append) dismissCurrentDialog()
+        if (open && session.canInsert) {
+            when {
+                append -> editorText.appendParagraphs(snippets)
+                snippets.size == 1 -> editorText.insertAtSelection(snippets.single())
+                else -> editorText.insertSnippets(snippets)
+            }
+            // the preview shows them from the staged copies, and from the server once the tree has them
+            return
         }
-        // the preview shows them from the staged copies, and from the server once the tree has them
+        val place = if (append) null else if (shown) editorText.place() else before
+        if (!pageInserter(wiki, documentId, PageInsertion(snippets, place))) {
+            Timber.e { "The page $documentId took no links to ${snippets.size} added files" }
+            if (open) showMessage(context.getString(R.string.upload_links_not_added))
+        }
     }
 
     private suspend fun onTopAppBarActionClicked(action: TopAppBarAction.CodeEditor) {

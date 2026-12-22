@@ -3,6 +3,9 @@ package de.markusressel.mkdocseditor.feature.editor.ui
 import de.markusressel.mkdocseditor.data.persistence.SavedDocumentView
 import de.markusressel.mkdocseditor.feature.editor.domain.CopyOfPage
 import de.markusressel.mkdocseditor.feature.editor.domain.OpenDocuments
+import de.markusressel.mkdocseditor.feature.editor.domain.PageInserter
+import de.markusressel.mkdocseditor.feature.editor.domain.PageInsertion
+import de.markusressel.mkdocseditor.feature.editor.domain.insertInto
 import de.markusressel.mkdocseditor.feature.uploads.data.PageKind
 import de.markusressel.mkdocseditor.feature.uploads.data.PageState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
@@ -13,6 +16,8 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageRecords
 import de.markusressel.mkdocseditor.feature.uploads.domain.PageMemory
 import de.markusressel.mkdocseditor.feature.uploads.domain.UnreadableCopy
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
+import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeTextDocument
+import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
 import de.markusressel.mkdocsrestclient.sync.automerge.DocumentSyncSession
 import de.markusressel.mkdocsrestclient.sync.automerge.DocumentVersion
 import de.markusressel.mkdocsrestclient.sync.automerge.FakeSyncServer
@@ -27,7 +32,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -186,6 +193,28 @@ class SamePageTwiceTest {
             it.session.start()
             it.session.setDocument(documentId)
         }
+
+        /** the actors the staged files got, by page */
+        val linking = mutableListOf<Pair<String, String>>()
+
+        private val pages = object : PageInserter.Pages {
+            override val copies get() = store
+            override suspend fun currentIdOf(documentId: String) = if (documentId == PAGE && store.contains(newId)) newId else documentId
+            override suspend fun open(documentId: String): SyncedDocument =
+                if (unreadable) throw UnreadableCopyException(documentId, damaged = false, IOException("not now"))
+                else Document(this@App, documentId, object : AutomergeDocumentSyncManager.Listener {}).also {
+                    documents += it
+                    mostDocuments = maxOf(mostDocuments, documents.count { document -> document.documentId == documentId })
+                }
+
+            override suspend fun onInserted(documentId: String, lineage: CopyLineage) {
+                linking += documentId to lineage.actorId
+            }
+        }
+
+        /** links to new files go into the page, whoever has it. Goes on when the editor is closed. */
+        fun insert(place: PageInsertion.Place?, vararg snippets: String): Deferred<Boolean> =
+            scope.async { openDocuments.insertInto(pages, PAGE, PageInsertion(snippets.toList(), place)) }
 
         /** the messages arrive, both ways */
         fun sync() {
@@ -383,6 +412,130 @@ class SamePageTwiceTest {
         app.sync()
 
         assertEquals("start\nin the first\nin the second\nagain in the first\n", app.server.document.text)
+    }
+
+    @Test
+    fun `links of an editor that lost the page go to its place, through the one that has the page`() = test { app ->
+        val first = app.showSynced()
+        first.type("before after\n")
+        first.text.select(12, 12)
+        val second = app.show()
+        second.type("above\n", at = 0)
+        second.text.select(3, 5)
+
+        assertTrue(app.insert(first.text.place(), IMAGE).await())
+
+        val expected = "above\nstart\nbefore${IMAGE} after\n"
+        assertEquals(expected, second.text.text)
+        assertEquals(3..5, second.text.selection.let { it.start..it.end }, "the cursor of the user stays")
+        assertEquals(expected, app.stored(), "at once, not after the delay of the save")
+        assertEquals(1, app.mostDocuments)
+        // the app is killed before anyone goes back
+        app.kill()
+        val restarted = App(this, app.server)
+        restarted.show()
+        restarted.sync()
+        assertEquals(expected, app.server.document.text)
+    }
+
+    @Test
+    fun `links come once when the editor that waits goes on`() = test { app ->
+        val first = app.showSynced()
+        app.show()
+        assertTrue(app.insert(place = null, IMAGE).await())
+        app.back()
+
+        assertEquals("start\n\n$IMAGE\n", first.text.text)
+        app.sync()
+        assertEquals(first.text.text, app.server.document.text)
+    }
+
+    @Test
+    fun `links come into a page that nobody has open any more, with the actor that wrote them`() = test { app ->
+        val first = app.showSynced()
+        app.online = false
+        first.text.select(0, 0)
+        val place = first.text.place()
+        first.type("typed\n")
+        first.close()
+
+        assertTrue(app.insert(place, IMAGE).await())
+
+        assertEquals("${IMAGE}start\ntyped\n", app.stored())
+        assertTrue(app.documents.isEmpty())
+        val writers = AutomergeTextDocument.load(app.store.load(PAGE)!!.documentState).use { it.writersOf(IMAGE) }
+        assertEquals(writers.map { PAGE to it }, app.linking)
+        app.online = true
+        app.show()
+        app.sync()
+        assertEquals("${IMAGE}start\ntyped\n", app.server.document.text)
+    }
+
+    @Test
+    fun `a background upload gives way to the links`() = test { app ->
+        app.showSynced().close()
+        var ended = 0
+        val upload = object : OpenDocuments.Holder {
+            override val isEditor = false
+            override suspend fun letGo() {
+                ended++
+            }
+
+            override fun onFree() = Unit
+        }
+        assertTrue(app.openDocuments.take(upload, CopyOfPage(app.store, PAGE)))
+
+        assertTrue(app.insert(place = null, IMAGE).await())
+
+        assertEquals(1, ended)
+        assertFalse(app.openDocuments.has(upload, CopyOfPage(app.store, PAGE)))
+        assertEquals("start\n\n$IMAGE\n", app.stored())
+    }
+
+    @Test
+    fun `an editor that is just opening gets the links once it has the page`() = test { app ->
+        app.showSynced().close()
+        app.reading = CompletableDeferred()
+        val editor = app.show()
+        val inserted = app.insert(place = null, IMAGE)
+        advanceTimeBy(1_000)
+        assertFalse(inserted.isCompleted)
+
+        app.reading!!.complete(Unit)
+        advanceTimeBy(1_000)
+
+        assertTrue(inserted.await())
+        assertEquals("start\n\n$IMAGE\n", editor.text.text)
+    }
+
+    @Test
+    fun `links go into the page under its new id`() = test { app ->
+        app.showSynced().close()
+        app.newId = "new"
+        app.store.save("new", app.store.load(PAGE)!!)
+
+        assertTrue(app.insert(place = null, IMAGE).await())
+
+        assertEquals("start\n\n$IMAGE\n", app.store.textOrNull("new"))
+        assertEquals("start\n", app.stored())
+        assertEquals("new", app.linking.single().first)
+    }
+
+    @Test
+    fun `a page that takes no edits gets no links, and says so`() = test { app ->
+        app.server.readOnly = true
+        val editor = app.showSynced()
+        val shown = app.insert(place = null, IMAGE)
+        advanceTimeBy(60_000)
+        assertFalse(shown.await())
+        assertEquals("start\n", editor.text.text)
+
+        app.unreadable = true
+        editor.close()
+        val unreadable = app.insert(place = null, IMAGE)
+        advanceTimeBy(60_000)
+        assertFalse(unreadable.await())
+        assertEquals(emptyList(), app.linking)
     }
 
     @Test
@@ -810,7 +963,7 @@ class SamePageTwiceTest {
             val typed = mutableListOf<String>()
             val steps = mutableListOf<String>()
             repeat(25) {
-                when (random.nextInt(10)) {
+                when (random.nextInt(11)) {
                     0, 1 -> app.show().also { steps += "show" }
                     2, 3, 4 -> app.editors.lastOrNull()?.let { editor ->
                         val text = "<${typed.size}>"
@@ -826,6 +979,20 @@ class SamePageTwiceTest {
                         editor.close()
                         app.editors.lastOrNull()?.shown()
                         steps += "close one"
+                    }
+                    10 -> {
+                        val link = "<${typed.size}>"
+                        val place = app.editors.randomOrNull(random)?.text?.let { text ->
+                            val at = text.text.wordEnd(random.nextInt(text.text.length + 1))
+                            PageInsertion.Place(text.text, at, at)
+                        }
+                        steps += "insert $link"
+                        if (app.store.contains(PAGE)) {
+                            val inserted = app.insert(place, link)
+                            advanceTimeBy(20_000)
+                            assertTrue(inserted.await(), "round $round: $steps")
+                            typed += link
+                        }
                     }
                     9 -> if (random.nextInt(3) == 0) {
                         // killed after the delay of the save: what was typed within it can only be lost
@@ -846,6 +1013,7 @@ class SamePageTwiceTest {
             val kept = app.store.keptTexts(PAGE).joinToString { it.text }
             typed.forEach { text -> assertTrue(text in server.document.text || text in kept, "round $round, $text of ${server.document.text}: $steps") }
             assertEquals("", kept, "round $round: $steps")
+            typed.forEach { text -> assertEquals(1, server.document.text.split(text).size - 1, "round $round, $text: $steps") }
             app.saved()
             assertEquals(server.document.text, app.stored(), "round $round")
             app.kill()
@@ -854,6 +1022,7 @@ class SamePageTwiceTest {
 
     private companion object {
         const val PAGE = "page"
+        const val IMAGE = "![mint](garten/minze.jpg)"
         const val ORIGIN = "wiki:443"
 
         /** the server refused the id of the page for good */

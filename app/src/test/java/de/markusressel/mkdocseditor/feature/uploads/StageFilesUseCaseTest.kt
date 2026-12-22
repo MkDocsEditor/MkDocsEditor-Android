@@ -11,10 +11,13 @@ import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocseditor.feature.uploads.domain.LinkSource
 import de.markusressel.mkdocseditor.feature.uploads.domain.StageFilesUseCase
+import de.markusressel.mkdocseditor.feature.uploads.domain.StageResult
 import de.markusressel.mkdocseditor.feature.uploads.domain.StageTarget
 import de.markusressel.mkdocseditor.feature.uploads.domain.UploadTarget
 import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Test
@@ -199,13 +202,60 @@ class StageFilesUseCaseTest {
     }
 
     @Test
-    fun `cancelling ends staging, the files before it stay staged`() = runTest {
+    fun `cancelling ends staging, and no file is added without its link`() = runTest {
         cancelOn = "Rose.png"
-        assertFailsWith<CancellationException> {
-            useCase()(wiki, target, uris("Beet.png", "Rose.png"), "")
-        }
-        assertEquals(listOf("garten/bilder/Beet.png"), store.all.map { it.path })
+        val uris = uris("Beet.png", "Rose.png")
+
+        assertFailsWith<CancellationException> { useCase()(wiki, target, uris, "") }
+
+        assertTrue(store.all.isEmpty())
+        assertTrue(store.directory.listFiles().orEmpty().isEmpty(), "the copies are dropped")
+        assertTrue(cleanedUp.isEmpty())
+        assertEquals(0, stagedCalls)
+    }
+
+    @Test
+    fun `no file is added before all are copied`() = runTest {
+        val added = mutableListOf<Int>()
+        useCase()(wiki, target, uris("Beet.png", "Rose.png", "Tulpe.png"), onProgress = { added += store.all.size })
+
+        assertEquals(listOf(0), added.distinct())
+        assertEquals(3, store.all.size)
+    }
+
+    @Test
+    fun `a cancel while the files are added comes too late, all are added and get their links`() = runTest {
+        val job = Job()
+        var result: StageResult? = null
+        val wiki = StageFilesUseCase.Wiki(uploads = wiki.uploads, currentIdOf = { job.cancel(); it }, lineageOf = { stored })
+        launch(job) { result = useCase()(wiki, target, uris("Beet.png", "Rose.png")) }.join()
+
+        assertEquals(2, store.all.size)
         assertEquals(1, stagedCalls)
+        assertEquals(listOf("![Beet](bilder/Beet.png)", "![Rose](bilder/Rose.png)"), result?.snippets)
+    }
+
+    @Test
+    fun `a page that got another id while the files were copied is registered with that`() = runTest {
+        var id = "page-id"
+        val wiki = StageFilesUseCase.Wiki(uploads = wiki.uploads, currentIdOf = { id })
+
+        useCase()(wiki, target, uris("Beet.png"), onProgress = { id = "new-id" })
+
+        assertEquals("new-id", store.all.single().documents.single().id)
+    }
+
+    @Test
+    fun `when one file can't be added, those before it stay with their links`() = runTest {
+        var asked = 0
+        val wiki = StageFilesUseCase.Wiki(uploads = wiki.uploads, currentIdOf = { if (++asked == 2) throw IOException("disk full") else it })
+
+        val result = useCase()(wiki, target, uris("Beet.png", "Rose.png", "Tulpe.png"))
+
+        assertEquals(listOf("![Beet](bilder/Beet.png)"), result.snippets)
+        assertEquals(R.string.unknown_error, result.failure)
+        assertEquals(1, store.all.size)
+        assertEquals(1, store.directory.listFiles().orEmpty().size, "the copies of the others are dropped")
     }
 
     @Test

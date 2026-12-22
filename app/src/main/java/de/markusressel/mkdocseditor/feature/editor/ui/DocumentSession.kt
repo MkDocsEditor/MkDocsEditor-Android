@@ -2,6 +2,7 @@ package de.markusressel.mkdocseditor.feature.editor.ui
 
 import de.markusressel.mkdocsrestclient.sync.automerge.AgentReveal
 import com.github.ajalt.timberkt.Timber
+import de.markusressel.mkdocseditor.feature.editor.domain.PageInsertion
 import de.markusressel.mkdocseditor.feature.editor.domain.OpenDocuments
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
@@ -339,6 +340,10 @@ internal class DocumentSession(
     val waitsForDocument: StateFlow<Boolean> get() = _waitsForDocument
     private val _waitsForDocument = MutableStateFlow(false)
 
+    /** whether this editor has the document and it takes edits */
+    val canInsert: Boolean
+        get() = syncedDocument != null && !letGo && !_waitsForDocument.value && !readOnly.value && !_state.value.deletedOnServer
+
     /** Whether the document can be edited as soon as this editor has it, see [waitsForDocument] */
     val opensEditable: StateFlow<Boolean> = combine(
         localCopyAvailable,
@@ -454,6 +459,13 @@ internal class DocumentSession(
             // it replaces the copy, and the next one must not read the old one: nothing stores what is typed there
             renewal?.join()
             letGoOfDocument()
+        }
+
+        override fun insert(insertion: PageInsertion): CopyLineage? {
+            val document = syncedDocument
+            if (document == null || !canInsert || !text.insert(insertion)) return null
+            document.persistNow()
+            return document.lineage
         }
 
         override fun onFree() {

@@ -1,6 +1,7 @@
 package de.markusressel.mkdocseditor.feature.editor.domain
 
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
+import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -49,6 +50,13 @@ internal class OpenDocuments @Inject constructor() {
 
         /** Writes what the copy lacks and ends the document: when this returns, another one reads the copy */
         suspend fun letGo()
+
+        /**
+         * Puts [insertion] into the document and writes the copy
+         *
+         * @return the actor and lineage of the edit, null when this holder has no document now that takes edits
+         */
+        fun insert(insertion: PageInsertion): CopyLineage? = null
 
         /** Nobody has the document any more that this holder had to let go of, or did not get */
         fun onFree()
@@ -109,6 +117,25 @@ internal class OpenDocuments @Inject constructor() {
         }
         currentCoroutineContext().ensureActive()
         true
+    }
+
+    /**
+     * Lets the one who has the document of [copy] put [insertion] into it. Without an editor, [alone] opens the document and
+     * must end it before it returns: nobody else gets it meanwhile.
+     *
+     * @return the actor and lineage of the edit, null when there is none
+     */
+    suspend fun insert(copy: CopyOfPage, insertion: PageInsertion, alone: suspend () -> CopyLineage?): CopyLineage? = handover.withLock {
+        val other = holders.value[copy]
+        if (other != null && other.isEditor) return@withLock other.insert(insertion)
+        withContext(NonCancellable) {
+            if (other != null) {
+                // a background upload, which starts again for the new changes
+                other.letGo()
+                leave(other)
+            }
+            alone()
+        }
     }
 
     fun has(holder: Holder, copy: CopyOfPage): Boolean = holders.value[copy] === holder
