@@ -136,13 +136,16 @@ interface BackgroundRunner {
     /**
      * Runs [work], then [done] with its result on the thread of the session. Until [done] ran, the session must get no
      * messages of the server: they belong to the document [done] sets up. It still takes local edits.
+     *
+     * @param unused gets the result when [done] does not run, because the connection ended meanwhile: it holds native
+     * memory
      */
-    fun <T> run(work: () -> T, done: (Result<T>) -> Unit)
+    fun <T> run(work: () -> T, done: (Result<T>) -> Unit, unused: (T) -> Unit)
 
     companion object {
         /** runs everything at once, on the calling thread */
         val INLINE = object : BackgroundRunner {
-            override fun <T> run(work: () -> T, done: (Result<T>) -> Unit) = done(runCatching(work))
+            override fun <T> run(work: () -> T, done: (Result<T>) -> Unit, unused: (T) -> Unit) = done(runCatching(work))
         }
     }
 }
@@ -358,6 +361,11 @@ class DocumentSyncSession(
 
     /** sync state of the current connection, set once initial-content arrived */
     private var syncState: SyncState? = null
+        set(value) {
+            // native memory, see AutomergeTextDocument
+            field?.free()
+            field = value
+        }
 
     private var dirty = false
 
@@ -505,6 +513,7 @@ class DocumentSyncSession(
      * @throws UnreadableCopyException when the stored copy can't be read: then this session has none any more
      */
     fun reloadAfterPanic() {
+        // not closed: after a panic nothing calls the broken document again, also not to free it
         local = null
         dirty = false
         pendingAgentChanges.clear()
@@ -528,6 +537,17 @@ class DocumentSyncSession(
             notifyGhosts()
         }
         listener.onPresenceKnownChanged(false)
+    }
+
+    /**
+     * Frees the native memory of the document. The session has no local copy any more then, so call [persist] before, and
+     * [onDisconnected]. Nothing else may be called afterwards; what still is finds no document.
+     */
+    fun close() {
+        syncState = null
+        val document = local?.document
+        local = null
+        document?.close()
     }
 
     /**
@@ -712,7 +732,7 @@ class DocumentSyncSession(
         // an unregistered copy with the same actor is an earlier state of this one
         if (stored.epoch == current.epoch || (stored.isUnregistered && stored.actorId == current.actorId)) {
             try {
-                val merged = current.document.merge(AutomergeTextDocument.load(stored.documentState))
+                val merged = AutomergeTextDocument.load(stored.documentState).use { current.document.merge(it) }
                 current.lastEditAt = listOfNotNull(current.lastEditAt, stored.lastEditAt).maxOrNull()
                 return merged
             } catch (e: Exception) {
@@ -819,11 +839,19 @@ class DocumentSyncSession(
                 initialContentStep {
                     // a failure belongs to the new document, the local copy is fine
                     val prepared = result.getOrElse { throw InitialContentException(it) }
-                    check(local === current) { "The local copy of $documentId changed while its new lineage was loaded" }
-                    commitLineage(current, prepared, epoch, actorId, localText)
+                    try {
+                        check(local === current) { "The local copy of $documentId changed while its new lineage was loaded" }
+                        commitLineage(current, prepared, epoch, actorId, localText)
+                    } catch (e: Exception) {
+                        // the new document, unless it took the place of the old copy before the failure
+                        if (!e.isAutomergePanic()) (if (local?.document === prepared.document) current.document else prepared.document).close()
+                        throw e
+                    }
+                    current.document.close()
                     then()
                 }
             },
+            unused = { it.document.close() },
         )
     }
 
@@ -850,6 +878,17 @@ class DocumentSyncSession(
         id: String, bytes: ByteArray, actorId: String, knownBase: String?, localText: String, serverIsBase: Boolean,
     ): PreparedLineage {
         val document = AutomergeTextDocument.load(bytes, actorId.hexToBytes())
+        return try {
+            rebaseOnto(document, id, knownBase, localText, serverIsBase)
+        } catch (e: Exception) {
+            if (!e.isAutomergePanic()) document.close()
+            throw e
+        }
+    }
+
+    private fun rebaseOnto(
+        document: AutomergeTextDocument, id: String, knownBase: String?, localText: String, serverIsBase: Boolean,
+    ): PreparedLineage {
         val serverHeads = document.headsHex
         val base = if (serverIsBase) document.text else knownBase
         if (base == null) return PreparedLineage(document, serverHeads, rebased = false, localToMerged = null)

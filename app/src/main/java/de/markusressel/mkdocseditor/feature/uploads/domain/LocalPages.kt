@@ -575,12 +575,13 @@ internal class LocalPages(
 
     /** @param asOther the user did not write this change */
     private fun StoredDocument.changedTo(text: String, asOther: Boolean = false): StoredDocument {
-        val document = AutomergeTextDocument.load(documentState, if (asOther) null else actorId.hexToBytes())
-        document.applyLocalText(text)
-        return StoredDocument(
-            document.save(), actorId, epoch, serverHeads, document.headsHex, origin, serverHeadsUnusable,
-            lastEditAt = if (asOther) lastEditAt else clock(),
-        )
+        return AutomergeTextDocument.load(documentState, if (asOther) null else actorId.hexToBytes()).use { document ->
+            document.applyLocalText(text)
+            StoredDocument(
+                document.save(), actorId, epoch, serverHeads, document.headsHex, origin, serverHeadsUnusable,
+                lastEditAt = if (asOther) lastEditAt else clock(),
+            )
+        }
     }
 
     /**
@@ -1111,7 +1112,7 @@ internal class LocalPages(
 
     private fun load(id: String): StoredDocument? = copies.loadOrNull(id)
 
-    private fun textOf(copy: StoredDocument): String = AutomergeTextDocument.load(copy.documentState).text
+    private fun textOf(copy: StoredDocument): String = AutomergeTextDocument.load(copy.documentState).use { it.text }
 
     /** the text of the copy, or what the database has of it */
     private fun readableTextOf(id: String): String? = copies.textOrNull(id) ?: pages.contents.findByDocumentId(id)?.text

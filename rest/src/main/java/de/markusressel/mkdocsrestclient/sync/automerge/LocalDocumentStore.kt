@@ -52,7 +52,7 @@ class StoredDocument(
     /** true when the copy holds changes the server is not known to have */
     val hasUnsyncedChanges: Boolean
         get() = serverHeadsUnusable ||
-            (heads ?: AutomergeTextDocument.load(documentState).headsHex).toSet() != serverHeads.toSet()
+            (heads ?: AutomergeTextDocument.load(documentState).use { it.headsHex }).toSet() != serverHeads.toSet()
 }
 
 /**
@@ -201,7 +201,7 @@ fun LocalDocumentStore.loadOrNull(documentId: String): StoredDocument? = try {
 
 /** @return the text of the copy, see [loadOrNull] */
 fun LocalDocumentStore.textOrNull(documentId: String): String? = try {
-    loadOrNull(documentId)?.let { AutomergeTextDocument.load(it.documentState).text }
+    loadOrNull(documentId)?.let { copy -> AutomergeTextDocument.load(copy.documentState).use { it.text } }
 } catch (e: Exception) {
     Timber.e(e, "Unreadable text in the local copy of $documentId")
     null
@@ -213,20 +213,21 @@ fun String.withLineFeeds(): String = if ('\r' in this) replace("\r\n", "\n").rep
 /** @return the copy of a page created on this device, see [LocalDocumentStore.create] */
 fun newStoredPage(documentId: String, text: String, origin: String?): StoredDocument {
     val actorId = randomActorId(SecureRandom())
-    val document = AutomergeTextDocument.create(text.withLineFeeds(), actorId.hexToBytes())
-    return StoredDocument(
-        documentState = document.save(),
-        actorId = actorId,
-        epoch = PlaceholderEpoch.of(documentId),
-        serverHeads = emptyList(),
-        heads = document.headsHex,
-        origin = origin,
-    )
+    return AutomergeTextDocument.create(text.withLineFeeds(), actorId.hexToBytes()).use { document ->
+        StoredDocument(
+            documentState = document.save(),
+            actorId = actorId,
+            epoch = PlaceholderEpoch.of(documentId),
+            serverHeads = emptyList(),
+            heads = document.headsHex,
+            origin = origin,
+        )
+    }
 }
 
 /** @return this copy of an unregistered page with the lineage the server started for it */
 fun StoredDocument.adopted(adoption: PageAdoption): StoredDocument {
-    val usable = AutomergeTextDocument.load(documentState).hasAdoptedHeads(adoption)
+    val usable = AutomergeTextDocument.load(documentState).use { it.hasAdoptedHeads(adoption) }
     return StoredDocument(
         documentState = documentState,
         actorId = actorId,

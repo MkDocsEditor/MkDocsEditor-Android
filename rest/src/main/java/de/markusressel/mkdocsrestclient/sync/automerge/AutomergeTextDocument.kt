@@ -29,11 +29,14 @@ import timber.log.Timber
  *
  * The content object is never replaced, local changes are always applied as splices.
  * Not thread safe: use one instance from one thread at a time.
+ *
+ * Automerge keeps the document in native memory, which the garbage collector never frees: [close] does. A closed document
+ * can't be used any more.
  */
 class AutomergeTextDocument private constructor(
     val document: Document,
     private val contentId: ObjectId,
-) {
+) : AutoCloseable {
 
     /**
      * The current text of the document
@@ -360,6 +363,8 @@ class AutomergeTextDocument private constructor(
     }
 
     fun save(): ByteArray = document.save()
+
+    override fun close() = document.free()
 
     /**
      * automerge-java tells neither the patches nor the changes apart by actor, so this reads the actor from the header

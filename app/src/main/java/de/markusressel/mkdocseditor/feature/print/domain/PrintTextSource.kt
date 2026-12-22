@@ -148,7 +148,7 @@ internal class PrintTextSource(
 
     private fun localText(documentId: String, origin: String?): LocalText? {
         val stored = localDocumentStore.load(documentId)?.takeUnless { it.isFromOtherServer(origin) } ?: return null
-        return LocalText(AutomergeTextDocument.load(stored.documentState).text, stored.hasUnsyncedChanges)
+        return LocalText(AutomergeTextDocument.load(stored.documentState).use { it.text }, stored.hasUnsyncedChanges)
     }
 
     private inline fun <T> readOrNull(what: String, read: () -> T?): T? = try {
