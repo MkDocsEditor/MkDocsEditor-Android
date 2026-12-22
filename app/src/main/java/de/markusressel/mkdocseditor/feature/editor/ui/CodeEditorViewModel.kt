@@ -432,6 +432,7 @@ internal class CodeEditorViewModel @Inject constructor(
                         isTooLargeForServer = state.tooLargeForServer,
                         hasKeptText = state.hasKeptText,
                         isKeptOfDamagedCopy = state.keptOfDamagedCopy,
+                        keptTypedAt = state.keptTypedAt,
                         isCopyNotReadable = state.copyNotReadable,
                         isNotLoadable = state.notLoadable,
                         localState = state.localState,
@@ -1796,6 +1797,8 @@ internal class CodeEditorViewModel @Inject constructor(
         val hasKeptText: Boolean = false,
         /** see [DocumentSession.State.keptOfDamagedCopy] */
         val isKeptOfDamagedCopy: Boolean = false,
+        /** see [DocumentSession.State.keptTypedAt] */
+        val keptTypedAt: Long? = null,
         /** see [DocumentSession.State.copyNotReadable] */
         val isCopyNotReadable: Boolean = false,
         /** see [DocumentSession.State.notLoadable] */

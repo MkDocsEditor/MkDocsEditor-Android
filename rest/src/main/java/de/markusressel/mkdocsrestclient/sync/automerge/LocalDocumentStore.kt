@@ -90,6 +90,8 @@ private val NO_UNSYNCED_IDS: StateFlow<Set<String>> = MutableStateFlow(emptySet(
  *
  * @param keptAt when, in milliseconds since the epoch
  * @param ofDamagedCopy the copy itself could not be read: this is what the device had stored of it elsewhere
+ * @param typedAt the text has edits that got lost before they reached the server, found long after that: when the user
+ * typed them, in milliseconds since the epoch. Null for every other text.
  */
 class KeptText(
     val documentId: String,
@@ -97,6 +99,7 @@ class KeptText(
     val keptAt: Long,
     val origin: String? = null,
     val ofDamagedCopy: Boolean = false,
+    val typedAt: Long? = null,
 ) {
     // a whole page does not belong in a log
     override fun toString() = "KeptText($documentId, ${text.length} characters, $keptAt)"
@@ -303,6 +306,7 @@ class FileDocumentStore(
         val keptAt: Long,
         val origin: String? = null,
         val ofDamagedCopy: Boolean = false,
+        val typedAt: Long? = null,
     )
 
     private val keptAdapter = moshi.adapter(KeptTextsJson::class.java)
@@ -315,6 +319,9 @@ class FileDocumentStore(
 
     private val _unregisteredIds = MutableStateFlow<Set<String>>(emptySet())
     override val unregisteredIds: StateFlow<Set<String>> = _unregisteredIds.asStateFlow()
+
+    /** see [offerLostTexts] */
+    private val offerLock = Any()
 
     /** see [discard] */
     private val discardedIds = mutableSetOf<String>()
@@ -348,9 +355,12 @@ class FileDocumentStore(
         }
     }
 
-    private fun parse(content: String): StoredDocument {
-        val json = adapter.fromJson(content) ?: throw IOException("The copy is empty")
-        return StoredDocument(
+    private fun parse(content: String): StoredDocument = copyOf(parseJson(content))
+
+    private fun parseJson(content: String) = adapter.fromJson(content) ?: throw IOException("The copy is empty")
+
+    private fun copyOf(json: StoredDocumentJson) =
+        StoredDocument(
             documentState = Base64.getDecoder().decode(json.documentState),
             actorId = json.actorId,
             epoch = json.epoch,
@@ -361,6 +371,11 @@ class FileDocumentStore(
             lastEditAt = json.lastEditAt,
             formerActors = json.formerActors,
         )
+
+    override fun scanUnsynced() {
+        scanCopies()
+        offerLostTexts()
+        pruneBackups()
     }
 
     /** Tries again to write the copies that could not be written, see [save] */
@@ -376,7 +391,7 @@ class FileDocumentStore(
     }
 
     @Synchronized
-    override fun scanUnsynced() {
+    private fun scanCopies() {
         writeUnwritten()
         val unregistered = mutableSetOf<String>()
         val unsynced = ids().filterTo(mutableSetOf()) { id ->
@@ -388,7 +403,56 @@ class FileDocumentStore(
         _unregisteredIds.value = unregistered
         _unsyncedIds.value = unsynced
         _keptTextIds.value = keptFiles().mapNotNullTo(mutableSetOf()) { readKept(it)?.documentId }
-        pruneBackups()
+    }
+
+    /**
+     * Looks once through the backups for edits that got lost without a word, see [lostText], and keeps their texts for the
+     * user. The backups stay as they are. Parses copies, so no page waits for it: only [offerLock] is held.
+     */
+    private fun offerLostTexts(): Unit = synchronized(offerLock) {
+        val done = File(File(directory, KEPT_DIRECTORY), OFFERED_MARKER)
+        if (done.exists()) return
+        val offered = mutableMapOf<String, MutableSet<String>>()
+        var complete = true
+        // each backup of a page often has the lines of the one before
+        backups().sortedByDescending { it.lastModified() }.forEach { backup ->
+            try {
+                offerLostText(backup, offered)
+            } catch (e: IOException) {
+                Timber.e(e, "Could not look for lost edits in $backup, trying again later")
+                complete = false
+            } catch (e: Exception) {
+                Timber.e(e, "Could not look for lost edits in $backup")
+            }
+        }
+        if (!complete) return
+        try {
+            done.parentFile?.mkdirs()
+            done.createNewFile()
+        } catch (e: IOException) {
+            Timber.e(e, "Could not store that the backups were looked through")
+        }
+    }
+
+    /** @param offered the lost lines of each page that are in a text for the user already */
+    private fun offerLostText(backup: File, offered: MutableMap<String, MutableSet<String>>) {
+        val content = backup.readText()
+        val json = try {
+            parseJson(content)
+        } catch (e: Exception) {
+            // no later try can read it either
+            Timber.w(e, "The backup $backup is damaged")
+            return
+        }
+        val documentId = json.documentId
+        val replaced = copyOf(json)
+        val lost = loadOrNull(documentId)?.let { replaced.lostText(it) } ?: return
+        if (!offered.getOrPut(documentId) { mutableSetOf() }.addAll(lost.lines)) return
+        // the app told of it when it happened, or ended before it was through with all backups
+        if (keptTexts(documentId).any { it.text == lost.text }) return
+        // older versions did not store when the edit was made, but they wrote the copy right after it
+        val typedAt = replaced.lastEditAt ?: backup.lastModified()
+        keepText(KeptText(documentId, lost.text, System.currentTimeMillis(), replaced.origin, typedAt = typedAt))
     }
 
     @Synchronized
@@ -396,7 +460,7 @@ class FileDocumentStore(
         val earlier = readKept(keptFileFor(text.documentId))?.texts.orEmpty()
         // the step after this one failed, and all of it runs again
         if (earlier.any { it.text == text.text && it.origin == text.origin && it.ofDamagedCopy == text.ofDamagedCopy }) return
-        writeKept(KeptTextsJson(text.documentId, earlier + KeptTextJson(text.text, text.keptAt, text.origin, text.ofDamagedCopy)))
+        writeKept(KeptTextsJson(text.documentId, earlier + KeptTextJson(text.text, text.keptAt, text.origin, text.ofDamagedCopy, text.typedAt)))
         Timber.w("Kept the text of the local copy of ${text.documentId}")
     }
 
@@ -414,7 +478,9 @@ class FileDocumentStore(
 
     @Synchronized
     override fun keptTexts(documentId: String): List<KeptText> =
-        readKept(keptFileFor(documentId))?.texts.orEmpty().map { KeptText(documentId, it.text, it.keptAt, it.origin, it.ofDamagedCopy) }
+        readKept(keptFileFor(documentId))?.texts.orEmpty().map {
+            KeptText(documentId, it.text, it.keptAt, it.origin, it.ofDamagedCopy, it.typedAt)
+        }
 
     @Synchronized
     override fun discardKeptTexts(documentId: String) {
@@ -438,6 +504,7 @@ class FileDocumentStore(
     }
 
     /** Backups of copies that another copy replaced are deleted after a while, like the server drops old epochs */
+    @Synchronized
     private fun pruneBackups(now: Long = System.currentTimeMillis()) {
         backups().filter { now - it.lastModified() > BACKUP_MAX_AGE_MS }.forEach { backup ->
             if (backup.delete()) Timber.i("Deleted the old backup $backup") else Timber.w("Could not delete $backup")
@@ -633,6 +700,9 @@ class FileDocumentStore(
         private val SAFE_NAME = Regex("[A-Za-z0-9_-]{1,100}")
         private const val BACKUP_DIRECTORY = "replaced"
         private const val KEPT_DIRECTORY = "kept"
+
+        /** the backups were looked through, see [offerLostTexts] */
+        private const val OFFERED_MARKER = "lost-texts-offered"
 
         /** the 183 days the server keeps an old epoch, docs/sync-protocol.md of the backend */
         private val BACKUP_MAX_AGE_MS = TimeUnit.DAYS.toMillis(183)

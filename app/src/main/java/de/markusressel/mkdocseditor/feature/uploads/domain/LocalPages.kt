@@ -1121,7 +1121,7 @@ internal class LocalPages(
     private fun dropFormer(former: String, id: String) {
         val moved = copies.keptTexts(id).map { it.keptAt to it.text }
         copies.keptTexts(former).filter { (it.keptAt to it.text) !in moved }
-            .forEach { copies.keepText(KeptText(id, it.text, it.keptAt, it.origin, it.ofDamagedCopy)) }
+            .forEach { copies.keepText(KeptText(id, it.text, it.keptAt, it.origin, it.ofDamagedCopy, it.typedAt)) }
         dropCopy(former)
         copies.discardKeptTexts(former)
     }

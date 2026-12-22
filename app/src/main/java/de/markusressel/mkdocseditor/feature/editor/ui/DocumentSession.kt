@@ -261,6 +261,8 @@ internal class DocumentSession(
         val hasKeptText: Boolean = false,
         /** [hasKeptText] is about a copy that could not be read, see [KeptText.ofDamagedCopy] */
         val keptOfDamagedCopy: Boolean = false,
+        /** [hasKeptText] is about edits that got lost before they reached the server, see [KeptText.typedAt] */
+        val keptTypedAt: Long? = null,
         /** the copy of the page can't be read now, so nothing is loaded over it, see [retry] */
         val copyNotReadable: Boolean = false,
         /** the document of the server could not be loaded several times, and the session stopped trying */
@@ -585,6 +587,7 @@ internal class DocumentSession(
                 tooLargeForServer = false,
                 hasKeptText = false,
                 keptOfDamagedCopy = false,
+                keptTypedAt = null,
                 copyNotReadable = false,
                 notLoadable = false,
                 localState = null,
@@ -1056,7 +1059,12 @@ internal class DocumentSession(
         val wiki = wiki ?: return
         val kept = withContext(environment.ioDispatcher) { wiki.keptTexts(documentId) }
         if (_documentId.value == documentId) _state.update { old ->
-            old.copy(hasKeptText = kept.isNotEmpty(), keptOfDamagedCopy = kept.lastOrNull()?.ofDamagedCopy == true)
+            val newest = kept.lastOrNull()
+            old.copy(
+                hasKeptText = newest != null,
+                keptOfDamagedCopy = newest?.ofDamagedCopy == true,
+                keptTypedAt = newest?.typedAt,
+            )
         }
     }
 

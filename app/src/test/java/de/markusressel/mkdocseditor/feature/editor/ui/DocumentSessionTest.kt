@@ -1237,6 +1237,16 @@ class DocumentSessionTest {
     }
 
     @Test
+    fun `a text that got lost earlier says when it was typed`() = test { f ->
+        f.environment.localCopyText = "text of the server"
+        f.environment.kept["page"] = listOf(KeptText("page", "my text", keptAt = 9, typedAt = 5))
+        f.open("page")
+        advanceUntilIdle()
+        assertTrue(f.state.hasKeptText)
+        assertEquals(5L, f.state.keptTypedAt)
+    }
+
+    @Test
     fun `the kept text of a damaged copy tells of the earlier text as well, also once it is discarded`() = test { f ->
         f.environment.localCopyText = "text of the server"
         f.environment.localPages.put(localPage("page").copy(state = PageState.Done, earlierTextNotice = true))
