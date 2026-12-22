@@ -591,8 +591,7 @@ internal class CodeEditorViewModel @Inject constructor(
 
     /** the page may have moved or got another name, here or elsewhere */
     private fun showFreshTree(tree: WikiTree, documentId: String) {
-        tree.documentById(documentId)?.let { session.showName(it.name, it.title, it.metaTitle) }
-        showWikiTree(tree, documentId)
+        if (session.onFreshTree(tree)) showWikiTree(tree, documentId)
     }
 
     private fun showWikiTree(tree: WikiTree, documentId: String) {

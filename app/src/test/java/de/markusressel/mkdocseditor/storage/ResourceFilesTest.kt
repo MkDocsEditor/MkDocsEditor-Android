@@ -38,6 +38,19 @@ class ResourceFilesTest {
     }
 
     @Test
+    fun `a file renamed on the server stays kept, under its new name`() {
+        files.write("a", Date(1), ResourceVariant.Still(256), byteArrayOf(9), shown = now)
+        files.write("a", Date(1), original("a.png"), byteArrayOf(1), shown = now)
+
+        assertTrue(files.has("a", Date(1), original("b.png")))
+
+        assertEquals(listOf<Byte>(1), files.file("a", Date(1), original("b.png")).readBytes().toList())
+        assertFalse(File(root, "a@1/a.png").exists())
+        assertTrue(files.has("a", Date(1), ResourceVariant.Still(256)))
+        assertFalse(files.has("a", Date(2), original("b.png")), "another version has other bytes")
+    }
+
+    @Test
     fun `an id that is the start of another one does not drop its files`() {
         files.write("12", Date(1), original("x"), byteArrayOf(1), shown = now)
         files.write("123", Date(1), original("y"), byteArrayOf(1), shown = now)

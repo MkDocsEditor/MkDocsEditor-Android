@@ -359,8 +359,8 @@ internal class ResourceViewModel @Inject constructor(
             reportingErrors { block(stagedCopies.of(staged)) }
             return
         }
-        // the kept file may have been dropped to stay within the space for files meanwhile
-        val path = file?.takeIf { it.first == resource.id && withContext(Dispatchers.IO) { Files.isRegularFile(it.second) } }?.second ?: run {
+        // the kept file may have been dropped to stay within the space for files meanwhile, or renamed on the server
+        val path = file?.takeIf { it.first == resource.id && it.second.fileName.toString() == resource.name && withContext(Dispatchers.IO) { Files.isRegularFile(it.second) } }?.second ?: run {
             shownTransfer.track { onProgress -> downloadResourceUseCase(resource.id, resource.name, resource.modtime, onProgress) }
         }
         if (path == null) return

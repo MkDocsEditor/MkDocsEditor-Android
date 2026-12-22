@@ -3,6 +3,10 @@ package de.markusressel.mkdocseditor.feature.editor.ui
 import de.markusressel.mkdocseditor.data.persistence.SavedDocumentView
 import de.markusressel.mkdocseditor.feature.auth.backendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
+import de.markusressel.mkdocseditor.feature.editor.documentData
+import de.markusressel.mkdocseditor.feature.editor.domain.WikiTreeHolder
+import de.markusressel.mkdocseditor.feature.editor.sectionData
+import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.uploads.domain.PageMemory
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import de.markusressel.mkdocsrestclient.sync.automerge.DocumentNotLoadableException
@@ -14,6 +18,7 @@ import de.markusressel.mkdocsrestclient.sync.text.TextSplice
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -130,6 +135,8 @@ class DocumentSessionTest {
                 cacheUpdates += documentId to text
             }
         }
+
+        override val isSelected get() = selected == null
 
         /** the wiki the user selected meanwhile, if another one */
         var selected: DocumentWiki? = null
@@ -488,13 +495,27 @@ class DocumentSessionTest {
         f.open()
         f.document.connected()
 
-        f.session.showName("renamed.md", "Renamed", null)
+        val renamed = sectionData("root", documents = listOf(documentData("page").copy(name = "renamed", title = "Renamed")))
+        val holder = WikiTreeHolder(cached = { renamed }, fresh = { renamed })
+        holder.follow(flowOf(Unit)) { f.session.onFreshTree(it) }
 
-        assertEquals("renamed.md", f.state.title)
+        assertEquals("renamed", f.state.title)
         assertEquals("Renamed", f.state.pageTitle)
         assertEquals(1, f.environment.documents.size)
         assertEquals(1, f.document.connects)
         assertFalse(f.document.shutDown)
+    }
+
+    @Test
+    fun `an open page does not take the name of the page with its id in another wiki`() = test { f ->
+        f.environment.cached = CachedDocument("index", "text", title = "Home of A")
+        f.open()
+        f.environment.selected = f.environment
+
+        val ofOther = f.session.onFreshTree(WikiTree(sectionData("root", documents = listOf(documentData("page").copy(title = "Home of B")))))
+
+        assertFalse(ofOther)
+        assertEquals("Home of A", f.state.pageTitle)
     }
 
     @Test

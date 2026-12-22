@@ -96,6 +96,18 @@ class ResourcePreviewsTest {
     }
 
     @Test
+    fun `a rename to another type shows the file as that type`() = runTest {
+        versions[0] = { Preview.Model(mesh()) }
+        val file = MutableStateFlow(res("r1", "notes.txt"))
+        follow(file)
+
+        file.value = res("r1", "notes.stl")
+        runCurrent()
+
+        assertEquals(listOf(PreviewKind.Text, PreviewKind.Model), kinds.toList())
+    }
+
+    @Test
     fun `a new version that fails keeps the model and says why, the next good one replaces it`() = runTest {
         val first = mesh()
         val third = mesh()

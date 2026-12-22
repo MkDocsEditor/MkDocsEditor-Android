@@ -47,6 +47,8 @@ internal class AndroidDocumentSessionEnvironment @Inject constructor(
 
         override val backendId = bound.backendId
 
+        override val isSelected get() = bound.isSelected()
+
         override val pages = bound.pages
 
         override fun isSignedIn() = authorization.isSignedIn

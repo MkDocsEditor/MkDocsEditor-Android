@@ -2,6 +2,7 @@ package de.markusressel.mkdocseditor.feature.editor.ui
 
 import de.markusressel.mkdocsrestclient.sync.automerge.AgentReveal
 import com.github.ajalt.timberkt.Timber
+import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
 import de.markusressel.mkdocseditor.feature.uploads.domain.PageMemory
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
@@ -127,6 +128,9 @@ internal interface DocumentWiki {
 
     /** everything of this wiki, for what the editor does with it besides the document itself; null only in tests */
     val bound: BoundWiki?
+
+    /** whether the app still shows this server and account */
+    val isSelected: Boolean
 
     /** where the user was in the document, and its text for reading offline */
     val pages: PageMemory
@@ -602,8 +606,20 @@ internal class DocumentSession(
     private fun updateTitle(document: CachedDocument?) =
         showName(document?.name ?: "", document?.title, document?.metaTitle)
 
-    /** Shows the name the newest tree has for the open document: a rename keeps its id and its connection */
-    fun showName(name: String, pageTitle: String?, pageMetaTitle: String?) {
+    /**
+     * Shows the name the newest tree has for the open document: a rename keeps its id and its connection.
+     *
+     * @param tree of the selected wiki. A page of another one can still be open, and ids of old pages are hashes of their
+     * path: the page with its id in this tree is another one then.
+     * @return whether the tree is of the wiki of the document
+     */
+    fun onFreshTree(tree: WikiTree): Boolean {
+        if (wiki?.isSelected != true) return false
+        _documentId.value?.let(tree::documentById)?.let { showName(it.name, it.title, it.metaTitle) }
+        return true
+    }
+
+    private fun showName(name: String, pageTitle: String?, pageMetaTitle: String?) {
         _state.update { old -> old.copy(title = name, pageTitle = pageTitle, pageMetaTitle = pageMetaTitle) }
     }
 
