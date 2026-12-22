@@ -1,6 +1,7 @@
 package de.markusressel.mkdocsrestclient.sync.automerge
 
 import de.markusressel.mkdocsrestclient.sync.text.TextSplice
+import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -128,5 +129,93 @@ class ClosedDocumentTest {
 
         assertTrue((prepared.field("document") as AutomergeTextDocument).isFreed())
         assertEquals("alpha\n", session.text)
+    }
+
+    private fun broken() = AutomergeTextDocument.load(Base64.getDecoder().decode(PanicFixture.STATE)).also { PanicFixture.panic(it) }
+
+    @Test
+    fun `closing a document that a panic broke does not fail, also not twice`() {
+        val document = broken()
+
+        document.close()
+        document.close()
+    }
+
+    @Test
+    fun `closing a document with an open transaction does not fail`() {
+        val document = AutomergeTextDocument.load(Base64.getDecoder().decode(PanicFixture.STATE))
+        val transaction = document.document.startTransaction()
+
+        document.close()
+        document.close()
+
+        transaction.rollback()
+    }
+
+    /** a session that syncs the document of [PanicFixture], with the copy in [store] */
+    private fun syncing(store: LocalDocumentStore) = DocumentSyncSession("d", store, listener).also {
+        it.connect()
+        it.persist()
+    }
+
+    private fun DocumentSyncSession.connect() {
+        onConnected(send = {})
+        onMessage("""{"type":"initial-content","documentId":"d","epoch":"e1","documentState":"${PanicFixture.STATE}"}""")
+        assertTrue(isSyncing)
+    }
+
+    private fun DocumentSyncSession.takeBrokenMessage() {
+        val panic = assertFailsWith<RuntimeException> {
+            onMessage("""{"type":"sync-request","documentId":"d","epoch":"e1","syncMessage":"${PanicFixture.MESSAGE}"}""")
+        }
+        assertTrue(panic.isAutomergePanic(), "$panic")
+    }
+
+    private fun assertRecovers(session: DocumentSyncSession) {
+        val text = AutomergeTextDocument.load(Base64.getDecoder().decode(PanicFixture.STATE)).use { it.text }
+        session.reloadAfterPanic()
+        session.onDisconnected()
+        assertEquals(text, session.text)
+
+        session.connect()
+        assertTrue(session.onLocalTextChanged(text + "typed"))
+        session.flushSync()
+        session.onDisconnected()
+        session.persist()
+        session.close()
+        assertEquals(text + "typed", store.textOrNull("d"))
+    }
+
+    private val store = InMemoryDocumentStore()
+
+    @Test
+    fun `after a panic in the sync, the session goes on with the stored copy`() {
+        val session = syncing(store)
+
+        session.takeBrokenMessage()
+
+        assertRecovers(session)
+    }
+
+    @Test
+    fun `after a panic that broke only the document, the session goes on with the stored copy`() {
+        val session = syncing(store)
+        PanicFixture.panic(session.document())
+        assertTrue(assertFailsWith<RuntimeException> { session.flushSync() }.isAutomergePanic())
+
+        assertRecovers(session)
+    }
+
+    @Test
+    fun `a session that a panic broke can end`() {
+        val session = syncing(store)
+        session.takeBrokenMessage()
+
+        session.onDisconnected()
+        session.onDisconnected()
+        session.close()
+        session.close()
+
+        assertNull(session.text)
     }
 }

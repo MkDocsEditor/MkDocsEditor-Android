@@ -48,4 +48,15 @@ class ShutdownTest {
         assertEquals(true, manager.persistNow(), "nothing is left to write")
         assertEquals("text and more", store.textOrNull("doc-1"))
     }
+
+    @Test
+    fun `an edit between the shutdown and the end of the document is stored`() {
+        manager.shutdown()
+        manager.applyLocalEdit(manager.version!!, "text", listOf(TextSplice(4, 0, " typed late")))
+
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertNull(manager.text)
+        assertEquals("text typed late", store.textOrNull("doc-1"))
+    }
 }

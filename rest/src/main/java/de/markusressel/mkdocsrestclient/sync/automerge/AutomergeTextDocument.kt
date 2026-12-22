@@ -83,7 +83,7 @@ class AutomergeTextDocument private constructor(
             }
             return DocumentVersion(listOf(hash.orElseThrow().bytes.toHex()))
         } finally {
-            patchLog.free()
+            freeNative("a patch log", patchLog::free)
         }
     }
 
@@ -364,7 +364,14 @@ class AutomergeTextDocument private constructor(
 
     fun save(): ByteArray = document.save()
 
-    override fun close() = document.free()
+    private var closed = false
+
+    /** Frees the memory once, see [freeNative] */
+    override fun close() {
+        if (closed) return
+        closed = true
+        freeNative("a document", document::free)
+    }
 
     /**
      * automerge-java tells neither the patches nor the changes apart by actor, so this reads the actor from the header
@@ -398,7 +405,7 @@ class AutomergeTextDocument private constructor(
                 TextDiff.diff(before, after)
             }
         } finally {
-            patchLog.free()
+            freeNative("a patch log", patchLog::free)
         }
     }
 
@@ -455,7 +462,7 @@ class AutomergeTextDocument private constructor(
         fun load(bytes: ByteArray, actorId: ByteArray? = null): AutomergeTextDocument {
             val loaded = Document.load(bytes)
             val document = if (actorId != null) {
-                loaded.fork(actorId).also { loaded.free() }
+                loaded.fork(actorId).also { freeNative("a loaded document", loaded::free) }
             } else {
                 loaded
             }
@@ -497,6 +504,19 @@ class AutomergeTextDocument private constructor(
  * document is broken afterwards: every later call on it panics too. So one must never be caught and ignored.
  */
 fun Throwable.isAutomergePanic(): Boolean = this is RuntimeException && message?.startsWith("Rust panic") == true
+
+/**
+ * Frees something that Automerge keeps in native memory. That fails for what a panic broke, and for a document with an open
+ * transaction. Then the memory is lost, but whoever closes something can go on. A second try would end the process after a
+ * panic: forget the reference before, so that nobody frees it again.
+ */
+internal fun freeNative(what: String, free: () -> Unit) {
+    try {
+        free()
+    } catch (e: Exception) {
+        Timber.e(e, "Could not free the native memory of $what")
+    }
+}
 
 /**
  * Lower case hex representation of these bytes

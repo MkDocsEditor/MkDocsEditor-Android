@@ -311,7 +311,11 @@ class AutomergeDocumentSyncManager(
         gateScope.cancel()
         backgroundScope.cancel()
         // a listener may have called this from within a call of the session, which still needs the document
-        handler.post { session.close() }
+        handler.post {
+            // and may have edited it since
+            persistNow()
+            session.close()
+        }
     }
 
     private val presence = PresenceThrottle(

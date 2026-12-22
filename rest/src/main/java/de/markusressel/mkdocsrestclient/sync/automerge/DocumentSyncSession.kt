@@ -361,11 +361,13 @@ class DocumentSyncSession(
 
     /** sync state of the current connection, set once initial-content arrived */
     private var syncState: SyncState? = null
-        set(value) {
-            // native memory, see AutomergeTextDocument
-            field?.free()
-            field = value
-        }
+
+    /** The connection does not sync any more, or not with this document. Frees the native memory of the sync state. */
+    private fun endSync() {
+        val ended = syncState ?: return
+        syncState = null
+        freeNative("a sync state", ended::free)
+    }
 
     private var dirty = false
 
@@ -508,13 +510,14 @@ class DocumentSyncSession(
     /**
      * Loads the local copy again from the store, after Automerge panicked: the copy in memory is broken then, every call
      * on it panics too. Edits that were not persisted yet are lost, the server still has those it got. Call
-     * [onDisconnected] as well, the sync state belongs to the broken copy.
+     * [onDisconnected] as well, the sync ended with the broken copy.
      *
      * @throws UnreadableCopyException when the stored copy can't be read: then this session has none any more
      */
     fun reloadAfterPanic() {
-        // not closed: after a panic nothing calls the broken document again, also not to free it
+        // neither is freed: a panic leaves them locked, so that fails, and a second try would end the process
         local = null
+        syncState = null
         dirty = false
         pendingAgentChanges.clear()
         local = loadStoredCopy()
@@ -526,7 +529,7 @@ class DocumentSyncSession(
      */
     fun onDisconnected() {
         send = null
-        syncState = null
+        endSync()
         behindServer = false
         if (peers.isNotEmpty()) {
             peers.clear()
@@ -544,7 +547,7 @@ class DocumentSyncSession(
      * [onDisconnected]. Nothing else may be called afterwards; what still is finds no document.
      */
     fun close() {
-        syncState = null
+        endSync()
         val document = local?.document
         local = null
         document?.close()
@@ -750,7 +753,7 @@ class DocumentSyncSession(
         }
         // the sync state belongs to the document of the last initial-content: from here on nothing may sync with it,
         // also not when this one fails. A second one mid-connection would mix up the lineages otherwise.
-        syncState = null
+        endSync()
         behindServer = false
         initialContentStep { takeInitialContent(message) }
     }
