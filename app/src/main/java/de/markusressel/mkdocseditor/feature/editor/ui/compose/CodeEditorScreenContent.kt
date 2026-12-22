@@ -67,6 +67,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.mikepenz.iconics.compose.Image
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.lifecycle.Lifecycle
@@ -89,7 +90,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.ui.graphics.Color
 import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
 import de.markusressel.mkdocseditor.feature.uploads.ui.compose.DiscardLocalPageDialog
-import de.markusressel.mkdocseditor.feature.uploads.ui.compose.pageRefusalRes
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.refusedPageText
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.getValue
@@ -758,6 +759,13 @@ internal fun CodeEditorSackbar(
 @Composable
 private fun EditorBanners(uiState: CodeEditorViewModel.UiState, onUiEvent: (CodeEditorViewModel.UiEvent) -> Unit) {
     LocalPageBanner(uiState, onUiEvent)
+    if (uiState.hasEarlierText) {
+        EditorBanner(
+            text = stringResource(R.string.local_page_earlier_text),
+            action = stringResource(android.R.string.ok),
+            onAction = { onUiEvent(CodeEditorViewModel.UiEvent.LocalPageNoticeSeen) },
+        )
+    }
     if (uiState.isTooLargeForServer) {
         EditorBanner(
             text = stringResource(R.string.document_changes_too_large),
@@ -784,7 +792,7 @@ private fun LocalPageBanner(uiState: CodeEditorViewModel.UiState, onUiEvent: (Co
     var confirmDiscard by remember { mutableStateOf(false) }
     EditorBanner(
         text = if (deleted) stringResource(R.string.document_deleted_on_server)
-        else stringResource(R.string.local_page_refused_banner, stringResource(pageRefusalRes(uiState.refusal?.reason))),
+        else refusedPageText(LocalContext.current.resources, uiState.refusal?.reason),
         actions = listOf(
             stringResource(if (deleted) R.string.local_page_create_again else R.string.upload_retry) to
                 { onUiEvent(CodeEditorViewModel.UiEvent.RetryLocalPageClicked) },

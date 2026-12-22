@@ -155,7 +155,7 @@ import de.markusressel.mkdocseditor.feature.qr.domain.ResolveQrCodeUseCase
 import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
 import de.markusressel.mkdocseditor.feature.uploads.domain.PageMemory
 import de.markusressel.mkdocseditor.feature.uploads.ui.compose.messageRes
-import de.markusressel.mkdocseditor.feature.uploads.ui.compose.pageRefusalRes
+import de.markusressel.mkdocseditor.feature.uploads.ui.compose.refusedPageText
 import de.markusressel.mkdocseditor.feature.uploads.domain.WikiRef
 import androidx.annotation.StringRes
 import de.markusressel.mkdocsrestclient.sync.automerge.KeptText
@@ -430,6 +430,7 @@ internal class CodeEditorViewModel @Inject constructor(
                         isNotLoadable = state.notLoadable,
                         localState = state.localState,
                         refusal = state.refusal,
+                        hasEarlierText = state.hasEarlierText,
                     )
                 }
             }
@@ -568,10 +569,10 @@ internal class CodeEditorViewModel @Inject constructor(
         }
 
         launch {
-            session.connectionStatus.filterNotNull().collectLatest {
+            session.isSignedOut.collect { signedOut ->
                 val backendId = session.wiki?.backendId
                 when {
-                    backendId != null && it.isAuthenticationFailure -> showSnackbar(SnackbarData.SignedOut(backendId))
+                    backendId != null && signedOut -> showSnackbar(SnackbarData.SignedOut(backendId))
                     uiState.value.snackbar is SnackbarData.SignedOut -> dismissSnackbar()
                 }
             }
@@ -828,6 +829,14 @@ internal class CodeEditorViewModel @Inject constructor(
                     showMessage(context.getString(R.string.local_page_not_stored))
                 }
                 is UiEvent.ShareLocalPageClicked -> sharePageText()
+                is UiEvent.LocalPageNoticeSeen -> try {
+                    session.onNoticeSeen()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.e(e) { "Could not note that the notice was seen" }
+                    showMessage(context.getString(R.string.local_page_not_stored))
+                }
                 is UiEvent.DiscardLocalPageConfirmed -> try {
                     session.discardLocalPage().messageRes()?.let { showMessage(context.getString(it)) }
                 } catch (e: CancellationException) {
@@ -1007,7 +1016,7 @@ internal class CodeEditorViewModel @Inject constructor(
             return
         }
         if (state.localState == LocalPageState.Refused) {
-            showMessage(context.getString(R.string.local_page_refused_banner, context.getString(pageRefusalRes(state.refusal?.reason))))
+            showMessage(refusedPageText(context.resources, state.refusal?.reason))
             return
         }
         if (indicator == ConnectionIndicator.TooLarge) {
@@ -1016,7 +1025,9 @@ internal class CodeEditorViewModel @Inject constructor(
             session.retry()
             return
         }
-        showMessage(
+        val backendId = session.wiki?.backendId
+        if (session.isSignedOut.value && backendId != null) showSnackbar(SnackbarData.SignedOut(backendId))
+        else showMessage(
             context.getString(
                 when {
                     indicator == ConnectionIndicator.Connected -> R.string.connection_connected_info
@@ -1802,6 +1813,8 @@ internal class CodeEditorViewModel @Inject constructor(
         val localState: LocalPageState? = null,
         /** see [DocumentSession.State.refusal] */
         val refusal: PageRefusal? = null,
+        /** see [DocumentSession.State.hasEarlierText] */
+        val hasEarlierText: Boolean = false,
 
         /**
          * The page is of a wiki the user left, and only open because its text could not be written. What acts on the
@@ -1896,6 +1909,7 @@ internal class CodeEditorViewModel @Inject constructor(
         /** sends a refused page again, or creates a deleted one again */
         data object RetryLocalPageClicked : UiEvent()
         data object ShareLocalPageClicked : UiEvent()
+        data object LocalPageNoticeSeen : UiEvent()
         data object DiscardLocalPageConfirmed : UiEvent()
         data object ShowKeptTextClicked : UiEvent()
         data object DiscardKeptTextConfirmed : UiEvent()

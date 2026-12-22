@@ -11,6 +11,8 @@ import com.github.ajalt.timberkt.Timber
 import dagger.hilt.android.qualifiers.ApplicationContext
 import de.markusressel.mkdocseditor.auth.domain.AuthRepository
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.WikiScope
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedPageStore
 import de.markusressel.mkdocseditor.network.NetworkManager
 import de.markusressel.mkdocseditor.network.newValues
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
@@ -22,6 +24,8 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
@@ -82,8 +86,8 @@ internal class UnsyncedChangesScheduler(
     private val pendingUploads: PendingUploads,
     private val work: UnsyncedChangesWork,
     /**
-     * a new network, another session, or another wiki whose copies are known now: the server may be reachable now, or
-     * accept us again, and a run that waits may wait for the server selected before
+     * a new network, another session, another wiki whose copies are known now, or a page the server has again: the server
+     * may be reachable now, or accept us again, and a run that waits may wait for the server selected before
      */
     private val retriggers: Flow<Unit>,
 ) {
@@ -95,6 +99,7 @@ internal class UnsyncedChangesScheduler(
         networkManager: NetworkManager,
         authRepository: AuthRepository,
         wikiScope: WikiScope,
+        localPages: StagedPageStore,
     ) : this(
         store, pendingUploads, work,
         // not the change of the wiki itself: what waits in the new one is only known after its copies were read
@@ -102,6 +107,7 @@ internal class UnsyncedChangesScheduler(
             networkManager.defaultNetwork.newValues().map { },
             authRepository.sessionChanges.map { },
             wikiScope.copiesScanned,
+            pagesBack(localPages.changes).flowOn(Dispatchers.IO),
         ),
     )
 
@@ -122,5 +128,19 @@ internal class UnsyncedChangesScheduler(
         scope.launch {
             retriggers.collect { if (pendingUploads.current().isNotEmpty()) work.request() }
         }
+    }
+}
+
+/**
+ * Emits when a page is no longer one the server deleted. Until then its unsent text had nowhere to go, and nothing about
+ * its copy changes when the server has the page again.
+ */
+internal fun pagesBack(records: Flow<List<StagedPage>>): Flow<Unit> = flow {
+    var deleted = emptySet<String>()
+    records.collect { pages ->
+        val now = pages.filter { it.isDeletedOnServer }.mapTo(mutableSetOf()) { it.id }
+        val isBack = !now.containsAll(deleted)
+        deleted = now
+        if (isBack) emit(Unit)
     }
 }

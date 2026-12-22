@@ -1,6 +1,7 @@
 package de.markusressel.mkdocseditor.feature.uploads.ui.compose
 
 import android.text.format.DateFormat
+import android.content.res.Resources
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,13 +29,14 @@ import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocseditor.feature.uploads.domain.DiscardOutcome
 import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
+import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPages
 import de.markusressel.mkdocseditor.feature.uploads.domain.localState
 import de.markusressel.mkdocseditor.util.compose.CombinedPreview
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import java.util.Date
 
 /** What the user can do with a page or folder the server does not have, or has under another name */
-internal enum class LocalPageAction { Open, OpenOther, TryAgain, TryNow, Share, Discard, KeepBoth }
+internal enum class LocalPageAction { Open, OpenOther, TryAgain, TryNow, Share, Discard, KeepBoth, NoticeSeen }
 
 /** why the server refused a page or folder of this device, see docs/offline-resources.md section 13 in the backend */
 @StringRes
@@ -44,7 +46,14 @@ internal fun pageRefusalRes(reason: String?): Int = when (reason) {
     ReservationReason.PARENT_IS_FILE -> R.string.upload_reason_parent_is_file
     ReservationReason.FORBIDDEN -> R.string.local_page_reason_forbidden
     ReservationReason.INVALID, ReservationReason.INVALID_DOCUMENT, ReservationReason.FOREIGN_ACTOR -> R.string.upload_reason_invalid
+    LocalPages.REASON_UNREADABLE -> R.string.local_page_reason_unreadable
     else -> R.string.upload_reason_other
+}
+
+/** what the user has to know about a refused page that is open, with [pageRefusalRes] */
+internal fun refusedPageText(resources: Resources, reason: String?): String = resources.getString(pageRefusalRes(reason)).let {
+    // the server did not refuse this one
+    if (reason == LocalPages.REASON_UNREADABLE) it else resources.getString(R.string.local_page_refused_banner, it)
 }
 
 /** what the user has to know after [DiscardOutcome], null when it simply worked */
@@ -72,7 +81,7 @@ internal fun LocalPageCard(page: StagedPage, now: Long, onAction: (LocalPageActi
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(text = page.name, style = MaterialTheme.typography.titleMedium)
+            Text(text = page.shownName, style = MaterialTheme.typography.titleMedium)
             Text(
                 text = listOf(
                     page.currentPath.substringBeforeLast('/', "").ifEmpty { "/" },
@@ -86,7 +95,7 @@ internal fun LocalPageCard(page: StagedPage, now: Long, onAction: (LocalPageActi
                     TextButton(
                         modifier = Modifier.testTag("local-page-$action-${page.id}"),
                         onClick = { onAction(action) },
-                    ) { Text(actionText(action, state)) }
+                    ) { Text(actionText(action, page, state)) }
                 }
             }
         }
@@ -94,41 +103,48 @@ internal fun LocalPageCard(page: StagedPage, now: Long, onAction: (LocalPageActi
 }
 
 private fun actionsOf(page: StagedPage, state: LocalPageState?, now: Long): List<LocalPageAction> = if (state == null) {
-    listOf(LocalPageAction.Open, LocalPageAction.OpenOther, LocalPageAction.KeepBoth)
+    if (page.renamedNotice) listOf(LocalPageAction.Open, LocalPageAction.OpenOther, LocalPageAction.KeepBoth)
+    else listOf(LocalPageAction.Open, LocalPageAction.NoticeSeen)
 } else {
     listOfNotNull(
         LocalPageAction.Open.takeIf { page.isPage },
         LocalPageAction.Share.takeIf { page.isPage && state != LocalPageState.Waiting },
         LocalPageAction.Discard,
         LocalPageAction.TryAgain.takeIf { state != LocalPageState.Waiting },
+        LocalPageAction.NoticeSeen.takeIf { page.earlierTextNotice },
         LocalPageAction.TryNow.takeIf { state == LocalPageState.Waiting && page.retryAt > now },
     )
 }
 
 @Composable
-private fun actionText(action: LocalPageAction, state: LocalPageState?): String = stringResource(
+private fun actionText(action: LocalPageAction, page: StagedPage, state: LocalPageState?): String = stringResource(
     when (action) {
-        LocalPageAction.Open -> if (state == null) R.string.local_page_open_mine else R.string.local_page_open
+        LocalPageAction.Open -> if (state == null && page.renamedNotice) R.string.local_page_open_mine else R.string.local_page_open
         LocalPageAction.OpenOther -> R.string.local_page_open_other
         LocalPageAction.TryAgain -> if (state == LocalPageState.Deleted) R.string.local_page_create_again else R.string.upload_retry
         LocalPageAction.TryNow -> R.string.uploads_try_now
         LocalPageAction.Share -> R.string.local_page_share
         LocalPageAction.Discard -> R.string.upload_discard
         LocalPageAction.KeepBoth -> R.string.local_page_keep_both
+        LocalPageAction.NoticeSeen -> android.R.string.ok
     }
 )
 
 @Composable
 private fun localPageText(page: StagedPage, state: LocalPageState?, now: Long): String {
     val context = LocalContext.current
-    return when (state) {
-        null -> stringResource(R.string.local_page_renamed, page.path.substringAfterLast('/').removeSuffix(".md"), page.name)
+    val earlierText = if (page.earlierTextNotice) stringResource(R.string.local_page_earlier_text) else null
+    val stands = when (state) {
+        null ->
+            if (page.renamedNotice) stringResource(R.string.local_page_renamed, page.path.substringAfterLast('/').removeSuffix(".md"), page.name)
+            else null
         LocalPageState.Refused -> stringResource(pageRefusalRes(page.reason))
         LocalPageState.Deleted -> stringResource(R.string.local_page_deleted)
         LocalPageState.Waiting ->
             if (page.retryAt > now) stringResource(R.string.uploads_state_error, DateFormat.getTimeFormat(context).format(Date(page.retryAt)))
             else stringResource(R.string.uploads_state_staged)
     }
+    return listOfNotNull(stands, earlierText).joinToString("\n")
 }
 
 /** @param contents how many pages and folders go with a folder */

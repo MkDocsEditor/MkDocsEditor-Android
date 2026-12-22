@@ -17,6 +17,7 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocseditor.feature.uploads.domain.OwnLocalPages
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import java.util.Date
 import javax.inject.Inject
@@ -56,6 +57,8 @@ internal class AndroidDocumentSessionEnvironment @Inject constructor(
         override val localPages = ownLocalPages.of(bound)
 
         override fun isSignedIn() = authorization.isSignedIn
+
+        override val loginRequired = authRepository.loginRequired.map { backendId in it }.distinctUntilChanged()
 
         override fun onUnauthenticated() = authorization.onRefused()
 

@@ -48,6 +48,10 @@ internal enum class PageState(val value: String) {
  * @param finalId another id than [id] only for a folder the server had already
  * @param adoption what the server answered about the text of a page
  * @param renamedNotice the server gave it another name, and the user has not seen that yet
+ * @param earlierTextNotice it went on with an earlier text because its copy could not be read, and the user has not seen that yet
+ * @param createdHere false for a page of the server that was deleted there: it never registers under its id
+ * @param title the name the server showed for the page before it deleted it, null for one it never had
+ * @param doneAt when the server last said that it has the page, or that it deleted it. An older tree changes nothing.
  * @param settled the tree of the server decides about it from now on
  * @param formerIds earlier ids of the page: the server refused them for good, so it got a new one
  */
@@ -64,6 +68,9 @@ internal data class StagedPage(
     val finalId: String? = null,
     val adoption: PageAdoption? = null,
     val renamedNotice: Boolean = false,
+    val earlierTextNotice: Boolean = false,
+    val createdHere: Boolean = true,
+    val title: String? = null,
     val settled: Boolean = false,
     val formerIds: List<String> = emptyList(),
     val failures: Int = 0,
@@ -82,6 +89,9 @@ internal data class StagedPage(
     /** the file name without `.md`, or the name of the folder */
     val name: String get() = currentPath.substringAfterLast('/').let { if (isPage) it.removeSuffix(".md") else it }
 
+    /** what the user knows it by */
+    val shownName: String get() = title?.takeIf { it.isNotBlank() } ?: name
+
     /**
      * The server refuses this id for good, whoever asks: the page registers again under a new one, on its own. The page
      * was never on the server under this id, or belongs to someone else there.
@@ -90,6 +100,8 @@ internal data class StagedPage(
 
     /** the user has to act: try again, or give it up */
     val needsUser: Boolean get() = state == PageState.Rejected && !needsNewId
+
+    val hasNotice: Boolean get() = renamedNotice || earlierTextNotice
 
     /** false for one that the user gave up */
     val isKnown: Boolean get() = state != PageState.Discarded
@@ -121,7 +133,7 @@ internal data class StagedPage(
      * Nothing needs the record any more: the tree has the page, and nothing names it by an earlier id. The copy of a page
      * needs it until it has the lineage of [adoption].
      */
-    fun isObsolete(now: Long): Boolean = state == PageState.Done && settled && !renamedNotice &&
+    fun isObsolete(now: Long): Boolean = state == PageState.Done && settled && !hasNotice &&
         ((formerIds.isEmpty() && currentId == id) || now - doneAt > FORMER_ID_AGE_MS)
 
     companion object {
@@ -172,6 +184,7 @@ internal class StagedPageStore(private val persistence: StagedPagePersistenceMan
         owner = UploadOwner(origin, account),
         kind = PageKind.of(type),
         path = path,
+        title = title,
         state = PageState.of(state),
         reason = reason,
         message = message,
@@ -180,6 +193,8 @@ internal class StagedPageStore(private val persistence: StagedPagePersistenceMan
         finalId = finalId,
         adoption = epoch?.let { PageAdoption(it, readStrings(headsJson)) },
         renamedNotice = renamedNotice,
+        earlierTextNotice = earlierTextNotice,
+        createdHere = createdHere,
         settled = settled,
         formerIds = readStrings(formerIdsJson),
         failures = failures,
@@ -201,6 +216,7 @@ internal class StagedPageStore(private val persistence: StagedPagePersistenceMan
         it.account = owner.account
         it.type = kind.value
         it.path = path
+        it.title = title
         it.state = state.value
         it.reason = reason
         it.message = message
@@ -210,6 +226,8 @@ internal class StagedPageStore(private val persistence: StagedPagePersistenceMan
         it.epoch = adoption?.epoch
         it.headsJson = adoption?.let { answer -> stringsAdapter.toJson(answer.heads) }
         it.renamedNotice = renamedNotice
+        it.earlierTextNotice = earlierTextNotice
+        it.createdHere = createdHere
         it.settled = settled
         it.formerIdsJson = stringsAdapter.toJson(formerIds)
         it.failures = failures

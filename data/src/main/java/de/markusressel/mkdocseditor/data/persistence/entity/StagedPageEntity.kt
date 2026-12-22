@@ -23,6 +23,8 @@ data class StagedPageEntity(
     var type: String = "",
     /** the intended path relative to the docs folder, of a page with `.md` */
     var path: String = "",
+    /** the name the server showed for a page it deleted */
+    var title: String? = null,
     /** `staged`, `done`, `rejected` or `discarded` */
     @Index var state: String = "",
     /** why the server refused it, see docs/offline-resources.md section 13 */
@@ -39,6 +41,10 @@ data class StagedPageEntity(
     var headsJson: String? = null,
     /** the server changed the name because it was taken; true until the user has seen it */
     var renamedNotice: Boolean = false,
+    /** the page went on with an earlier text because its copy could not be read; true until the user has seen it */
+    var earlierTextNotice: Boolean = false,
+    /** false for a page of the server that was deleted there while this device still needed it */
+    var createdHere: Boolean = true,
     /** a tree that was read after [doneAt] arrived: from then on the tree decides about the page */
     var settled: Boolean = false,
     /** earlier ids of the page, as a JSON array: it got a new one because the server refused the old one for good */

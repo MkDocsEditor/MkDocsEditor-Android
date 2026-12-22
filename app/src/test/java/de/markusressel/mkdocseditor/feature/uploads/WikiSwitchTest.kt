@@ -13,6 +13,7 @@ import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import androidx.work.testing.TestListenableWorkerBuilder
 import com.github.kittinunf.result.Result
+import com.squareup.moshi.Moshi
 import de.markusressel.kutepreferences.core.persistence.DefaultKutePreferenceDataProvider
 import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.auth.FakeAuthApi
@@ -30,6 +31,7 @@ import de.markusressel.mkdocseditor.data.persistence.QueuedDeletePersistenceMana
 import de.markusressel.mkdocseditor.data.persistence.ReplaceNoticePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.ResourcePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.SectionPersistenceManager
+import de.markusressel.mkdocseditor.data.persistence.StagedPagePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.entity.MyObjectBox
 import de.markusressel.mkdocseditor.data.persistence.entity.SectionEntity
@@ -63,6 +65,7 @@ import de.markusressel.mkdocseditor.feature.dashboard.ui.DashboardViewModel
 import de.markusressel.mkdocseditor.feature.editor.domain.EditorResources
 import de.markusressel.mkdocseditor.feature.editor.domain.ExternalLinkOpener
 import de.markusressel.mkdocseditor.feature.editor.domain.GetDocumentUseCase
+import de.markusressel.mkdocseditor.feature.editor.domain.OpenDocuments
 import de.markusressel.mkdocseditor.feature.editor.domain.PreviewFileCache
 import de.markusressel.mkdocseditor.feature.editor.domain.SyncedDocumentFactory
 import de.markusressel.mkdocseditor.feature.editor.domain.UploadSource
@@ -88,6 +91,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteState
 import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceTarget
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedPageStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.di.UploadsModule
@@ -96,6 +100,7 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocseditor.feature.uploads.domain.LinkSource
 import de.markusressel.mkdocseditor.feature.uploads.domain.ObserveUploadsBadgeUseCase
 import de.markusressel.mkdocseditor.feature.uploads.domain.OtherAccountsFiles
+import de.markusressel.mkdocseditor.feature.uploads.domain.OwnLocalPages
 import de.markusressel.mkdocseditor.feature.uploads.domain.OwnStagedFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingRegistrations
@@ -154,6 +159,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.automerge.Document
@@ -166,6 +173,7 @@ import org.junit.runner.RunWith
 import org.mobilenativefoundation.store.store5.impl.extensions.fresh
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import timber.log.Timber
 
 /**
  * The user selects another wiki, or another account, while deletes and uploads are on their way: with the databases and
@@ -528,6 +536,95 @@ class WikiSwitchTest {
         // folders have no copy, so they count by their records
         val waiting = scope.waitingForSync(wiki.id, annas.owner.origin, "anna")
         assertEquals(1 to 1, waiting.pages to waiting.files)
+    }
+
+    private fun ownLocalPages(work: CoroutineScope) = OwnLocalPages(
+        records(), UploadOwners(GetCurrentBackendConfigUseCase(BackendManager(configs)), authRepository, scope), wikis,
+        PendingRegistrations({ null }, work, device = { null }),
+        StagedFilesScheduler(
+            store = current().uploads.store, owner = { null },
+            work = object : UploadWork {
+                override suspend fun request() = Unit
+                override fun ensure() = Unit
+                override fun requestAfter(delayMs: Long) = Unit
+                override suspend fun endRun(id: UUID) = false
+            },
+            resetGate = {}, retriggers = emptyFlow(), reservationsChanged = emptyFlow(), listReservations = { Result.success(emptyList()) },
+        ),
+        OpenDocuments(), scope.documents,
+    )
+
+    /** the records of the selected wiki */
+    private fun records() = StagedPageStore(StagedPagePersistenceManager(scope.database), Moshi.Builder().build())
+
+    /** the app ended after the user gave a page up and before its copy was gone */
+    private fun givenUpHalfway(): Pair<BoundWiki, String> {
+        val wiki = current()
+        val page = wiki.localPages.create(PageKind.Page, "page", "root")
+        records().update(page) { it.copy(state = PageState.Discarded) }
+        return wiki to page
+    }
+
+    @Test
+    fun `the start finishes what was interrupted, also in a wiki selected later`() {
+        storeTrees()
+        configs.selectBackendConfig(wikiB)
+        val (b, pageInB) = givenUpHalfway()
+        configs.selectBackendConfig(wikiA)
+        val (a, pageInA) = givenUpHalfway()
+        val job = CoroutineScope(Dispatchers.IO + Job())
+        try {
+            ownLocalPages(job).start(job)
+            awaitOnMain("the copy in A") { !a.documents.contains(pageInA) }
+            assertTrue(b.documents.contains(pageInB))
+
+            configs.selectBackendConfig(wikiB)
+            awaitOnMain("the copy in B") { !b.documents.contains(pageInB) }
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun `a page that could not get its new id gets it with a later try`() {
+        storeTrees()
+        val wiki = current()
+        val page = wiki.localPages.create(PageKind.Page, "page", "root")
+        wiki.localPages.reject(page, ReservationReason.ID_EXISTS, null)
+        // a directory in the place of the copy: it is there, and can't be read
+        val copy = context.filesDir.walkTopDown().first { it.name == "$page.json" }
+        val aside = File(context.filesDir, "aside")
+        assertTrue(copy.renameTo(aside) && copy.mkdir())
+        val failures = CopyOnWriteArrayList<String>()
+        val log = object : Timber.Tree() {
+            override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
+                if (message.startsWith("Could not give")) failures += message
+            }
+        }
+        Timber.plant(log)
+        val time = TestCoroutineScheduler()
+        val job = CoroutineScope(StandardTestDispatcher(time) + Job())
+        try {
+            ownLocalPages(job).start(job)
+            awaitOnMain("the first try") {
+                time.runCurrent()
+                failures.isNotEmpty()
+            }
+            assertTrue(copy.delete() && aside.renameTo(copy))
+            // the next try only comes with its time
+            assertNotNull(wiki.localPages.get(page))
+
+            awaitOnMain("the next try") {
+                time.advanceTimeBy(30_001)
+                wiki.localPages.get(page) == null
+            }
+
+            assertEquals(1, failures.size)
+            assertEquals(1, wiki.localPages.all().size)
+        } finally {
+            Timber.uproot(log)
+            job.cancel()
+        }
     }
 
     /** the tree of a server with nothing but its root */

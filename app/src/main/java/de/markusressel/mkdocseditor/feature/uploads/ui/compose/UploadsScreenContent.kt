@@ -146,7 +146,7 @@ internal fun UploadsScreenContent(
     }
     pages.firstOrNull { it.id == confirmDiscardPage }?.let { page ->
         DiscardLocalPageDialog(
-            name = page.name,
+            name = page.shownName,
             isPage = page.isPage,
             contents = pages.count { it.id != page.id && it.path.startsWith(page.path + "/") },
             onConfirm = {

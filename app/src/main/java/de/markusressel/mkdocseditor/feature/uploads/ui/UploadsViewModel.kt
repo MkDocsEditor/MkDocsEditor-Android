@@ -182,7 +182,7 @@ internal class UploadsViewModel(
                     LocalPageAction.TryAgain, LocalPageAction.TryNow -> actions.retry(page.id)
                     LocalPageAction.Share -> actions.share(page)
                     LocalPageAction.Discard -> actions.discard(page.id).messageRes()?.let(::send)
-                    LocalPageAction.KeepBoth -> actions.onNoticeSeen(page.id)
+                    LocalPageAction.KeepBoth, LocalPageAction.NoticeSeen -> actions.onNoticeSeen(page.id)
                 }
             } catch (e: CancellationException) {
                 throw e

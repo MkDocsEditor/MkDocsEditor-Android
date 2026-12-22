@@ -50,11 +50,11 @@ internal fun StagedPage.localState(): LocalPageState? = when {
     else -> LocalPageState.Waiting
 }
 
-/** the user has to act, or should know that the server gave the page another name */
+/** the user has to act, or should know what happened to the page */
 internal val StagedPage.needsAttention: Boolean
-    get() = renamedNotice || localState().let { it == LocalPageState.Refused || it == LocalPageState.Deleted }
+    get() = hasNotice || localState().let { it == LocalPageState.Refused || it == LocalPageState.Deleted }
 
-internal val StagedPage.showsOnUploads: Boolean get() = localState() != null || renamedNotice
+internal val StagedPage.showsOnUploads: Boolean get() = localState() != null || hasNotice
 
 /** What an editor needs to know of its page while the server does not have it, see [LocalPages] */
 internal interface LocalPageRecords {
@@ -87,6 +87,12 @@ internal interface LocalPageRecords {
     suspend fun createAgain(id: String, text: String)
 
     suspend fun discard(id: String): DiscardOutcome
+
+    /** whether the user gave the page up, see [LocalPages.isDiscarded] */
+    suspend fun isDiscarded(id: String): Boolean
+
+    /** the user saw what happened to the page */
+    suspend fun onNoticeSeen(id: String)
 
     /** the page was given up while it was open, see [LocalPages.dropDiscarded] */
     suspend fun dropDiscarded(id: String)
@@ -151,6 +157,10 @@ internal class OwnLocalPages @Inject constructor(
         }
 
         override suspend fun discard(id: String) = discard(wiki, id)
+
+        override suspend fun isDiscarded(id: String) = withContext(Dispatchers.IO) { local.isDiscarded(id) }
+
+        override suspend fun onNoticeSeen(id: String) = withContext(Dispatchers.IO) { local.onNoticeSeen(id) }
 
         override suspend fun dropDiscarded(id: String) = withContext(NonCancellable + Dispatchers.IO) { local.dropDiscarded(id) }
     }

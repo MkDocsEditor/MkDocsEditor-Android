@@ -834,7 +834,7 @@
     },
     {
       "id": "13:406527057450195827",
-      "lastPropertyId": "22:5358783858077129996",
+      "lastPropertyId": "25:6830419469498114498",
       "name": "StagedPageEntity",
       "properties": [
         {
@@ -950,6 +950,21 @@
           "id": "22:5358783858077129996",
           "name": "createdAt",
           "type": 6
+        },
+        {
+          "id": "23:635518892952108067",
+          "name": "earlierTextNotice",
+          "type": 1
+        },
+        {
+          "id": "24:6690285159207464662",
+          "name": "createdHere",
+          "type": 1
+        },
+        {
+          "id": "25:6830419469498114498",
+          "name": "title",
+          "type": 9
         }
       ],
       "relations": []

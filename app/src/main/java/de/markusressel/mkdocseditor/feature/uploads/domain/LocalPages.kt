@@ -30,11 +30,14 @@ import java.util.Base64
 import java.util.Date
 import java.util.UUID
 import java.util.WeakHashMap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
-import kotlinx.coroutines.flow.first
 
 /** Placeholder of a folder that is not on the server and was not created here either, see [LocalPages.syncRows] */
 private const val MISSING_FOLDER_PREFIX = "missing:"
@@ -113,9 +116,12 @@ internal class LocalPages(
     private fun folderAt(path: String): SectionEntity? =
         path.split('/').fold(pages.sections.findById(ROOT_SECTION_ID)) { folder, name -> folder?.subsections?.firstOrNull { it.name == name } }
 
-    /** waits for what the server answered to the registration of a page */
+    /** waits for what the server answered to the registration of a page. The record can end before anyone looked at it. */
     suspend fun awaitAdoption(id: String): PageAdoption =
-        observe(id).mapNotNull { page -> page?.takeIf { it.state == PageState.Done }?.adoption }.first()
+        observe(id).filter { it == null || it.state == PageState.Done }.mapNotNull { it?.adoption ?: adoptionInCopy(id) }.flowOn(Dispatchers.IO).first()
+
+    private fun adoptionInCopy(id: String): PageAdoption? =
+        load(id)?.takeUnless { it.isUnregistered }?.let { PageAdoption(it.epoch, it.serverHeads) }
 
     // --- creating
 
@@ -169,12 +175,12 @@ internal class LocalPages(
                 }
                 collect(root)
                 // while their folders are still stored
-                val gone = before.filter { it.id !in treeIds }.associate { it.id to StagedPage.pathIn(pathOf(it.parentSection.target), it.name, PageKind.Page) }
+                val gone = before.filter { it.id !in treeIds }.associate { it.id to it.asGone() }
                 shared.gonePages += gone
                 pages.sections.standardOperation().all.filter { !it.local && it.id !in treeIds }.forEach { shared.goneFolders[it.id] = pathOf(it) }
                 pages.sections.insertOrUpdateRoot(root) {
-                    settle(treeIds, requestedAt)
-                    keepLostPages(treeIds, gone)
+                    settle(treeIds, gone, requestedAt)
+                    keepLostPages(treeIds, gone, requestedAt)
                     addRows()
                 }
             }
@@ -182,18 +188,20 @@ internal class LocalPages(
     }
 
     /** the tree of the server is newer than what is known about these */
-    private fun settle(treeIds: Set<String>, requestedAt: Long) = all().forEach { page ->
+    private fun settle(treeIds: Set<String>, gone: Map<String, GonePage>, requestedAt: Long) = all().forEach { page ->
         val listed = page.currentId in treeIds
         when {
             // it is back: restored on the server, or a tree without it was wrong
-            page.isDeletedOnServer && listed ->
-                if (page.isPage && lacksAnswer(page.id)) registerAgain(page.id)
+            page.isDeletedOnServer -> if (listed && page.doneAt <= requestedAt) {
+                // one that was on the server before goes on like any other page there, also with its unsent text
+                if (page.createdHere && isUnregistered(page.id)) registerAgain(page.id)
                 else records.update(page.id) { it.copy(state = PageState.Done, reason = null, message = null, settled = true, doneAt = clock()) }
+            }
             page.state != PageState.Done || page.settled -> Unit
             listed || !page.isPage -> if (listed || page.doneAt < requestedAt) records.update(page.id) { it.copy(settled = true) }
             page.doneAt < requestedAt -> {
                 val unsent = hasUnsentText(page.id)
-                records.update(page.id) { if (unsent) it.deletedOnServer(it.currentPath) else it.copy(settled = true) }
+                records.update(page.id) { if (unsent) it.deletedOnServer(it.currentPath, gone[page.id]?.title, requestedAt) else it.copy(settled = true) }
             }
         }
     }
@@ -203,15 +211,18 @@ internal class LocalPages(
         records.update(id) { it.retried().copy(sent = true, adoption = null, settled = false) }
     }
 
-    private fun StagedPage.deletedOnServer(path: String) =
-        rejected(ReservationReason.PAGE_DELETED).copy(path = path, finalPath = null, adoption = null, settled = false)
+    private fun DocumentEntity.asGone() = GonePage(StagedPage.pathIn(pathOf(parentSection.target), name, PageKind.Page), title)
+
+    /** @param at when the server said so */
+    private fun StagedPage.deletedOnServer(path: String, title: String?, at: Long) =
+        rejected(ReservationReason.PAGE_DELETED).copy(path = path, title = title ?: this.title, finalPath = null, adoption = null, settled = false, doneAt = at)
 
     /**
      * Pages the server does not have any more, while this device has text of them that never arrived there
      *
-     * @param gone the pages the last tree still had, with their paths
+     * @param gone the pages the last tree still had
      */
-    private fun keepLostPages(treeIds: Set<String>, gone: Map<String, String>) {
+    private fun keepLostPages(treeIds: Set<String>, gone: Map<String, GonePage>, requestedAt: Long) {
         val candidates = gone.keys + copies.unsyncedIds.value + copies.keptTextIds.value
         if (candidates.isEmpty()) return
         val known = (all() + records.discarded(owner.origin)).flatMapTo(mutableSetOf()) { it.formerIds + it.id + it.currentId }
@@ -219,15 +230,17 @@ internal class LocalPages(
             val copy = load(id)
             // a copy that does not name its server can be one of another
             if (copy?.origin != owner.origin || !hasUnsentText(id, copy)) return@forEach
-            keepLostPage(id, gone[id], readableTextOf(id).orEmpty())
+            keepLostPage(id, gone[id], readableTextOf(id).orEmpty(), requestedAt)
         }
     }
 
-    /** @param path null when no tree of this device had the page any more: then its title names it */
-    private fun keepLostPage(id: String, path: String?, text: String) {
-        val page = StagedPage(id = id, owner = ownerNow, kind = PageKind.Page, path = path ?: recoveredPath(text), createdAt = clock())
+    /** @param gone null when no tree of this device had the page any more: then the title in its text names it */
+    private fun keepLostPage(id: String, gone: GonePage?, text: String, at: Long) {
+        val page = StagedPage(
+            id = id, owner = ownerNow, kind = PageKind.Page, path = gone?.path ?: recoveredPath(text), createdHere = false, createdAt = clock(),
+        )
         Timber.w { "The server no longer has ${page.path}, its text stays on this device" }
-        records.put(page.deletedOnServer(page.path))
+        records.put(page.deletedOnServer(page.path, gone?.title, at))
         pages.contents.insertOrUpdate(documentId = id, text = text)
     }
 
@@ -241,17 +254,17 @@ internal class LocalPages(
     fun onDeletedOnServer(id: String, text: String? = null, always: Boolean = false) {
         synchronized(lock) {
             val known = get(id)
+            val row = pages.documents.findById(id)
+            // a tree that came first took the row away
+            val gone = row?.asGone() ?: shared.gonePages[id]
             val readByUser = text != null && id !in shared.deletedHere
             if (!always && !readByUser && !hasUnsentText(id)) return
             records.inTransaction {
                 if (known != null) {
-                    records.update(id) { it.deletedOnServer(it.currentPath) }
+                    records.update(id) { it.deletedOnServer(it.currentPath, gone?.title, clock()) }
                 } else {
-                    val row = pages.documents.findById(id)
+                    keepLostPage(id, gone, text ?: readableTextOf(id).orEmpty(), clock())
                     // the tree of the server still has the row, but its last word is that the page is gone
-                    // a tree that came first took the row away
-                    val path = row?.let { StagedPage.pathIn(pathOf(it.parentSection.target), it.name, PageKind.Page) } ?: shared.gonePages[id]
-                    keepLostPage(id, path, text ?: readableTextOf(id).orEmpty())
                     row?.let { pages.documents.standardOperation().remove(it) }
                 }
                 syncRows()
@@ -325,7 +338,7 @@ internal class LocalPages(
                     name = page.name,
                     filesize = text.toByteArray().size.toLong(),
                     modtime = Date(maxOf(page.createdAt, page.doneAt)),
-                    title = metaTitle ?: PageTemplate.titleOf(page.currentPath),
+                    title = metaTitle ?: page.title ?: PageTemplate.titleOf(page.currentPath),
                     metaTitle = metaTitle,
                     local = true,
                 ),
@@ -395,10 +408,13 @@ internal class LocalPages(
         } catch (e: Exception) {
             Timber.e(e) { "Could not read the copy of the new page ${page.path}" }
             // it can work again in a moment. Otherwise it goes on with the stored text, as a new page: only the one who
-            // has it open, or nobody, can replace its copy, see [renew]
-            if (countUnreadable(page.id)) reject(page.id, ReservationReason.ID_EXISTS, null) else failed(page.id)
+            // has it open, or nobody, can replace its copy, see [renew]. The server may have it already: then it could
+            // be there twice, and only the user can tell
+            val reason = if (get(page.id)?.sent == true) REASON_UNREADABLE else ReservationReason.ID_EXISTS
+            if (countUnreadable(page.id)) reject(page.id, reason, null) else failed(page.id)
             return null
         }
+        wasReadable(page.id)
         return item.takeIf { records.update(page.id) { it.copy(sent = true) } != null }
     }
 
@@ -508,7 +524,7 @@ internal class LocalPages(
 
     /** Writes the answer of the server into the copy. An open session gets it through [awaitAdoption] as well. */
     private fun adopt(page: StagedPage) {
-        val adoption = page.adoption ?: return registerAgain(page.id)
+        val adoption = page.adoption ?: return if (isUnregistered(page.id)) registerAgain(page.id) else Unit
         try {
             copies.adopt(page.id, adoption)
         } catch (e: Exception) {
@@ -536,11 +552,18 @@ internal class LocalPages(
 
     /** The user tries a refused page or folder again, or creates a deleted page again */
     fun retry(id: String) {
-        records.update(id) { page -> if (page.isPage && page.reason in NEEDS_FRESH_COPY) page.copy(reason = ReservationReason.ID_EXISTS) else page.retried() }
+        val readable = get(id)?.reason == REASON_UNREADABLE && isReadable(id)
+        records.update(id) { page ->
+            when {
+                readable -> page.retried().copy(sent = true)
+                page.isPage && page.reason in NEEDS_FRESH_COPY -> page.copy(reason = ReservationReason.ID_EXISTS)
+                else -> page.retried()
+            }
+        }
     }
 
     fun onNoticeSeen(id: String) {
-        records.update(id) { it.copy(renamedNotice = false) }
+        records.update(id) { it.copy(renamedNotice = false, earlierTextNotice = false) }
     }
 
     /**
@@ -559,7 +582,7 @@ internal class LocalPages(
                 ?: return currentIdOf(id).also { if (it != id && typed != null) takeText(it, typed) }
             val id2 = newId()
             val new = StagedPage(
-                id = id2, owner = old.owner, kind = old.kind, path = old.currentPath, formerIds = old.formerIds + old.id, createdAt = old.createdAt,
+                id = id2, owner = old.owner, kind = old.kind, path = old.currentPath, title = old.title, formerIds = old.formerIds + old.id, createdAt = old.createdAt,
             )
             if (!old.isPage) {
                 records.inTransaction {
@@ -569,11 +592,12 @@ internal class LocalPages(
                 }
                 return id2
             }
-            val text = textForNewId(old)
+            val readable = readableTextForNewId(old)
+            val text = readable ?: storedTextOf(old).withLineFeeds()
             val copy = newStoredPage(id2, text, owner.origin)
             records.inTransaction {
                 records.remove(old.id)
-                records.put(new)
+                records.put(new.copy(earlierTextNotice = old.earlierTextNotice || (readable == null && copies.contains(id))))
                 pages.contents.insertOrUpdate(documentId = id2, text = text)
                 pages.contents.remove(id)
                 pages.moveLayout(id, id2)
@@ -582,20 +606,20 @@ internal class LocalPages(
             }
             copies.save(id2, copy)
             dropFormer(id, id2)
-            shared.unreadable -= id
+            wasReadable(id)
             return id2
         }
     }
 
-    private fun textForNewId(page: StagedPage): String {
-        val stored by lazy { storedTextOf(page).withLineFeeds() }
-        if (!copies.contains(page.id)) return stored
+    /** @return null when there is no copy, or one that stays unreadable: then the stored text has to do */
+    private fun readableTextForNewId(page: StagedPage): String? {
+        if (!copies.contains(page.id)) return null
         return try {
             textOf(readCopy(page.id)).withLineFeeds()
         } catch (e: Exception) {
             if (!countUnreadable(page.id)) throw e
             Timber.e(e) { "The copy of ${page.path} stays unreadable, it goes on with the stored text" }
-            stored
+            null
         }
     }
 
@@ -606,7 +630,12 @@ internal class LocalPages(
         pages.contents.insertOrUpdate(documentId = id, text = text)
     }
 
-    /** @return true when the copy could not be read several times, so it will not work the next time either */
+    /** only failures in a row count */
+    private fun wasReadable(id: String) {
+        synchronized(lock) { shared.unreadable -= id }
+    }
+
+    /** @return true when the copy could not be read several times in a row, so it will not work the next time either */
     private fun countUnreadable(id: String): Boolean = synchronized(lock) {
         val times = (shared.unreadable[id] ?: 0) + 1
         shared.unreadable[id] = times
@@ -631,15 +660,14 @@ internal class LocalPages(
 
     private fun dropCopy(id: String) {
         // a page that was on the server can come back there with its id: its copy goes to the backups, like one that can't be read
-        if (copies.contains(id) && !isReadableNewPage(id)) copies.keepAside(id) else copies.discard(id)
+        if (copies.contains(id) && !(isUnregistered(id) && isReadable(id))) copies.keepAside(id) else copies.discard(id)
     }
 
-    private fun isReadableNewPage(id: String): Boolean = try {
-        val copy = readCopy(id)
-        textOf(copy)
-        copy.isUnregistered
+    private fun isReadable(id: String): Boolean = try {
+        textOf(readCopy(id))
+        true
     } catch (e: Exception) {
-        Timber.w(e) { "The copy of $id can't be read, so it is kept" }
+        Timber.w(e) { "The copy of $id can't be read" }
         false
     }
 
@@ -656,6 +684,8 @@ internal class LocalPages(
                 val page = get(id) ?: return@inTransaction emptyList()
                 val given = listOf(page) + if (page.isPage) emptyList() else contentsOf(page)
                 if (given.any { it.state == PageState.Done || (it.state == PageState.Staged && it.sent) }) return@inTransaction null
+                // before the records go: an editor that sees it asks at once
+                shared.givenUp += given.map { it.id }
                 given.forEach { records.update(it.id) { page -> page.copy(state = PageState.Discarded) } }
                 given.filter { it.isPage }.forEach { pages.contents.remove(it.id) }
                 syncRows()
@@ -680,11 +710,19 @@ internal class LocalPages(
         }
     }
 
+    /**
+     * Whether the user gave the page up. That its record is gone says nothing: it also ends when the server has the page,
+     * and then the server decides about it.
+     */
+    fun isDiscarded(id: String): Boolean = synchronized(lock) {
+        (id in shared.givenUp || records.discarded(owner.origin).any { it.id == id }) &&
+            records.get(id) == null && pages.documents.findById(id)?.local != false
+    }
+
     /** An editor had the page open when it was given up, and wrote its copy once more when it closed */
     fun dropDiscarded(id: String) {
         synchronized(lock) {
-            // whoever has it now: only a page that no record knows is given up
-            if (records.get(id) != null || records.ofOrigin(owner.origin).any { id in it.formerIds }) return
+            if (!isDiscarded(id)) return
             dropCopy(id)
             copies.discardKeptTexts(id)
             pages.contents.remove(id)
@@ -714,7 +752,7 @@ internal class LocalPages(
             all().forEach { page ->
                 try {
                     if (page.isPage) repairPage(page)
-                    if (get(page.id)?.isObsolete(clock()) == true && !(page.isPage && lacksAnswer(page.id))) records.remove(page.id)
+                    if (get(page.id)?.isObsolete(clock()) == true && !lacksAnswer(page)) records.remove(page.id)
                 } catch (e: Exception) {
                     Timber.e(e) { "Could not finish what was interrupted for ${page.path}" }
                 }
@@ -723,13 +761,18 @@ internal class LocalPages(
     }
 
     private fun repairPage(page: StagedPage) {
-        if (page.state != PageState.Done && !copies.contains(page.id)) rebuildCopy(page)
-        if (page.state == PageState.Done && lacksAnswer(page.id)) adopt(page)
+        // one the server deleted never registers under its id again, and one that gets a new id takes the stored text along
+        val needsCopy = page.state != PageState.Done && !page.isDeletedOnServer && !page.needsNewId
+        if (needsCopy && !copies.contains(page.id)) rebuildCopy(page)
+        if (page.state == PageState.Done && lacksAnswer(page)) adopt(page)
         page.formerIds.filter { copies.contains(it) || it in copies.keptTextIds.value }.forEach { dropFormer(it, page.id) }
     }
 
     /** whether the copy still waits for the lineage the server started. One that can't be read may. */
-    private fun lacksAnswer(id: String): Boolean = load(id)?.isUnregistered ?: copies.contains(id)
+    private fun lacksAnswer(page: StagedPage): Boolean =
+        page.isPage && page.createdHere && (load(page.id)?.isUnregistered ?: copies.contains(page.id))
+
+    private fun isUnregistered(id: String): Boolean = load(id)?.isUnregistered == true
 
     private fun rebuildCopy(page: StagedPage): StoredDocument {
         Timber.w { "The copy of the new page ${page.path} is missing, it starts again from the stored text" }
@@ -768,12 +811,16 @@ internal class LocalPages(
     } ?: pages.contents.findByDocumentId(id)?.text
 
     companion object {
+        /** set by this app: the copy of a page can't be read, and the server may have the page already */
+        const val REASON_UNREADABLE = "copy-unreadable"
+
         /**
          * the server never takes the id of a deleted page again, and refuses this history of the page for good. A new id
          * comes with a new copy made from the text, see [renew]
          */
         private val NEEDS_FRESH_COPY = setOf(
             ReservationReason.PAGE_DELETED, ReservationReason.INVALID_DOCUMENT, ReservationReason.FOREIGN_ACTOR, ReservationReason.TOO_LARGE,
+            REASON_UNREADABLE,
         )
 
         /** the server takes no larger pages, see docs/offline-resources.md section 7 */
@@ -791,10 +838,13 @@ internal class LocalPages(
         private fun sharedBy(copies: LocalDocumentStore): Shared = synchronized(sharedOfWikis) { sharedOfWikis.getOrPut(copies) { Shared() } }
     }
 
+    /** where a page of the server was, and the name it showed */
+    private class GonePage(val path: String, val title: String?)
+
     /** What all instances for one wiki know until the app ends */
     private class Shared {
-        /** the paths of pages that a tree of the server no longer had, by id: an open editor hears of it later than the tree */
-        val gonePages = mutableMapOf<String, String>()
+        /** the pages that a tree of the server no longer had, by id: an open editor hears of it later than the tree */
+        val gonePages = mutableMapOf<String, GonePage>()
 
         /** the same of folders: the user can have one open */
         val goneFolders = mutableMapOf<String, String>()
@@ -802,7 +852,10 @@ internal class LocalPages(
         /** the pages the user deleted on this device */
         val deletedHere = mutableSetOf<String>()
 
-        /** how often the copies of these pages could not be read */
+        /** the pages the user gave up on this device, see [isDiscarded] */
+        val givenUp = mutableSetOf<String>()
+
+        /** how often in a row the copies of these pages could not be read */
         val unreadable = mutableMapOf<String, Int>()
     }
 }

@@ -131,6 +131,7 @@ class DocumentSessionTest {
         override val localPages = FakeRecords()
 
         override fun isSignedIn() = signedIn
+        override val loginRequired = MutableStateFlow(false)
         override fun onUnauthenticated() {
             unauthenticated += backendId
         }
@@ -238,8 +239,20 @@ class DocumentSessionTest {
 
         override suspend fun discard(id: String): DiscardOutcome {
             calls += "discard $id"
-            if (discardOutcome == DiscardOutcome.Discarded) pages.update { it - id }
+            if (discardOutcome == DiscardOutcome.Discarded) {
+                given += id
+                pages.update { it - id }
+            }
             return discardOutcome
+        }
+
+        val given = mutableSetOf<String>()
+
+        override suspend fun isDiscarded(id: String) = id in given
+
+        override suspend fun onNoticeSeen(id: String) {
+            calls += "seen $id"
+            pages.update { it + (id to it.getValue(id).copy(earlierTextNotice = false)) }
         }
 
         override suspend fun dropDiscarded(id: String) {
@@ -1117,6 +1130,87 @@ class DocumentSessionTest {
         assertNull(f.session.state.value.localState)
         assertEquals(0, f.host.discarded)
         assertFalse(f.environment.documents.single().shutDown)
+    }
+
+    @Test
+    fun `a deleted page that registers again connects once the server has it`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.put(localPage("page", PageState.Rejected, ReservationReason.PAGE_DELETED))
+        f.open("page")
+        advanceUntilIdle()
+        assertTrue(f.state.deletedOnServer)
+        val before = f.document.connects
+
+        f.environment.localPages.put(localPage("page"))
+        advanceUntilIdle()
+        f.environment.localPages.put(localPage("page", PageState.Done))
+        advanceUntilIdle()
+
+        assertFalse(f.state.deletedOnServer)
+        assertTrue(f.session.editable.value)
+        assertTrue(f.document.connects > before)
+    }
+
+    @Test
+    fun `a record that is gone does not mean that the user gave the page up`() {
+        listOf(ReservationReason.PAGE_DELETED, ReservationReason.BLOCKED, null).forEach { reason ->
+            test { f ->
+                f.environment.localCopyText = "my text"
+                f.environment.localPages.put(localPage("page", if (reason == null) PageState.Staged else PageState.Rejected, reason))
+                f.open("page")
+                advanceUntilIdle()
+                val before = f.document.connects
+
+                // the server has it, and what came in between was missed
+                f.environment.localPages.pages.value = emptyMap()
+                advanceUntilIdle()
+
+                assertFalse(f.document.shutDown, "$reason")
+                assertFalse(f.state.deletedOnServer)
+                if (reason == ReservationReason.PAGE_DELETED) assertTrue(f.document.connects > before)
+                assertEquals(0, f.host.discarded)
+                assertTrue(f.environment.localPages.calls.none { it.startsWith("drop") })
+            }
+        }
+    }
+
+    @Test
+    fun `an open page tells that it goes on with an earlier text, until the user has seen it`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.put(localPage("page").copy(earlierTextNotice = true))
+        f.open("page")
+        advanceUntilIdle()
+        assertTrue(f.state.hasEarlierText)
+
+        f.session.onNoticeSeen()
+        advanceUntilIdle()
+        assertFalse(f.state.hasEarlierText)
+    }
+
+    @Test
+    fun `a page that waits for its registration is signed out when the server refuses the session of its wiki`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.put(localPage("page"))
+        f.open("page")
+        advanceUntilIdle()
+        assertFalse(f.session.isSignedOut.value)
+
+        f.environment.loginRequired.value = true
+        advanceUntilIdle()
+        assertTrue(f.session.isSignedOut.value)
+
+        f.environment.loginRequired.value = false
+        advanceUntilIdle()
+        assertFalse(f.session.isSignedOut.value)
+
+        // the connection of a page the server has says so itself
+        f.environment.localPages.put(localPage("page", PageState.Done))
+        f.environment.loginRequired.value = true
+        advanceUntilIdle()
+        assertFalse(f.session.isSignedOut.value)
+        f.document.listener.onConnectionStatusChanged(false, 401)
+        advanceUntilIdle()
+        assertTrue(f.session.isSignedOut.value)
     }
 
     private companion object {

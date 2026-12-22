@@ -201,7 +201,7 @@
     <string name="pending_expired">Upload stopped. It was not sent for too long.</string>
     <string name="file_browser_pending_headline">Uploading</string>
     <string name="local_page_not_on_server">Not on the server yet</string>
-    <string name="local_page_refused_in_list">The server refused it</string>
+    <string name="local_page_refused_in_list">Could not be sent</string>
     <string name="local_page_deleted_in_list">Deleted on the server, your text is kept</string>
     <string name="local_page_missing_folder">This folder is not on the server. It only shows what of it is on this device.</string>
     <string name="local_page_missing_folder_in_list">Not on the server</string>
@@ -219,6 +219,8 @@
     <string name="local_page_refused_banner">The server did not take this page. %1$s The page stays on this device.</string>
     <string name="local_page_reason_too_large">It is too large for the server. Shorten it and try again.</string>
     <string name="local_page_reason_forbidden">This account may not create pages and folders.</string>
+    <string name="local_page_reason_unreadable">This device can\'t read what you wrote in this page, and the server may have the page already. Look there first: trying again can create it a second time, with an earlier text.</string>
+    <string name="local_page_earlier_text">This device could not read what you wrote last in this page. It goes on with an earlier text.</string>
     <string name="local_page_discard_message">The page and its text are deleted from this device. The server does not have this text.</string>
     <string name="local_folder_discard_message">The folder is removed from this device.</string>
     <plurals name="local_folder_discard_message_contents">

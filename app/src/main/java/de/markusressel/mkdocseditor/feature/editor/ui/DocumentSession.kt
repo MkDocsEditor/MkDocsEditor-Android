@@ -16,7 +16,6 @@ import de.markusressel.mkdocsrestclient.sync.automerge.RemotePosition
 import de.markusressel.mkdocsrestclient.sync.automerge.SyncedDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.protocol.CloseCode
 import de.markusressel.mkdocsrestclient.sync.text.TextSplice
-import de.markusressel.mkdocseditor.feature.uploads.data.PageState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
 import de.markusressel.mkdocseditor.feature.uploads.domain.DiscardOutcome
 import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageRecords
@@ -39,6 +38,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -151,6 +152,9 @@ internal interface DocumentWiki {
 
     fun isSignedIn(): Boolean
 
+    /** whether the server refused the session of any request, until the user signs in again */
+    val loginRequired: Flow<Boolean>
+
     /** The server refused the session of the document */
     fun onUnauthenticated()
 
@@ -235,6 +239,8 @@ internal class DocumentSession(
         val localState: LocalPageState? = null,
         /** why the server refused the page, see [StagedPage.reason] */
         val refusal: PageRefusal? = null,
+        /** see [StagedPage.earlierTextNotice] */
+        val hasEarlierText: Boolean = false,
     ) {
         /** the server refused or deleted the page: no connection brings its text there */
         val needsUserToSync: Boolean get() = deletedOnServer || localState == LocalPageState.Refused
@@ -328,6 +334,19 @@ internal class DocumentSession(
     val wiki: DocumentWiki? get() = _wiki.value
     private val _wiki = MutableStateFlow<DocumentWiki?>(null)
 
+    /**
+     * Nothing syncs until the user signs in again. A page that is not registered yet has no connection that could say so:
+     * there the server refused its registration.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val isSignedOut: StateFlow<Boolean> = combine(
+        _connectionStatus,
+        _state.map { it.localState }.distinctUntilChanged(),
+        _wiki.flatMapLatest { it?.loginRequired ?: flowOf(false) },
+    ) { status, localState, loginRequired ->
+        status?.isAuthenticationFailure == true || (localState == LocalPageState.Waiting && loginRequired)
+    }.stateIn(scope, SharingStarted.Eagerly, initialValue = false)
+
     /** @return [wiki] as soon as the document is open */
     suspend fun awaitWiki(): DocumentWiki = _wiki.filterNotNull().first()
 
@@ -412,7 +431,8 @@ internal class DocumentSession(
             return
         }
         // the server would only say again that it does not have the page
-        val deleted = documentId?.let { wiki?.localPages?.observe(it)?.first() }?.localState() == LocalPageState.Deleted
+        val record = documentId?.let { wiki?.localPages?.observe(it)?.first() }
+        val deleted = record?.localState() == LocalPageState.Deleted
         _state.update { old ->
             old.copy(
                 documentId = documentId,
@@ -424,6 +444,7 @@ internal class DocumentSession(
                 notLoadable = false,
                 localState = null,
                 refusal = null,
+                hasEarlierText = false,
             )
         }
         localPageJob?.cancel()
@@ -462,7 +483,7 @@ internal class DocumentSession(
         readOnly.value = document.readOnly
         // also those a background upload kept while the page was closed
         scope.launch { loadKeptTexts(documentId) }
-        localPageJob = scope.launch { followLocalPage(documentId, wiki) }
+        localPageJob = scope.launch { followLocalPage(documentId, wiki, record) }
 
         load(documentId, connect = true)
     }
@@ -561,30 +582,31 @@ internal class DocumentSession(
 
     // --- a page the server does not have
 
-    private suspend fun followLocalPage(documentId: String, wiki: DocumentWiki) {
-        var before: StagedPage? = null
+    /** @param opened the record the document opened with */
+    private suspend fun followLocalPage(documentId: String, wiki: DocumentWiki, opened: StagedPage?) {
+        var before = opened
         wiki.localPages.observe(documentId).collect { page ->
             val last = before
             before = page
             val localState = page?.localState()
+            // the user creates it again, or someone restored it: then its record can also just end
+            val isBack = last?.isDeletedOnServer == true && page?.isDeletedOnServer != true
             _state.update { old ->
                 old.copy(
                     localState = localState,
                     refusal = page?.takeIf { localState == LocalPageState.Refused }?.let { PageRefusal(it.reason, it.message) },
-                    deletedOnServer = old.deletedOnServer || localState == LocalPageState.Deleted,
+                    hasEarlierText = page?.earlierTextNotice == true,
+                    deletedOnServer = localState == LocalPageState.Deleted || (old.deletedOnServer && !isBack),
                 )
             }
             when {
                 // it got its new id while it opened, before this session followed it
                 page == null && wiki.localPages.currentIdOf(documentId) != documentId -> renew(documentId, wiki)
-                // the answer of the server ends the record later, never one that still waits for it
-                page == null -> if (last != null && last.state != PageState.Done) onDiscarded(documentId, wiki)
-                page.needsNewId -> renew(documentId, wiki)
-                last?.isDeletedOnServer == true && page.state == PageState.Done -> {
-                    // someone restored it
-                    _state.update { old -> old.copy(deletedOnServer = false) }
-                    reconnect()
-                }
+                // a record also ends when the server has the page, and steps in between can be missing here
+                page == null && last != null && wiki.localPages.isDiscarded(documentId) -> onDiscarded(documentId, wiki)
+                page?.needsNewId == true -> renew(documentId, wiki)
+                // it did not connect while it was deleted; a page that registers first waits for that
+                isBack -> reconnect()
             }
         }
     }
@@ -671,6 +693,11 @@ internal class DocumentSession(
         } else {
             wiki.localPages.retry(documentId)
         }
+    }
+
+    suspend fun onNoticeSeen() {
+        val documentId = _documentId.value ?: return
+        wiki?.localPages?.onNoticeSeen(documentId)
     }
 
     /** The user gives up the page. The session ends when that worked. */
