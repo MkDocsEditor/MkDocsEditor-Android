@@ -2,6 +2,7 @@ package de.markusressel.mkdocsrestclient.sync.automerge
 
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.io.IOException
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -28,13 +29,23 @@ class NewActorTest {
     private inner class Phone(name: String) {
         val folder = File(directory, name)
         val store get() = FileDocumentStore(folder)
+
+        /** the disk is full for the sessions opened from now on */
+        var full = false
         val lineages = mutableListOf<CopyLineage>()
         val added = mutableListOf<CopyLineage>()
         var connection: FakeSyncServer.Connection? = null
         lateinit var session: DocumentSyncSession
 
         fun open() = apply {
-            session = DocumentSyncSession(server.documentId, store, object : DocumentSyncSession.Listener {
+            val files = store
+            val disk = object : LocalDocumentStore by files {
+                override fun update(documentId: String, change: (StoredDocument?) -> StoredDocument) {
+                    if (full) throw IOException("No space left on device")
+                    files.update(documentId, change)
+                }
+            }
+            session = DocumentSyncSession(server.documentId, disk, object : DocumentSyncSession.Listener {
                 override fun onLineageChanged(lineage: CopyLineage) { lineages += lineage }
                 override fun onActorAdded(lineage: CopyLineage) { added += lineage }
             }, origin = "wiki:443")
@@ -42,12 +53,14 @@ class NewActorTest {
 
         fun connect() = apply { connection = server.connect(session) }
 
-        fun sync() {
+        /** @param until ends it before everything arrived */
+        fun sync(until: () -> Boolean = { false }) {
             session.flushSync()
             // like the sync manager
             while (true) {
                 try {
-                    return server.pump()
+                    while (!until() && server.pumpOnce()) Unit
+                    return
                 } catch (_: UnmergeableException) {
                     server.disconnect(connection!!)
                     connect()
@@ -234,6 +247,79 @@ class NewActorTest {
         phone.open().connect().sync()
 
         assertEquals("start\nsent and saved\ntyped offline\nfrom the backup\n", server.document.text)
+    }
+
+    @Test
+    fun `the app is killed right after a stuck page sent its edits, and they are there once`() {
+        stuck(synced().copy(), sent = "start\nsent, not saved\n", unsent = "start\ntyped offline\n")
+        phone.open().connect().sync(until = { "typed offline" in server.document.text })
+        phone.kill()
+
+        phone.open().connect().sync()
+
+        assertEquals("start\ntyped offline\nsent, not saved\n", server.document.text)
+        assertEquals(server.document.text, phone.session.text)
+    }
+
+    @Test
+    fun `the rebased copy is on the disk before the first message with its edits goes out`() {
+        stuck(synced().copy(), sent = "start\nsent, not saved\n", unsent = "start\ntyped offline\n")
+        val stored = mutableListOf<Boolean>()
+        server.onSent = { message ->
+            if (phone.lineages.isNotEmpty() && "sync" in message) stored += phone.copy().actorId == phone.lineages.last().actorId
+        }
+
+        phone.open().connect().sync()
+
+        assertTrue(stored.isNotEmpty())
+        assertTrue(stored.all { it }, "$stored")
+    }
+
+    @Test
+    fun `the writers of a part are found behind characters of two units`() {
+        val (other, linking, last) = List(3) { randomActorId() }
+        var state = AutomergeTextDocument.create("", randomActorId().hexToBytes()).use { it.save() }
+        listOf(other to "\uD83C\uDF31\uD83C\uDF31 ", linking to "\uD83C\uDF31\uD83C\uDF31 [\uD83C\uDF31](a.md)", last to "\uD83C\uDF31\uD83C\uDF31 [\uD83C\uDF31](a.md) end").forEach { (actor, text) ->
+            state = AutomergeTextDocument.load(state, actor.hexToBytes()).use {
+                it.applyLocalText(text)
+                it.save()
+            }
+        }
+
+        AutomergeTextDocument.load(state).use {
+            assertEquals(setOf(linking), it.writersOf("[\uD83C\uDF31](a.md)"))
+            assertEquals(emptySet(), it.writersOf("b.md"))
+        }
+    }
+
+    @Test
+    fun `the app is killed right after it sent its edits to a new history, and they are there once`() {
+        synced().open().type("typed offline\n")
+        phone.close()
+        server.restartWithLostState("start\nof the server\n")
+        phone.open().connect().sync(until = { "typed offline" in server.document.text })
+        phone.kill()
+        val sent = server.document.text
+
+        phone.open().connect().sync()
+
+        assertEquals(sent, server.document.text)
+        assertEquals(listOf("", "of the server", "start", "typed offline"), sent.lines().sorted())
+    }
+
+    @Test
+    fun `without space for the rebased copy its edits are sent, and it is written later`() {
+        stuck(synced().copy(), sent = "start\nsent, not saved\n", unsent = "start\ntyped offline\n")
+        phone.full = true
+
+        phone.open().connect().sync()
+
+        assertEquals("start\ntyped offline\nsent, not saved\n", server.document.text)
+        assertTrue(phone.copy().hasUnsyncedChanges, "the old copy")
+        phone.full = false
+        phone.session.persist()
+        assertEquals(phone.session.lineage!!.actorId, phone.copy().actorId)
+        assertFalse(phone.copy().hasUnsyncedChanges)
     }
 
     @Test

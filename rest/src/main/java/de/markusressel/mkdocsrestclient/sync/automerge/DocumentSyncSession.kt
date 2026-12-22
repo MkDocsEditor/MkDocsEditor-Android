@@ -957,11 +957,26 @@ class DocumentSyncSession(
                         throw e
                     }
                     current.document.close()
+                    persistBeforeSending()
                     then()
                 }
             },
             unused = { it.document.close() },
         )
+    }
+
+    /**
+     * Writes the rebased copy before its edits go out. If the app ended in between, the old copy would be rebased again onto
+     * a document that has the edits already, and they would be there twice.
+     */
+    private fun persistBeforeSending() {
+        try {
+            persist()
+        } catch (e: Exception) {
+            if (e.isAutomergePanic()) throw e
+            // without space the edits still have to reach the server. The copy stays dirty, so it is written later.
+            Timber.e(e, "Could not write the rebased copy of $documentId before sending its edits")
+        }
     }
 
     /**

@@ -115,15 +115,26 @@ internal interface StagedUploadStore {
     fun onActorAdded(owner: UploadOwner, documentId: String, actorId: String): Boolean {
         var changed = false
         ofOwner(owner).filter { it.isLinkedFrom(documentId) }.forEach { upload ->
-            update(upload.reservationId) { current ->
-                val relinked = current.copy(
-                    documents = current.documents.withActor(documentId, actorId),
-                    addedLinks = current.addedLinks.withActor(documentId, actorId),
-                )
-                // a rejected file waits for the user, and the registration does not name the added links
-                if (relinked.documents == current.documents || current.state == StagedState.Rejected) relinked
-                else relinked.restaged().also { changed = true }
-            }
+            if (addActors(upload.reservationId, documentId, listOf(actorId))) changed = true
+        }
+        return changed
+    }
+
+    /**
+     * The links of the page [documentId] to a file are those of [actorIds] too
+     *
+     * @return whether the file has to register again
+     */
+    fun addActors(reservationId: String, documentId: String, actorIds: Collection<String>): Boolean {
+        var changed = false
+        update(reservationId) { current ->
+            val relinked = current.copy(
+                documents = actorIds.fold(current.documents) { links, actorId -> links.withActor(documentId, actorId) },
+                addedLinks = actorIds.fold(current.addedLinks) { links, actorId -> links.withActor(documentId, actorId) },
+            )
+            // a rejected file waits for the user, and the registration does not name the added links
+            if (relinked.documents == current.documents || current.state == StagedState.Rejected) relinked
+            else relinked.restaged().also { changed = true }
         }
         return changed
     }

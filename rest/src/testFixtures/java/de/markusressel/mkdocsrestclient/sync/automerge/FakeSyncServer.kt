@@ -58,6 +58,9 @@ class FakeSyncServer(
     /** what the client does when that happens, after the connection ended */
     var onRefused: (DocumentSyncSession) -> Unit = {}
 
+    /** runs when a client sends a message, before it is delivered */
+    var onSent: (message: String) -> Unit = {}
+
     inner class Connection(
         val clientId: String,
         val username: String,
@@ -77,7 +80,10 @@ class FakeSyncServer(
     fun connect(session: DocumentSyncSession, username: String = "user"): Connection {
         val connection = Connection("c-${nextClient++}", username, session)
         connections += connection
-        session.onConnected({ message -> if (connection.open) toServer.add(connection to message) })
+        session.onConnected({ message ->
+            onSent(message)
+            if (connection.open) toServer.add(connection to message)
+        })
         return connection
     }
 

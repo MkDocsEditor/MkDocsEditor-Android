@@ -228,10 +228,16 @@ class AutomergeTextDocument private constructor(
     fun writersOf(part: String): Set<String> {
         if (part.isEmpty()) return emptySet()
         val writers = mutableSetOf<String>()
-        var at = text.indexOf(part)
+        val current = text
+        val length = part.codePointCount(0, part.length)
+        var at = current.indexOf(part)
+        var counted = 0
+        var codePoints = 0
         while (at >= 0) {
-            part.indices.mapTo(writers) { makeCursor(at + it).substringAfter('@') }
-            at = text.indexOf(part, at + part.length)
+            codePoints += current.codePointCount(counted, at)
+            counted = at
+            repeat(length) { writers += document.makeCursor(contentId, (codePoints + it).toLong()).toString().substringAfter('@') }
+            at = current.indexOf(part, at + part.length)
         }
         return writers
     }
