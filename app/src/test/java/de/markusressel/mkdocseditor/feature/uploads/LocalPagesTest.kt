@@ -1493,6 +1493,33 @@ class LocalPagesTest {
     }
 
     @Test
+    fun `a page whose link was cut stays noted, so a link pasted later is sent`() {
+        val link = "![mint](garten/minze.jpg)"
+        api.register = { ReservationResultModel(it.reservationId, ReservationState.REGISTERED, path = it.path, id = "1") }
+        val (first) = writeInSessions("home", link)
+        stagePhoto(actorId = first)
+        registerFiles()
+        val (second) = writeInSessions("home", "$link more")
+        local.onActorAdded(anna, "home", CopyLineage(second, "e1", keepsHistory = true))
+        registerFiles()
+        // the app is killed after the page was written, before the record of the file was
+        writeInSessions("home", "cut")
+        restart()
+        uploads.update("photo") { it.restaged() }
+        registerFiles()
+        assertEquals(emptyList(), linksSent())
+        assertEquals(listOf("home"), uploads.get("photo")!!.documents.map { it.id })
+
+        val (pasted) = writeInSessions("home", "cut $link")
+        assertTrue(local.onActorAdded(anna, "home", CopyLineage(pasted, "e1", keepsHistory = true)))
+        restart()
+        registerFiles()
+
+        assertEquals(listOf(pasted), actorsSent())
+        assertEquals(StagedState.Registered, uploads.get("photo")!!.state)
+    }
+
+    @Test
     fun `the actors a file names do not pile up over many sessions, and the writer of the link stays`() {
         val link = "![mint](garten/minze.jpg)"
         val (first) = writeInSessions("home", link)

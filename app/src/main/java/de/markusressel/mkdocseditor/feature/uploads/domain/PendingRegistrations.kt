@@ -7,6 +7,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.KeptVersion
 import de.markusressel.mkdocseditor.feature.uploads.data.SentItem
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
+import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocseditor.feature.uploads.data.withinLimit
@@ -273,7 +274,7 @@ internal class PendingRegistrations(
                 // a change since the request (a new actor of a page) needs another registration
                 if (current.revision != sent.revision) placed
                 // each session with edits adds an actor: those without a link do not pile up
-                else placed.recovered().copy(documents = sent.documents, state = StagedState.Registered, received = result.received ?: 0, reason = null, message = null)
+                else placed.recovered().copy(documents = sent.documents.withPagesOf(current.documents), state = StagedState.Registered, received = result.received ?: 0, reason = null, message = null)
             }
 
             ReservationState.REJECTED -> store.update(sent.reservationId) { current ->
@@ -299,6 +300,13 @@ internal class PendingRegistrations(
             else -> Timber.w { "Unknown state of a registered file: ${result.state}" }
         }
     }
+
+    /**
+     * @return these links, with the last one of each page that is only in [noted]: the link can be cut there now and pasted
+     * again later, and only the new actors of noted pages are added
+     */
+    private fun List<LinkingPage>.withPagesOf(noted: List<LinkingPage>): List<LinkingPage> =
+        this + noted.groupBy { it.id }.filterKeys { id -> none { it.id == id } }.values.map { it.last() }
 
     /** the server refused the registration of this one file; it stays until the user acts */
     private fun UploadTarget.refuse(upload: StagedUpload, error: FuelError) {
