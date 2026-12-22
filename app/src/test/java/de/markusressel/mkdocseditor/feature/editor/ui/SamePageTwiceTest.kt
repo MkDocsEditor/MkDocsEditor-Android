@@ -3,7 +3,11 @@ package de.markusressel.mkdocseditor.feature.editor.ui
 import de.markusressel.mkdocseditor.data.persistence.SavedDocumentView
 import de.markusressel.mkdocseditor.feature.editor.domain.CopyOfPage
 import de.markusressel.mkdocseditor.feature.editor.domain.OpenDocuments
+import de.markusressel.mkdocseditor.feature.uploads.data.PageKind
+import de.markusressel.mkdocseditor.feature.uploads.data.PageState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
+import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import de.markusressel.mkdocseditor.feature.uploads.domain.DiscardOutcome
 import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageRecords
 import de.markusressel.mkdocseditor.feature.uploads.domain.PageMemory
@@ -33,6 +37,10 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 import java.io.File
 import java.io.IOException
 import kotlin.io.path.createTempDirectory
@@ -154,6 +162,16 @@ class SamePageTwiceTest {
 
         val discarded = mutableSetOf<String>()
 
+        /** holds back the answers of the server about the item tree */
+        var answers: CompletableDeferred<Unit>? = null
+
+        /** the record of [PAGE], and the id it gets when the server refused its own */
+        val records = MutableStateFlow<StagedPage?>(null)
+        var newId = PAGE
+
+        /** holds back the new id */
+        var renewing: CompletableDeferred<Unit>? = null
+
         /** reads the copies */
         var io: CoroutineDispatcher = UnconfinedTestDispatcher()
 
@@ -189,7 +207,8 @@ class SamePageTwiceTest {
     }
 
     private class Editor(private val app: App, private val documentId: String) {
-        val text: EditorTextController = EditorTextController(editModeActive = { true }, onLocalEdit = { session.onTyped() })
+        val text: EditorTextController = EditorTextController(editModeActive = { true }, onLocalEdit = { session.onTyped() }, onEditRefused = { refused++ })
+        var refused = 0
         val scope = CoroutineScope(app.scope.coroutineContext + Job(app.scope.coroutineContext[Job]))
         val host = Host()
         val session: DocumentSession = DocumentSession(scope, text, Environment(app), host, instanceId = "editor")
@@ -225,10 +244,12 @@ class SamePageTwiceTest {
         override val sessionChanges = emptyFlow<Long>()
         override suspend fun currentWiki() = this
 
-        override suspend fun take(wiki: DocumentWiki, documentId: String, holder: OpenDocuments.Holder, insist: Boolean) {
-            app.openDocuments.take(holder, CopyOfPage(app.store, documentId), insist)
+        override suspend fun take(wiki: DocumentWiki, documentId: String, holder: OpenDocuments.Holder) {
+            app.openDocuments.take(holder, CopyOfPage(app.store, documentId))
             app.reading?.await()
         }
+
+        override fun nextShown() = app.openDocuments.nextShown()
 
         override fun has(wiki: DocumentWiki, documentId: String, holder: OpenDocuments.Holder) =
             app.openDocuments.has(holder, CopyOfPage(app.store, documentId))
@@ -247,11 +268,15 @@ class SamePageTwiceTest {
             override suspend fun saveView(documentId: String, view: SavedDocumentView) = Unit
         }
         override val localPages = object : LocalPageRecords {
-            override suspend fun currentIdOf(id: String) = id
-            override fun observe(id: String): Flow<StagedPage?> = flowOf(null)
+            override suspend fun currentIdOf(id: String) = if (id == PAGE && app.store.contains(app.newId)) app.newId else id
+            override fun observe(id: String): Flow<StagedPage?> = if (id == PAGE) app.records else flowOf(null)
             override suspend fun onUnreadable(id: String) = UnreadableCopy.NotNow
             override suspend fun storeText(id: String, text: String) = Unit
-            override suspend fun renew(id: String, typed: String?, shown: String?) = id
+            override suspend fun renew(id: String, typed: String?, shown: String?) = withContext(app.io) {
+                app.renewing?.await()
+                if (!app.store.contains(app.newId)) app.store.save(app.newId, app.store.load(id)!!)
+                app.newId
+            }
             override suspend fun onDeletedOnServer(id: String, text: String?) = Unit
             override suspend fun retry(id: String) = Unit
             override suspend fun createAgain(id: String, text: String) = Unit
@@ -274,7 +299,24 @@ class SamePageTwiceTest {
 
         override fun keptTexts(documentId: String) = app.store.keptTexts(documentId)
         override fun discardKeptTexts(documentId: String) = app.store.discardKeptTexts(documentId)
-        override suspend fun loadDocument(documentId: String, onCached: (CachedDocument?) -> Unit) = DocumentLoad(null)
+        override suspend fun loadDocument(documentId: String, onCached: (CachedDocument?) -> Unit): DocumentLoad {
+            app.answers?.let {
+                it.await()
+                onCached(CachedDocument("page", "from the item tree"))
+            }
+            return DocumentLoad(null)
+        }
+    }
+
+    /** runs its tasks one by one, in any order */
+    private class RandomDispatcher(private val random: Random) : CoroutineDispatcher() {
+        private val tasks = mutableListOf<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            tasks += block
+        }
+
+        fun runOne(): Boolean = tasks.randomOrNull(random)?.also { tasks -= it; it.run() } != null
     }
 
     private fun test(block: suspend TestScope.(App) -> Unit) = runTest(UnconfinedTestDispatcher()) {
@@ -364,14 +406,171 @@ class SamePageTwiceTest {
     }
 
     @Test
-    fun `it stays editable all the time, so the edit mode does not end`() = test { app ->
+    fun `an editor without the document is not editable, and tells that this is only for now`() = test { app ->
         val first = app.showSynced()
-        val seen = mutableListOf<Boolean>()
-        backgroundScope.launch { first.session.editable.collect { seen += it } }
+        app.show()
+        assertFalse(first.session.editable.value)
+        assertTrue(first.session.waitsForDocument.value)
+        assertTrue(first.session.opensEditable.value)
+
+        app.back()
+        assertTrue(first.session.editable.value)
+        assertFalse(first.session.waitsForDocument.value)
+    }
+
+    @Test
+    fun `the user goes back while the server does not answer, and types right away`() = test { app ->
+        app.showSynced()
+        app.back()
+        // opens again without a server: the request for the item tree waits for its timeout
+        app.online = false
+        app.answers = CompletableDeferred()
+        val first = app.show()
+        first.type("1\n")
+        app.show().type("2\n")
+
+        app.back()
+        assertTrue(first.session.editable.value)
+        first.type("3\n")
+
+        assertEquals("start\n1\n2\n3\n", first.text.text)
+        assertEquals(first.text.text, app.documents.single().text)
+    }
+
+    @Test
+    fun `the page opens again before the server answered, and the editor below does not take it away`() = test { app ->
+        app.showSynced()
+        app.back()
+        app.online = false
+        val answers = CompletableDeferred<Unit>()
+        app.answers = answers
+        val first = app.show()
         app.show()
         app.back()
-        assertEquals(listOf(true), seen)
+        val top = app.show()
+        top.type("1\n")
+
+        answers.complete(Unit)
+        runCurrent()
+        assertEquals("start\n", first.text.text, "it is covered")
+
+        assertTrue(top.session.editable.value)
+        top.type("2\n")
+        assertEquals("start\n1\n2\n", top.text.text)
+        assertEquals(top.text.text, app.documents.single().text)
     }
+
+    @Test
+    fun `a page gets another id while it is open several times, and the editor on top keeps it`() = runTest(UnconfinedTestDispatcher()) {
+        for (editors in 1..3) for (shownAgain in listOf(false, true)) {
+            directory.deleteRecursively()
+            val app = App(this, FakeSyncServer("start\n", PAGE))
+            app.showSynced()
+            app.online = false
+            repeat(editors - 1) {
+                // another page was open in between
+                if (shownAgain) app.editors.last().shown()
+                app.show()
+            }
+            if (shownAgain) app.editors.last().shown()
+            app.editors.last().type("typed\n")
+            app.io = StandardTestDispatcher(testScheduler)
+
+            app.newId = "new-$editors-$shownAgain"
+            app.records.value = refusedPage(PAGE)
+            runCurrent()
+
+            val top = app.editors.last()
+            assertTrue(top.session.editable.value, "$editors editors, shown again: $shownAgain")
+            top.type("more\n")
+            assertEquals("start\ntyped\nmore\n", top.text.text)
+            assertEquals(top.text.text, app.documents.single().text)
+            assertEquals(app.newId, app.documents.single().documentId)
+            app.kill()
+        }
+    }
+
+    @Test
+    fun `an editor that opens while the page gets another id reads the new copy`() = test { app ->
+        app.showSynced().type("typed\n")
+        app.online = false
+        app.io = StandardTestDispatcher(testScheduler)
+        app.renewing = CompletableDeferred()
+        app.newId = "new"
+        app.records.value = refusedPage(PAGE)
+        runCurrent()
+
+        app.mostDocuments = 0
+        val top = app.show()
+        runCurrent()
+        assertFalse(top.session.editable.value)
+        assertEquals(0, app.mostDocuments, "nobody reads the old copy")
+        app.renewing!!.complete(Unit)
+        runCurrent()
+
+        top.type("more\n")
+        assertEquals("new", app.documents.single().documentId)
+        app.back()
+        runCurrent()
+        assertEquals("start\ntyped\nmore\n", app.store.textOrNull("new"))
+    }
+
+    @Test
+    fun `an editor shows that it waits only when it takes long`() = test { app ->
+        val first = app.showSynced()
+        app.show()
+        app.io = StandardTestDispatcher(testScheduler)
+        app.reading = CompletableDeferred()
+        app.back()
+        runCurrent()
+        assertFalse(first.session.showsLoading.value)
+        assertFalse(first.session.editable.value)
+
+        advanceTimeBy(1_000)
+        assertTrue(first.session.showsLoading.value)
+
+        app.reading!!.complete(Unit)
+        runCurrent()
+        assertFalse(first.session.showsLoading.value)
+        assertTrue(first.session.editable.value)
+    }
+
+    @Test
+    fun `whatever order the editors open in, the one shown last has the page`() =
+        runTest(StandardTestDispatcher(), timeout = kotlin.time.Duration.parse("5m")) {
+            repeat(1000) { round ->
+                directory.deleteRecursively()
+                val random = Random(round)
+                val app = App(this, FakeSyncServer("start\n", PAGE))
+                app.showSynced()
+                runCurrent()
+                app.sync()
+                app.saved()
+                val io = RandomDispatcher(random)
+                app.io = io
+                app.online = random.nextBoolean()
+                val steps = mutableListOf<String>()
+                repeat(20) {
+                    // several at once: the main thread does not run in between
+                    when (random.nextInt(6)) {
+                        0, 1 -> if (app.editors.size < 5) app.show().also { steps += "show" }
+                        2 -> if (app.editors.size > 1) app.back(random.nextBoolean()).also { steps += "back" }
+                        3 -> app.editors.last().shown().also { steps += "shown" }
+                        4 -> runCurrent().also { steps += "main" }
+                        5 -> io.runOne().also { steps += "io" }
+                    }
+                }
+                do runCurrent() while (io.runOne())
+
+                val top = app.editors.last()
+                app.editors.forEach { assertEquals(it === top, it.session.editable.value, "round $round: $steps") }
+                top.type("typed\n")
+                assertTrue("typed" in top.text.text, "round $round: $steps")
+                assertEquals(top.text.text, app.documents.single().text, "round $round: $steps")
+                app.kill()
+                runCurrent()
+            }
+        }
 
     @Test
     fun `the animation back is interrupted, so the editor below never shows anew`() = test { app ->
@@ -424,6 +623,7 @@ class SamePageTwiceTest {
         app.show()
         first.type("lost")
         assertEquals("start\n", first.text.text)
+        assertEquals(1, first.refused, "and the user is told")
     }
 
     @Test
@@ -518,7 +718,7 @@ class SamePageTwiceTest {
             override fun onFree() = error("an upload does not wait")
         }
         val copy = CopyOfPage(app.store, PAGE)
-        assertTrue(app.openDocuments.take(upload, copy, insist = false))
+        assertTrue(app.openDocuments.take(upload, copy))
         assertEquals(emptySet(), app.openDocuments.copies, "it is not open")
 
         app.show()
@@ -526,9 +726,9 @@ class SamePageTwiceTest {
         assertEquals(listOf("upload ends, 0 documents"), events)
         assertEquals(setOf(copy), app.openDocuments.copies)
         app.openDocuments.leave(upload)
-        assertFalse(app.openDocuments.take(upload, copy, insist = false), "an editor has it")
+        assertFalse(app.openDocuments.take(upload, copy), "an editor has it")
         app.back()
-        assertTrue(app.openDocuments.take(upload, copy, insist = false))
+        assertTrue(app.openDocuments.take(upload, copy))
     }
 
     @Test
@@ -541,7 +741,7 @@ class SamePageTwiceTest {
             override suspend fun letGo() = Unit
             override fun onFree() = Unit
         }
-        app.openDocuments.take(holder, CopyOfPage(otherWiki, PAGE), insist = true)
+        app.openDocuments.take(holder, CopyOfPage(otherWiki, PAGE))
         assertEquals(2, app.documents.size)
     }
 
@@ -601,6 +801,10 @@ class SamePageTwiceTest {
     private companion object {
         const val PAGE = "page"
         const val ORIGIN = "wiki:443"
+
+        /** the server refused the id of the page for good */
+        fun refusedPage(id: String) =
+            StagedPage(id, UploadOwner(ORIGIN, "anna"), PageKind.Page, "$id.md", PageState.Rejected, ReservationReason.ID_EXISTS)
 
         /** the next place that is not inside of a "<12>" */
         fun String.wordEnd(at: Int): Int {

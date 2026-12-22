@@ -42,9 +42,11 @@ internal class AndroidDocumentSessionEnvironment @Inject constructor(
 
     override suspend fun currentWiki(): DocumentWiki? = wikis.current()?.let { BoundDocumentWiki(it) }
 
-    override suspend fun take(wiki: DocumentWiki, documentId: String, holder: OpenDocuments.Holder, insist: Boolean) {
-        openDocuments.take(holder, copyOf(wiki, documentId), insist)
+    override suspend fun take(wiki: DocumentWiki, documentId: String, holder: OpenDocuments.Holder) {
+        openDocuments.take(holder, copyOf(wiki, documentId))
     }
+
+    override fun nextShown() = openDocuments.nextShown()
 
     override fun has(wiki: DocumentWiki, documentId: String, holder: OpenDocuments.Holder) = openDocuments.has(holder, copyOf(wiki, documentId))
 

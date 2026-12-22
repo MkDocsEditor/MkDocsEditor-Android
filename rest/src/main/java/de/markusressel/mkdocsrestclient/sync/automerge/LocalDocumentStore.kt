@@ -182,7 +182,8 @@ interface LocalDocumentStore {
 
     /**
      * Keeps the text of a copy that had to give way, for the user to look at, until [discardKeptTexts]. Each call adds
-     * one, earlier ones stay. Kept texts never go by age: only the user knows whether one is still needed.
+     * one, earlier ones stay. A text that is kept already is not added again. Kept texts never go by age: only the user knows
+     * whether one is still needed.
      */
     fun keepText(text: KeptText)
 
@@ -348,8 +349,9 @@ class FileDocumentStore(
         )
     }
 
+    /** Tries again to write the copies that could not be written, see [save] */
     @Synchronized
-    override fun scanUnsynced() {
+    fun writeUnwritten() {
         unwritten.toMap().forEach { (documentId, document) ->
             try {
                 save(documentId, document)
@@ -357,6 +359,11 @@ class FileDocumentStore(
                 Timber.e(e, "The copy of $documentId still can't be written")
             }
         }
+    }
+
+    @Synchronized
+    override fun scanUnsynced() {
+        writeUnwritten()
         val unregistered = mutableSetOf<String>()
         val unsynced = ids().filterTo(mutableSetOf()) { id ->
             val copy = loadOrNull(id) ?: return@filterTo false
@@ -373,6 +380,8 @@ class FileDocumentStore(
     @Synchronized
     override fun keepText(text: KeptText) {
         val earlier = readKept(keptFileFor(text.documentId))?.texts.orEmpty()
+        // the step after this one failed, and all of it runs again
+        if (earlier.any { it.text == text.text && it.origin == text.origin && it.ofDamagedCopy == text.ofDamagedCopy }) return
         writeKept(KeptTextsJson(text.documentId, earlier + KeptTextJson(text.text, text.keptAt, text.origin, text.ofDamagedCopy)))
         Timber.w("Kept the text of the local copy of ${text.documentId}")
     }

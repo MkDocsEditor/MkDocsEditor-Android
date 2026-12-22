@@ -147,7 +147,7 @@ internal class UploadUnsyncedChanges(
                 override fun onFree() = Unit
             }
             try {
-                if (!openDocuments.take(holder, CopyOfPage(wiki.documents, documentId), insist = false)) upload.cancel()
+                if (!openDocuments.take(holder, CopyOfPage(wiki.documents, documentId))) upload.cancel()
                 upload.await()
             } catch (e: CancellationException) {
                 // not the run itself

@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -43,6 +44,9 @@ internal class OpenDocuments @Inject constructor() {
         /** an open page brings its own changes to the server, so the background upload leaves it alone */
         val isEditor: Boolean
 
+        /** when the user looked at this editor last, see [nextShown] */
+        val shown: Long get() = 0
+
         /** Writes what the copy lacks and ends the document: when this returns, another one reads the copy */
         suspend fun letGo()
 
@@ -52,11 +56,19 @@ internal class OpenDocuments @Inject constructor() {
 
     private val holders = MutableStateFlow<Map<CopyOfPage, Holder>>(emptyMap())
 
-    /** those who want the document of a copy back, the last one first in line. Guarded by itself. */
+    private val lastShown = AtomicLong()
+
+    /** those who want the document of a copy back. Guarded by itself. */
     private val waiting = mutableMapOf<CopyOfPage, List<Holder>>()
 
     /** one handover at a time: who gets a document waits until it was let go of */
     private val handover = Mutex()
+
+    /**
+     * @return the number of an editor that the user looks at from now on, see [Holder.shown]. The one with the highest number
+     * gets the document, in whatever order the editors ask for it.
+     */
+    fun nextShown(): Long = lastShown.incrementAndGet()
 
     /** the copies open in an editor */
     val copies: Set<CopyOfPage> get() = holders.value.editors()
@@ -68,13 +80,14 @@ internal class OpenDocuments @Inject constructor() {
      * Gives [holder] the document of [copy], and takes the one it had before from it. Returns when nobody else has the
      * document in memory any more. [holder] must call [leave] in the end, also when this is cancelled.
      *
-     * @param insist whether another holder has to let go of the document. Otherwise [holder] waits in line, except for a
-     * background upload, which always gives way to an editor.
+     * An editor that was shown after [holder] keeps the document, and [holder] waits in line. A background upload always gives
+     * way to an editor.
+     *
      * @return false when another one keeps the document
      */
-    suspend fun take(holder: Holder, copy: CopyOfPage, insist: Boolean): Boolean = handover.withLock {
+    suspend fun take(holder: Holder, copy: CopyOfPage): Boolean = handover.withLock {
         val other = holders.value[copy]?.takeIf { it !== holder }
-        if (other != null && !insist && (other.isEditor || !holder.isEditor)) {
+        if (other != null && (!holder.isEditor || (other.isEditor && other.shown > holder.shown))) {
             if (holder.isEditor) {
                 leave(holder)
                 synchronized(waiting) { waiting[copy] = waiting[copy].orEmpty() + holder }
@@ -116,5 +129,5 @@ internal class OpenDocuments @Inject constructor() {
         left.forEach { nextInLine(it)?.onFree() }
     }
 
-    private fun nextInLine(copy: CopyOfPage): Holder? = synchronized(waiting) { waiting[copy]?.lastOrNull() }
+    private fun nextInLine(copy: CopyOfPage): Holder? = synchronized(waiting) { waiting[copy]?.maxByOrNull { it.shown } }
 }

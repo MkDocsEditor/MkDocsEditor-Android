@@ -1227,7 +1227,7 @@ class WikiSwitchTest {
     fun `an editor that opens a page ends its background upload first, and the upload goes on with the others`() =
         uploadInBackground { open, copy, job, run ->
             val editor = PageEditor()
-            val taken = job.async { open.take(editor, copy, insist = false) }
+            val taken = job.async { open.take(editor, copy) }
             awaitOnMain("the editor gets the page") { taken.isCompleted && run.isCompleted }
             assertTrue(runBlocking { taken.await() })
             assertEquals(UploadUnsyncedChanges.Result.Finished, runBlocking { run.await() })
@@ -1237,7 +1237,7 @@ class WikiSwitchTest {
     @Test
     fun `a background upload that is stopped keeps the page until it wrote its copy`() = uploadInBackground { open, copy, job, run ->
         run.cancel()
-        val taken = job.async { open.take(PageEditor(), copy, insist = true) }
+        val taken = job.async { open.take(PageEditor(), copy) }
         Thread.sleep(300)
         // it writes on the main thread, which did not run since
         assertFalse(taken.isCompleted)

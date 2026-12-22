@@ -43,6 +43,7 @@ import de.markusressel.kodeeditor.library.compose.state.TextSplice as EditorSpli
  * @param onSelectionChanged the user moved the selection
  * @param onEdited an edit that does not come from the user typing in the editor was applied
  * @param onLocalEdit the user changed the text, by typing or with an action
+ * @param onEditRefused an edit of the user or of an action went away again, because no document took it
  * @param onDocumentChanged the text changed in any way
  * @param formatTables whether a table is formatted when the cursor leaves it (setting "Format tables")
  * @param post runs a block later on the main thread, for an edit that follows an edit of the user
@@ -53,6 +54,7 @@ internal class EditorTextController(
     private val onSelectionChanged: (TextRange) -> Unit = {},
     private val onEdited: () -> Unit = {},
     private val onLocalEdit: () -> Unit = {},
+    private val onEditRefused: () -> Unit = {},
     private val onDocumentChanged: () -> Unit = {},
     private val formatTables: () -> Boolean = { false },
     private val post: (() -> Unit) -> Unit = { it() },
@@ -430,6 +432,7 @@ internal class EditorTextController(
      * or composition goes on in the table any more.
      */
     private fun formatTable(table: MarkdownTables.TableRange) {
+        if (document.version == null) return
         val formatted = MarkdownTables.format(text, table) ?: return
         if (formatted != text.substring(table.start, table.end)) replaceKeepingSelection(table.start, table.end, formatted)
     }
@@ -516,6 +519,7 @@ internal class EditorTextController(
             if (splice.removedLength > 0 && !applyingAction) linkPastedUrl(before, splice)
         } else {
             onTextReplaced()
+            onEditRefused()
         }
     }
 

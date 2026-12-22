@@ -199,7 +199,7 @@ class UnsyncedChangesWorkTest {
                 override val isEditor get() = true
                 override suspend fun letGo() = Unit
                 override fun onFree() = Unit
-            }, CopyOfPage(before, "index"), insist = true)
+            }, CopyOfPage(before, "index"))
         }
         val tooLarge = TooLargeCopies().also { it.set(CopyOfPage(before, "index"), true) }
 
