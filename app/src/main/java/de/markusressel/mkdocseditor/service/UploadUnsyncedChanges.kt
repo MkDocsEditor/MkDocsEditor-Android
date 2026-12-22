@@ -2,6 +2,7 @@ package de.markusressel.mkdocseditor.service
 
 import com.github.ajalt.timberkt.Timber
 import de.markusressel.mkdocseditor.feature.editor.domain.CopyOfPage
+import de.markusressel.mkdocseditor.feature.editor.domain.OpenDocuments
 import de.markusressel.mkdocseditor.feature.editor.domain.SyncedDocumentFactory
 import de.markusressel.mkdocseditor.feature.editor.domain.TooLargeCopies
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
@@ -9,8 +10,15 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocsrestclient.sync.automerge.UnreadableCopyException
 import de.markusressel.mkdocsrestclient.sync.automerge.UnsyncedUploadWatcher
 import de.markusressel.mkdocsrestclient.sync.automerge.loadOrNull
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
@@ -69,7 +77,8 @@ internal class UploadUnsyncedChanges(
         pendingUploads: PendingUploads,
         factory: SyncedDocumentFactory,
         tooLargeCopies: TooLargeCopies,
-    ) : this(source = { wikis.current()?.let { BoundSource(it, pendingUploads, factory, tooLargeCopies) } })
+        openDocuments: OpenDocuments,
+    ) : this(source = { wikis.current()?.let { BoundSource(it, pendingUploads, factory, tooLargeCopies, openDocuments) } })
 
     suspend operator fun invoke(): Result {
         val source = source() ?: return Result.Finished
@@ -110,6 +119,7 @@ internal class UploadUnsyncedChanges(
         private val pendingUploads: PendingUploads,
         private val factory: SyncedDocumentFactory,
         private val tooLargeCopies: TooLargeCopies,
+        private val openDocuments: OpenDocuments,
     ) : Source {
         override val origin = wiki.owner.origin
 
@@ -126,7 +136,32 @@ internal class UploadUnsyncedChanges(
 
         override suspend fun onDeleted(documentId: String) = withContext(Dispatchers.IO) { wiki.localPages.onDeletedOnServer(documentId) }
 
-        override suspend fun upload(documentId: String): Outcome {
+        /** An editor that opens the page ends the upload: its own connection brings the changes to the server */
+        override suspend fun upload(documentId: String): Outcome = coroutineScope {
+            val upload = async(start = CoroutineStart.LAZY) { connectAndWait(documentId) }
+            val holder = object : OpenDocuments.Holder {
+                override val isEditor get() = false
+
+                override suspend fun letGo() = upload.cancelAndJoin()
+
+                override fun onFree() = Unit
+            }
+            try {
+                if (!openDocuments.take(holder, CopyOfPage(wiki.documents, documentId), insist = false)) upload.cancel()
+                upload.await()
+            } catch (e: CancellationException) {
+                // not the run itself
+                currentCoroutineContext().ensureActive()
+                Timber.d { "An editor has $documentId, its changes go with that connection" }
+                Outcome.Done
+            } finally {
+                // also when the run ends: the document writes its copy first
+                withContext(NonCancellable) { upload.cancelAndJoin() }
+                openDocuments.leave(holder)
+            }
+        }
+
+        private suspend fun connectAndWait(documentId: String): Outcome {
             val watcher = UnsyncedUploadWatcher()
             val document = factory.create(wiki, documentId, watcher)
             try {

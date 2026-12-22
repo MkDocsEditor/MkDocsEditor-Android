@@ -7,6 +7,7 @@ import de.markusressel.mkdocseditor.data.persistence.SavedDocumentView
 import de.markusressel.mkdocseditor.feature.auth.backendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
 import de.markusressel.mkdocseditor.feature.editor.documentData
+import de.markusressel.mkdocseditor.feature.editor.domain.OpenDocuments
 import de.markusressel.mkdocseditor.feature.editor.domain.WikiTreeHolder
 import de.markusressel.mkdocseditor.feature.editor.sectionData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
@@ -180,8 +181,14 @@ class DocumentSessionTest {
         var failingReads = 0
 
         var openDocument: String? = null
-        override fun onDocumentOpen(wiki: DocumentWiki?, documentId: String?) {
+        override suspend fun take(wiki: DocumentWiki, documentId: String, holder: OpenDocuments.Holder, insist: Boolean) {
             openDocument = documentId
+        }
+
+        override fun has(wiki: DocumentWiki, documentId: String, holder: OpenDocuments.Holder) = openDocument == documentId
+
+        override fun leave(holder: OpenDocuments.Holder) {
+            openDocument = null
         }
 
         val kept = mutableMapOf<String, List<KeptText>>()

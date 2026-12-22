@@ -24,6 +24,7 @@ import de.markusressel.mkdocsrestclient.sync.automerge.RemotePeer
 import de.markusressel.mkdocsrestclient.sync.automerge.RemoteGhost
 import de.markusressel.mkdocsrestclient.sync.automerge.RemotePosition
 import de.markusressel.mkdocsrestclient.sync.automerge.withLineFeeds
+import de.markusressel.mkdocsrestclient.sync.text.TextDiff
 import de.markusressel.mkdocsrestclient.sync.text.TextSplice
 import timber.log.Timber
 import de.markusressel.kodeeditor.library.compose.state.TextSplice as EditorSplice
@@ -199,6 +200,27 @@ internal class EditorTextController(
         forgetAuthors()
     }
 
+    /** Disconnects the editor from its document, but keeps its text. It takes no edits until [goOnWith]. */
+    fun detach() {
+        document = NoDocument
+        stopReveals()
+        editorState.finishAppearing()
+        onPeersChanged(emptyList())
+        onGhostsChanged(emptyList())
+        onPresenceKnownChanged(false)
+    }
+
+    /**
+     * Connects the editor to a document of the page it shows already, after [detach]. The page can have changed since: only
+     * what differs changes, so the selection and what the editor is scrolled to stay.
+     */
+    fun goOnWith(document: EditableTextDocument) {
+        this.document = document
+        val newText = document.text.orEmpty()
+        val splices = TextDiff.diff(text, newText)
+        if (splices.isNotEmpty()) onRemoteChange(newText, splices, appear = false)
+    }
+
     /** Disconnects the editor from its document */
     fun unbind() = bind(NoDocument)
 
@@ -245,8 +267,9 @@ internal class EditorTextController(
      * @param splices the change, each one refers to the text after the one before it
      * @param author who made all of [splices], null if not known
      * @param agentReveals live changes of agents among [splices], whose text is typed out if [revealAllowed]
+     * @param appear whether the inserted text fades in
      */
-    fun onRemoteChange(text: String, splices: List<TextSplice>, author: String? = null, agentReveals: List<AgentReveal> = emptyList()) {
+    fun onRemoteChange(text: String, splices: List<TextSplice>, author: String? = null, agentReveals: List<AgentReveal> = emptyList(), appear: Boolean = true) {
         // a long change shows at once, after what the agent still types out
         val typedOut = agentReveals.filter { reveal ->
             val length = reveal.ranges.sumOf { it.last + 1 - it.first }
@@ -257,7 +280,7 @@ internal class EditorTextController(
         showInEditor {
             editorState.applyRemote(
                 split.splices.map { EditorSplice(it.index, it.deleteCount, it.insert) },
-                appear = true,
+                appear = appear,
                 appearTag = author.orEmpty(),
             )
             // in the same call, so the text of an agent never shows for a frame before it is hidden

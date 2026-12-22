@@ -2,6 +2,7 @@ package de.markusressel.mkdocseditor.feature.editor.ui
 
 import de.markusressel.mkdocsrestclient.sync.automerge.AgentReveal
 import com.github.ajalt.timberkt.Timber
+import de.markusressel.mkdocseditor.feature.editor.domain.OpenDocuments
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
 import de.markusressel.mkdocseditor.feature.uploads.domain.PageMemory
@@ -136,10 +137,17 @@ internal interface DocumentSessionEnvironment {
     suspend fun currentWiki(): DocumentWiki?
 
     /**
-     * @param wiki where the document is
-     * @param documentId the document of this session, null if none
+     * Waits until nobody else has the document in memory, see [OpenDocuments.take]
+     *
+     * @param insist whether another editor has to let go of it
      */
-    fun onDocumentOpen(wiki: DocumentWiki?, documentId: String?)
+    suspend fun take(wiki: DocumentWiki, documentId: String, holder: OpenDocuments.Holder, insist: Boolean)
+
+    /** whether [holder] is the one who may have the document in memory, see [OpenDocuments] */
+    fun has(wiki: DocumentWiki, documentId: String, holder: OpenDocuments.Holder): Boolean
+
+    /** [holder] has no document any more, see [OpenDocuments.leave] */
+    fun leave(holder: OpenDocuments.Holder)
 }
 
 /**
@@ -386,6 +394,31 @@ internal class DocumentSession(
     /** the document closed to get a new id, or because it was given up */
     private var leavingDocument = false
 
+    /**
+     * Another editor has the document of the same page, see [OpenDocuments]. This one shows its last text, and goes on
+     * with the document when it is shown again or the other one is closed.
+     */
+    private var letGo = false
+
+    /** the screen shows this document, so another editor has to let go of it. Not when it only got free again. */
+    private var insists = false
+
+    /** the document only opens again because another editor had it, see [takeBack]: not when this one has it already */
+    private var takesBack = false
+
+    /** nothing opens any more, the page was closed */
+    private var closed = false
+
+    private val holder = object : OpenDocuments.Holder {
+        override val isEditor get() = true
+
+        override suspend fun letGo() = letGoOfDocument()
+
+        override fun onFree() {
+            if (letGo && !closed) takeBack()
+        }
+    }
+
     /** the text the document opened with */
     private var openedText = ""
 
@@ -441,21 +474,63 @@ internal class DocumentSession(
     /** the document the screen asked for last. The open one can have got another id since, see [open] and [renew]. */
     private var requestedId: String? = null
 
-    /** Sets the document of this session. Asking for the same one again, as a screen does each time it shows, changes nothing. */
+    /**
+     * Sets the document of this session. Asking for the same one again, as a screen does each time it shows, only takes
+     * back a document that another editor got meanwhile.
+     */
     fun setDocument(documentId: String?) {
-        if (documentId == requestedId) return
+        insists = true
+        if (documentId == requestedId) {
+            if (letGo) takeBack()
+            return
+        }
         requestedId = documentId
         _documentId.value = documentId
     }
 
     private suspend fun open(documentId: String?) {
+        if (closed) return
+        val onlyBack = takesBack
+        takesBack = false
+        // asked for twice, by the screen and by the editor that closed
+        if (onlyBack && !letGo && documentId == _state.value.documentId) {
+            insists = false
+            return
+        }
+        // the page goes on where this editor let go of it, in its own wiki
+        val resumes = letGo && wiki != null && documentId == _state.value.documentId
         // everything from here on is about this wiki, also when the user selects another one before the document is open
-        val wiki = if (documentId == null) null else environment.currentWiki()
+        val wiki = if (documentId == null) null else if (resumes) this.wiki else environment.currentWiki()
         val currentId = documentId?.let { wiki?.localPages?.currentIdOf(it) }
         if (currentId != null && currentId != documentId) {
             // a link or the back stack still has the id from before the server refused it
             _documentId.value = currentId
             return
+        }
+        val insist = insists
+        insists = false
+        letGoOfDocument()
+        if (documentId == null || wiki == null) {
+            environment.leave(holder)
+            letGo = false
+        } else {
+            try {
+                environment.take(wiki, documentId, holder, insist)
+            } catch (e: CancellationException) {
+                // closed while it waited
+                environment.leave(holder)
+                throw e
+            }
+            // it can have gone to the next one since
+            letGo = !environment.has(wiki, documentId, holder)
+        }
+        if (closed) return environment.leave(holder)
+        // the other editor has it now, and this one is next, see [holder]
+        if (letGo) return
+        if (resumes && documentId != null && wiki?.localPages?.isDiscarded(documentId) == true) {
+            // given up in the other editor
+            leavingDocument = false
+            return onDiscarded(documentId, wiki)
         }
         // the server would only say again that it does not have the page
         val record = documentId?.let { wiki?.localPages?.observe(it)?.first() }
@@ -476,22 +551,13 @@ internal class DocumentSession(
                 hasEarlierText = false,
             )
         }
-        localPageJob?.cancel()
         leavingDocument = false
         showsStoredText = false
         if (documentId != null) scope.launch { host.loadWikiTree(documentId) }
-        storeTyped()
-        syncedDocument?.shutdown()
-        // nothing may reach the old document while the next one loads
-        syncedDocument = null
-        openingTimeout?.cancel()
         _wiki.value = wiki
-        environment.onDocumentOpen(wiki, documentId)
-        text.unbind()
-        localCopyAvailable.value = false
-        unsyncedChanges.value = false
-        readOnly.value = false
         documentLoadFailed = false
+        // a page that goes on keeps its text, its selection and the edit mode while the copy is read
+        if (!resumes) clearText()
 
         if (documentId == null) return
 
@@ -501,7 +567,13 @@ internal class DocumentSession(
         }
 
         val document = createDocument(documentId, wiki)
+        if (closed || letGo) {
+            // it has no edits, so the one who has the page now does not miss any
+            document?.shutdown()
+            return
+        }
         if (document == null) {
+            clearText()
             showsStoredText = true
             scope.launch { loadKeptTexts(documentId) }
             localPageJob = scope.launch { followLocalPage(documentId, wiki, record) }
@@ -513,7 +585,7 @@ internal class DocumentSession(
         document.onLocalColorChanged(localColor)
         document.onPresenceIndexesChanged(presenceIndexes)
         // show the local copy right away, it may hold edits made offline
-        text.bind(document)
+        if (resumes && localCopyAvailable.value && document.hasLocalCopy) text.goOnWith(document) else text.bind(document)
         openedText = text.text
         localCopyAvailable.value = document.hasLocalCopy
         unsyncedChanges.value = document.hasUnsyncedChanges
@@ -523,6 +595,30 @@ internal class DocumentSession(
         localPageJob = scope.launch { followLocalPage(documentId, wiki, record) }
 
         load(documentId, connect = true)
+    }
+
+    private fun clearText() {
+        text.unbind()
+        localCopyAvailable.value = false
+        unsyncedChanges.value = false
+        readOnly.value = false
+    }
+
+    /**
+     * Writes the copy and ends the document, so that another editor can go on with the page. The text stays as it is, and
+     * takes no edits until this one goes on, see [open]. A copy that can't be written stays with the store, see
+     * [LocalDocumentStore.save].
+     */
+    private fun letGoOfDocument() {
+        letGo = true
+        localPageJob?.cancel()
+        openingTimeout?.cancel()
+        ghostTimers.forEach { it.cancel() }
+        storeTyped()
+        syncedDocument?.shutdown()
+        syncedDocument = null
+        // after the shutdown, which can still bring changes from the stored copy
+        text.detach()
     }
 
     /** @return null when the page has a copy that can't be read: then only its stored text shows, and nothing connects */
@@ -568,7 +664,16 @@ internal class DocumentSession(
         }
     }
 
-    private fun reopen() = reopenings.update { it + 1 }
+    private fun reopen() {
+        takesBack = false
+        reopenings.update { it + 1 }
+    }
+
+    /** the document that another editor got meanwhile */
+    private fun takeBack() {
+        takesBack = true
+        reopenings.update { it + 1 }
+    }
 
     private fun listener(documentId: String, wiki: DocumentWiki) = object : AutomergeDocumentSyncManager.Listener {
         override fun onConnectionStatusChanged(connected: Boolean, closeCode: Int?, throwable: Throwable?) {
@@ -724,7 +829,10 @@ internal class DocumentSession(
         // not in [localPageJob]: opening the new id ends that one
         scope.launch {
             try {
-                _documentId.value = wiki.localPages.renew(documentId, typed, shown)
+                val newId = wiki.localPages.renew(documentId, typed, shown)
+                // another editor below this one can be on its way there too
+                insists = !letGo
+                _documentId.value = newId
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1030,10 +1138,8 @@ internal class DocumentSession(
     }
 
     fun close() {
-        localPageJob?.cancel()
-        storeTyped()
-        syncedDocument?.shutdown()
-        syncedDocument = null
-        environment.onDocumentOpen(null, null)
+        closed = true
+        letGoOfDocument()
+        environment.leave(holder)
     }
 }

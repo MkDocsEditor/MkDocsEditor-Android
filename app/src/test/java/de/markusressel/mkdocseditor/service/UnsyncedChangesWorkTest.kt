@@ -191,10 +191,16 @@ class UnsyncedChangesWorkTest {
     }
 
     @Test
-    fun `a page open in the wiki before does not hold back the edits of the page with the same id`() {
+    fun `a page open in the wiki before does not hold back the edits of the page with the same id`() = runBlocking {
         val before = Copies().also { it.unsyncedIds.value = setOf("index") }
         val selected = Copies().also { it.unsyncedIds.value = setOf("index") }
-        val open = OpenDocuments().also { it.set("editor", CopyOfPage(before, "index")) }
+        val open = OpenDocuments().also {
+            it.take(object : OpenDocuments.Holder {
+                override val isEditor get() = true
+                override suspend fun letGo() = Unit
+                override fun onFree() = Unit
+            }, CopyOfPage(before, "index"), insist = true)
+        }
         val tooLarge = TooLargeCopies().also { it.set(CopyOfPage(before, "index"), true) }
 
         val pending = PendingUploads(selected, open, tooLarge)

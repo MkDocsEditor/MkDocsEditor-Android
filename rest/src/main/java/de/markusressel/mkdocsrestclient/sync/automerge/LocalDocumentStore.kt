@@ -7,6 +7,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -118,6 +119,10 @@ interface LocalDocumentStore {
     /** true when a copy of the document is stored, without reading it */
     fun contains(documentId: String): Boolean = load(documentId) != null
 
+    /**
+     * @throws IOException when the copy could not be written, without space on the device for example. The store keeps it in
+     * memory then: whoever loads the copy next gets it, and it is written as soon as that works.
+     */
     fun save(documentId: String, document: StoredDocument)
 
     /**
@@ -300,12 +305,19 @@ class FileDocumentStore(
     /** see [discard] */
     private val discardedIds = mutableSetOf<String>()
 
+    /** the copies that could not be written, see [LocalDocumentStore.save]. Each one has everything of its file. */
+    private val unwritten = ConcurrentHashMap<String, StoredDocument>()
+
+    /** those of [unwritten] whose file could not be read: they lack what is in there, so it goes to the backups */
+    private val unread = mutableSetOf<String>()
+
     private val adapter = moshi.adapter(StoredDocumentJson::class.java)
 
     @Synchronized
-    override fun contains(documentId: String): Boolean = fileFor(documentId).exists()
+    override fun contains(documentId: String): Boolean = unwritten.containsKey(documentId) || fileFor(documentId).exists()
 
     override fun load(documentId: String): StoredDocument? {
+        unwritten[documentId]?.let { return it }
         val file = fileFor(documentId)
         if (!file.exists()) {
             return null
@@ -338,6 +350,13 @@ class FileDocumentStore(
 
     @Synchronized
     override fun scanUnsynced() {
+        unwritten.toMap().forEach { (documentId, document) ->
+            try {
+                save(documentId, document)
+            } catch (e: IOException) {
+                Timber.e(e, "The copy of $documentId still can't be written")
+            }
+        }
         val unregistered = mutableSetOf<String>()
         val unsynced = ids().filterTo(mutableSetOf()) { id ->
             val copy = loadOrNull(id) ?: return@filterTo false
@@ -422,8 +441,20 @@ class FileDocumentStore(
             Timber.i("Not storing the discarded page $documentId")
             return
         }
-        directory.mkdirs()
         val unsynced = isUnsynced(documentId, document)
+        try {
+            write(documentId, document, unsynced)
+            unwritten.remove(documentId)
+        } catch (e: IOException) {
+            unwritten[documentId] = document
+            throw e
+        } finally {
+            trackUnsynced(documentId, unsynced, document.isUnregistered)
+        }
+    }
+
+    private fun write(documentId: String, document: StoredDocument, unsynced: Boolean) {
+        directory.mkdirs()
         val json = StoredDocumentJson(
             documentId = documentId,
             documentState = Base64.getEncoder().encodeToString(document.documentState),
@@ -438,11 +469,14 @@ class FileDocumentStore(
         val target = fileFor(documentId)
         val temp = File(directory, target.name + ".tmp")
         temp.writeText(adapter.toJson(json))
+        if (documentId in unread) {
+            moveAside(target)
+            unread -= documentId
+        }
         if (!temp.renameTo(target)) {
             temp.delete()
             throw IOException("Could not write $target")
         }
-        trackUnsynced(documentId, unsynced, document.isUnregistered)
     }
 
     /** A damaged copy goes to the backups first: whoever writes has the text, which must not get lost because of it */
@@ -451,7 +485,12 @@ class FileDocumentStore(
         val stored = try {
             load(documentId)
         } catch (e: UnreadableCopyException) {
-            if (!e.damaged) throw e
+            if (!e.damaged) {
+                // it may be gone from the memory of the caller after this
+                unwritten[documentId] = change(null)
+                unread += documentId
+                throw e
+            }
             Timber.e(e, "Replacing the damaged copy of $documentId")
             keepAside(documentId)
             null
@@ -466,6 +505,7 @@ class FileDocumentStore(
     @Synchronized
     override fun discard(documentId: String) {
         discardedIds += documentId
+        unwritten.remove(documentId)
         val file = fileFor(documentId)
         if (file.exists() && !file.delete()) throw IOException("Could not delete $file")
         trackUnsynced(documentId, false)
@@ -474,15 +514,15 @@ class FileDocumentStore(
 
     @Synchronized
     override fun ids(): List<String> {
-        val files = directory.listFiles { file -> file.isFile && file.name.endsWith(".json") } ?: return emptyList()
-        return files.mapNotNull { file ->
+        val files = directory.listFiles { file -> file.isFile && file.name.endsWith(".json") }.orEmpty()
+        return (unwritten.keys + files.mapNotNull { file ->
             try {
                 adapter.fromJson(file.readText())?.documentId
             } catch (e: Exception) {
                 Timber.e(e, "Unreadable local copy $file")
                 null
             }
-        }.sorted()
+        }).distinct().sorted()
     }
 
     /**
@@ -493,15 +533,20 @@ class FileDocumentStore(
 
     @Synchronized
     override fun keepAside(documentId: String) {
-        val file = fileFor(documentId)
+        // its file is older
+        unwritten[documentId]?.let { save(documentId, it) }
+        moveAside(fileFor(documentId))
+        trackUnsynced(documentId, false)
+    }
+
+    private fun moveAside(file: File) {
         if (!file.exists()) return
         val backups = File(directory, BACKUP_DIRECTORY).apply { mkdirs() }
         val backup = File(backups, "${file.nameWithoutExtension}-${System.currentTimeMillis()}.json")
         if (!file.renameTo(backup)) {
             throw IOException("Could not keep $file aside")
         }
-        trackUnsynced(documentId, false)
-        Timber.w("Kept the local copy of $documentId aside as $backup")
+        Timber.w("Kept the local copy $file aside as $backup")
     }
 
     /** @param origin only look at copies of this server, null for all copies. @return the ids with unsynced changes */
@@ -526,6 +571,7 @@ class FileDocumentStore(
     @Synchronized
     fun deleteCopiesOf(origin: String) {
         ids().filter { loadOrNull(it)?.origin == origin }.forEach { id ->
+            unwritten.remove(id)
             fileFor(id).delete()
             trackUnsynced(id, false)
         }
@@ -543,6 +589,7 @@ class FileDocumentStore(
     /** Deletes all copies and backups in this store */
     @Synchronized
     fun deleteAll() {
+        unwritten.clear()
         directory.deleteRecursively()
         _unsyncedIds.value = emptySet()
         _keptTextIds.value = emptySet()
