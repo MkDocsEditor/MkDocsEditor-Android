@@ -535,7 +535,14 @@ class AutomergeDocumentSyncManager(
         Timber.e(panic, "Automerge panicked, loading the local copy of ${session.documentId} again")
         handler.removeCallbacks(syncRunnable)
         handler.removeCallbacks(persistRunnable)
-        session.reloadAfterPanic()
+        try {
+            session.reloadAfterPanic()
+        } catch (e: UnreadableCopyException) {
+            Timber.e(e, "The stored copy of ${session.documentId} can't be read either")
+            disconnect(reason = "No readable copy")
+            listener.onLocalCopyUnreadable()
+            return
+        }
         if (connection.isConnected) {
             dropConnection(CloseCode.GOING_AWAY, "Reloading the document")
             // reconnects like after a failure, with a new sync state for the new copy

@@ -1,5 +1,8 @@
 package de.markusressel.mkdocseditor.feature.editor.ui
 
+import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPages
+import de.markusressel.mkdocsrestclient.sync.automerge.UnreadableCopyException
+import de.markusressel.mkdocseditor.feature.uploads.domain.UnreadableCopy
 import de.markusressel.mkdocseditor.data.persistence.SavedDocumentView
 import de.markusressel.mkdocseditor.feature.auth.backendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
@@ -164,11 +167,17 @@ class DocumentSessionTest {
             documentId: String,
             listener: AutomergeDocumentSyncManager.Listener,
             instanceId: String,
-        ): SyncedDocument = FakeDocument(documentId, localCopyText, listener).also {
+        ): SyncedDocument = if (failingReads > 0) {
+            failingReads--
+            throw UnreadableCopyException(documentId, damaged = true, java.io.IOException("no JSON"))
+        } else FakeDocument(documentId, localCopyText, listener).also {
             lastInstanceId = instanceId
             onCreated(it)
             documents += it
         }
+
+        /** how often the copy still can't be read */
+        var failingReads = 0
 
         var openDocument: String? = null
         override fun onDocumentOpen(wiki: DocumentWiki?, documentId: String?) {
@@ -212,9 +221,15 @@ class DocumentSessionTest {
         override fun observe(id: String) = pages.map { it[id] }.distinctUntilChanged()
 
         val typed = mutableListOf<String?>()
+        var unreadable: (String) -> UnreadableCopy = { UnreadableCopy.Readable }
 
         /** the texts stored besides the copies */
         val stored = mutableListOf<Pair<String, String>>()
+
+        override suspend fun onUnreadable(id: String): UnreadableCopy {
+            calls += "unreadable $id"
+            return unreadable(id)
+        }
 
         override suspend fun storeText(id: String, text: String) {
             stored += id to text
@@ -312,6 +327,12 @@ class DocumentSessionTest {
 
         override fun onRenewalFailed() {
             renewalsFailed++
+        }
+
+        var copiesLost = 0
+
+        override fun onCopyLost() {
+            copiesLost++
         }
     }
 
@@ -1229,6 +1250,138 @@ class DocumentSessionTest {
     }
 
     @Test
+    fun `a copy that can't be read once is read again, and nothing takes its place`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.failingReads = 2
+        f.open()
+        advanceTimeBy(COPY_READ_TIME_MS)
+
+        assertEquals("my text", f.fieldText)
+        assertTrue(f.session.editable.value)
+        assertEquals(emptyList(), f.environment.localPages.calls)
+        assertFalse(f.state.copyNotReadable)
+    }
+
+    @Test
+    fun `a new page with a damaged copy shows its stored text, which can not be edited`() = test { f ->
+        f.environment.localPages.put(localPage("page"))
+        f.environment.cached = CachedDocument("minze", "stored text")
+        f.environment.failingReads = 3
+        f.environment.localPages.unreadable = {
+            f.environment.localPages.put(localPage("page", PageState.Rejected, LocalPages.REASON_UNREADABLE))
+            UnreadableCopy.StoredText
+        }
+        f.open()
+        advanceTimeBy(COPY_READ_TIME_MS)
+
+        assertEquals("stored text", f.fieldText)
+        assertFalse(f.session.editable.value)
+        assertFalse(f.state.loading)
+        assertEquals(LocalPageState.Refused, f.state.localState)
+        assertEquals(LocalPages.REASON_UNREADABLE, f.state.refusal?.reason)
+        assertEquals(emptyList(), f.environment.documents)
+
+        // it can be read again, and goes on as before
+        f.environment.localCopyText = "my text"
+        f.environment.localPages.put(localPage("page"))
+        advanceTimeBy(COPY_READ_TIME_MS)
+        assertEquals("my text", f.fieldText)
+        assertTrue(f.session.editable.value)
+    }
+
+    @Test
+    fun `the stored text shows before the server is asked`() = test { f ->
+        f.environment.localPages.put(localPage("page", PageState.Rejected, LocalPages.REASON_UNREADABLE))
+        f.environment.cached = CachedDocument("minze", "stored text")
+        f.environment.loadAnswer = CompletableDeferred()
+        f.environment.failingReads = 3
+        f.environment.localPages.unreadable = { UnreadableCopy.StoredText }
+        f.open()
+        advanceTimeBy(1_000)
+        assertEquals("stored text", f.fieldText)
+        assertFalse(f.state.loading)
+    }
+
+    @Test
+    fun `a page of the server with a damaged copy loads from the server, and the user is told`() = test { f ->
+        f.environment.failingReads = 3
+        f.environment.localPages.unreadable = {
+            f.environment.kept["page"] = listOf(KeptText("page", "stored text", keptAt = 1, ofDamagedCopy = true))
+            UnreadableCopy.SetAside
+        }
+        f.open()
+        advanceTimeBy(COPY_READ_TIME_MS)
+        f.document.connected()
+        f.document.textArrived("server text")
+
+        assertEquals("server text", f.fieldText)
+        assertTrue(f.state.hasKeptText)
+        assertTrue(f.state.keptOfDamagedCopy)
+        assertEquals(0, f.host.copiesLost)
+    }
+
+    @Test
+    fun `the user is told about a damaged copy the device has no other text of`() = test { f ->
+        f.environment.failingReads = 3
+        f.environment.localPages.unreadable = { UnreadableCopy.SetAside }
+        f.open()
+        advanceTimeBy(COPY_READ_TIME_MS)
+        assertEquals(1, f.host.copiesLost)
+        assertEquals(1, f.document.connects)
+    }
+
+    @Test
+    fun `a copy that can't be read now stays, nothing is loaded over it, and the user tries again`() = test { f ->
+        f.environment.cached = CachedDocument("beet", "stored text")
+        for (unreadable in listOf({ UnreadableCopy.NotNow }, { throw java.io.IOException("disk full") })) {
+            f.environment.failingReads = 3
+            f.environment.localPages.unreadable = { unreadable() }
+            if (f.environment.documents.isEmpty()) f.open() else f.session.setDocument("other")
+            advanceTimeBy(COPY_READ_TIME_MS)
+
+            assertTrue(f.state.copyNotReadable)
+            assertEquals("stored text", f.fieldText)
+            assertFalse(f.session.editable.value)
+            val before = f.environment.documents.size
+
+            f.environment.localCopyText = "my text"
+            f.session.retry()
+            advanceTimeBy(COPY_READ_TIME_MS)
+
+            assertFalse(f.state.copyNotReadable)
+            assertEquals("my text", f.fieldText)
+            assertEquals(before + 1, f.environment.documents.size)
+        }
+    }
+
+    @Test
+    fun `an open page whose copy broke opens again, with what the editor showed stored`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.open()
+        f.type("my text, typed")
+        f.document.listener.onLocalCopyUnreadable()
+        advanceTimeBy(COPY_READ_TIME_MS)
+        assertEquals("page" to "my text, typed", f.environment.localPages.stored.first())
+        assertEquals(2, f.environment.documents.size)
+    }
+
+    @Test
+    fun `an open page the server has already, and whose copy is in the backups, opens again from there`() = test { f ->
+        f.environment.localCopyText = "my text"
+        f.environment.onCreated = { it.isUnregistered = true }
+        f.environment.localPages.put(localPage("page", PageState.Rejected, LocalPages.REASON_UNREADABLE))
+        f.open()
+        f.environment.localCopyText = null
+        f.environment.onCreated = {}
+
+        f.environment.localPages.put(localPage("page", PageState.Done))
+        advanceUntilIdle()
+
+        assertEquals(2, f.environment.documents.size)
+        assertEquals(1, f.document.connects)
+    }
+
+    @Test
     fun `typed text is stored besides the copy after a while, and at once when the editor stops or closes`() = test { f ->
         val stored = f.environment.localPages.stored
         f.environment.localCopyText = "my text"
@@ -1272,6 +1425,9 @@ class DocumentSessionTest {
     }
 
     private companion object {
+        /** longer than all tries to read a copy */
+        const val COPY_READ_TIME_MS = 2_000L
+
         fun localPage(id: String, state: PageState = PageState.Staged, reason: String? = null) =
             StagedPage(id, UploadOwner("wiki:443", "anna"), PageKind.Page, "garten/$id.md", state, reason)
     }

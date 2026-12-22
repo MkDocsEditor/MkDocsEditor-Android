@@ -403,6 +403,8 @@ internal class CodeEditorViewModel @Inject constructor(
             }
 
             override fun onRenewalFailed() = showMessage(context.getString(R.string.local_page_not_stored))
+
+            override fun onCopyLost() = showMessage(context.getString(R.string.copy_damaged_lost))
         },
         instanceId = instanceId,
     )
@@ -428,6 +430,8 @@ internal class CodeEditorViewModel @Inject constructor(
                         isNoOfflineVersionVisible = state.noOfflineVersion,
                         isTooLargeForServer = state.tooLargeForServer,
                         hasKeptText = state.hasKeptText,
+                        isKeptOfDamagedCopy = state.keptOfDamagedCopy,
+                        isCopyNotReadable = state.copyNotReadable,
                         isNotLoadable = state.notLoadable,
                         localState = state.localState,
                         refusal = state.refusal,
@@ -1809,6 +1813,10 @@ internal class CodeEditorViewModel @Inject constructor(
         val isTooLargeForServer: Boolean = false,
         /** see [DocumentSession.State.hasKeptText] */
         val hasKeptText: Boolean = false,
+        /** see [DocumentSession.State.keptOfDamagedCopy] */
+        val isKeptOfDamagedCopy: Boolean = false,
+        /** see [DocumentSession.State.copyNotReadable] */
+        val isCopyNotReadable: Boolean = false,
         /** see [DocumentSession.State.notLoadable] */
         val isNotLoadable: Boolean = false,
         /** see [DocumentSession.State.localState] */

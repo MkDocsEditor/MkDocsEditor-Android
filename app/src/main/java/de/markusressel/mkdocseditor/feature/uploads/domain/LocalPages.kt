@@ -24,6 +24,9 @@ import de.markusressel.mkdocsrestclient.sync.automerge.PageAdoption
 import de.markusressel.mkdocsrestclient.sync.automerge.StoredDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.hexToBytes
 import de.markusressel.mkdocsrestclient.sync.automerge.newStoredPage
+import de.markusressel.mkdocsrestclient.sync.automerge.UnreadableCopyException
+import de.markusressel.mkdocsrestclient.sync.automerge.loadOrNull
+import de.markusressel.mkdocsrestclient.sync.automerge.textOrNull
 import de.markusressel.mkdocsrestclient.sync.automerge.withLineFeeds
 import java.io.IOException
 import java.util.Base64
@@ -38,6 +41,21 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
+
+/** How a page goes on whose copy could not be read, see [LocalPages.onUnreadable] */
+internal enum class UnreadableCopy {
+    /** it works again */
+    Readable,
+
+    /** The server does not have the page: it shows the stored text until the user or its new id brings it further, see [StagedPage] */
+    StoredText,
+
+    /** The copy was damaged and is in the backups. The page starts again from the server, see [KeptText.ofDamagedCopy] */
+    SetAside,
+
+    /** the storage does not give the copy now, which stays */
+    NotNow,
+}
 
 /** Placeholder of a folder that is not on the server and was not created here either, see [LocalPages.syncRows] */
 private const val MISSING_FOLDER_PREFIX = "missing:"
@@ -227,11 +245,43 @@ internal class LocalPages(
         pages.documents.findById(id)?.let { pages.documents.standardOperation().remove(it) }
     }
 
+    /**
+     * The copy of a page that is opened could not be read several times in a row: decides how the page goes on. Nothing
+     * replaces the copy unless it is damaged for good, and then its bytes go to the backups.
+     *
+     * @throws Exception when that could not be stored; the copy stays then
+     */
+    fun onUnreadable(id: String): UnreadableCopy = synchronized(lock) {
+        val error = readError(id) ?: return UnreadableCopy.Readable
+        // the storage did not give the bytes: that says nothing about the copy
+        if (error is IOException && (error as? UnreadableCopyException)?.damaged != true) return UnreadableCopy.NotNow
+        val page = get(id)
+        when {
+            page == null || page.state == PageState.Done -> setDamagedAside(id)
+            page.reason != ReservationReason.PAGE_DELETED && pages.documents.findById(id)?.local == false -> onUnreadableOnServer(page)
+            else -> {
+                // like when it registers, see [prepare]
+                shared.unreadable[id] = MAX_READS
+                if (page.state == PageState.Staged) reject(id, if (page.sent) REASON_UNREADABLE else ReservationReason.ID_EXISTS, null)
+                return UnreadableCopy.StoredText
+            }
+        }
+        if (copies.contains(id)) UnreadableCopy.NotNow else UnreadableCopy.SetAside
+    }
+
+    /** The text the device has of the page may hold edits the server does not have, so the one of the server must not replace it unnoticed */
+    private fun setDamagedAside(id: String) {
+        val text = pages.contents.findByDocumentId(id)?.text
+        // first, so that nothing is lost when the app ends in between
+        if (!text.isNullOrBlank()) copies.keepText(KeptText(id, text, clock(), owner.origin, ofDamagedCopy = true))
+        copies.keepAside(id)
+    }
+
     /** The server has a page whose registration got no answer, and whose copy could not be read since: never a second one */
     private fun onUnreadableOnServer(page: StagedPage) {
         if (isReadable(page.id)) return registerAgain(page.id)
         try {
-            copies.keepAside(page.id)
+            setDamagedAside(page.id)
         } catch (e: IOException) {
             // again with the next tree
             Timber.e(e) { "Could not move the unreadable copy of ${page.path} out of the way" }
@@ -719,7 +769,7 @@ internal class LocalPages(
     private fun dropFormer(former: String, id: String) {
         val moved = copies.keptTexts(id).map { it.keptAt to it.text }
         copies.keptTexts(former).filter { (it.keptAt to it.text) !in moved }
-            .forEach { copies.keepText(KeptText(id, it.text, it.keptAt, it.origin)) }
+            .forEach { copies.keepText(KeptText(id, it.text, it.keptAt, it.origin, it.ofDamagedCopy)) }
         dropCopy(former)
         copies.discardKeptTexts(former)
     }
@@ -729,12 +779,15 @@ internal class LocalPages(
         if (copies.contains(id) && !(isUnregistered(id) && isReadable(id))) copies.keepAside(id) else copies.discard(id)
     }
 
-    private fun isReadable(id: String): Boolean = try {
+    private fun isReadable(id: String): Boolean = readError(id) == null
+
+    /** @return why the copy can't be read, null when it can */
+    private fun readError(id: String): Exception? = try {
         textOf(readCopy(id))
-        true
+        null
     } catch (e: Exception) {
         Timber.w(e) { "The copy of $id can't be read" }
-        false
+        e
     }
 
     /**
@@ -860,23 +913,12 @@ internal class LocalPages(
     /** @throws Exception when the copy can't be read now */
     private fun readCopy(id: String): StoredDocument = copies.load(id) ?: throw IOException("The copy of $id is empty or gone")
 
-    /** @return null when there is no copy, or none that can be read. Only for what does not replace the copy. */
-    private fun load(id: String): StoredDocument? = try {
-        copies.load(id)
-    } catch (e: Exception) {
-        Timber.e(e) { "Unreadable copy of $id" }
-        null
-    }
+    private fun load(id: String): StoredDocument? = copies.loadOrNull(id)
 
     private fun textOf(copy: StoredDocument): String = AutomergeTextDocument.load(copy.documentState).text
 
     /** the text of the copy, or what the database has of it */
-    private fun readableTextOf(id: String): String? = try {
-        load(id)?.let(::textOf)
-    } catch (e: Exception) {
-        Timber.e(e) { "Unreadable text in the copy of $id" }
-        null
-    } ?: pages.contents.findByDocumentId(id)?.text
+    private fun readableTextOf(id: String): String? = copies.textOrNull(id) ?: pages.contents.findByDocumentId(id)?.text
 
     companion object {
         /** The time for [storeTree]: only goes forward, also when the clock of the device is set, and starts again with the app */

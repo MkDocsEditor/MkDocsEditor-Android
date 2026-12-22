@@ -5,6 +5,7 @@ import java.net.NoRouteToHostException
 import java.net.UnknownHostException
 import java.net.ConnectException
 import com.github.kittinunf.fuel.core.FuelError
+import de.markusressel.mkdocseditor.feature.uploads.domain.UnreadableCopy
 import com.squareup.moshi.Moshi
 import de.markusressel.mkdocseditor.data.persistence.StagedPagePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.base.WikiDatabase
@@ -1284,6 +1285,91 @@ class LocalPagesTest {
         copies.save(id, StoredDocument(copy.documentState, copy.actorId, "e1", copy.heads!!, copy.heads, copy.origin))
     }
 
+    /** cuts off the stored copy, like a write that did not get to the disk */
+    private fun damage(id: String) = File(directory, "copies/$id.json").let { it.writeText(it.readText().dropLast(30)) }
+
+    @Test
+    fun `a damaged copy of a page of the server goes to the backups, with the text the device has kept for the user`() {
+        storeSynced("beet", "# Beet")
+        type("beet", "# Beet and mine")
+        local.storeText("beet", "# Beet and mine")
+        damage("beet")
+
+        assertEquals(UnreadableCopy.SetAside, local.onUnreadable("beet"))
+
+        assertFalse(copies.contains("beet"))
+        assertEquals(1, files.backups().size)
+        val kept = copies.keptTexts("beet").single()
+        assertEquals("# Beet and mine", kept.text)
+        assertTrue(kept.ofDamagedCopy)
+        restart()
+        assertTrue(copies.keptTexts("beet").single().ofDamagedCopy)
+    }
+
+    @Test
+    fun `a copy that can't be read for a moment stays where it is`() {
+        storeSynced("beet", "# Beet")
+        type("beet", "# Beet and mine")
+        assertEquals(UnreadableCopy.Readable, local.onUnreadable("beet"))
+        copies.unreadable = 1
+        assertEquals(UnreadableCopy.NotNow, local.onUnreadable("beet"))
+        assertEquals("# Beet and mine", textOf("beet"))
+        assertTrue(copies.keptTexts("beet").isEmpty())
+
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        copies.unreadable = 1
+        assertEquals(UnreadableCopy.NotNow, local.onUnreadable(page))
+        assertEquals(PageState.Staged, local.get(page)!!.state)
+    }
+
+    @Test
+    fun `a damaged new page goes on with its stored text, on its own only when the server can't have it`() {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        local.storeText(page, "my text")
+        damage(page)
+        assertEquals(UnreadableCopy.StoredText, local.onUnreadable(page))
+        assertTrue(copies.contains(page))
+        val renewed = local.renew(page)
+        assertEquals("my text", textOf(renewed))
+        assertTrue(local.get(renewed)!!.earlierTextNotice)
+
+        records.update(renewed) { it.copy(sent = true) }
+        damage(renewed)
+        assertEquals(UnreadableCopy.StoredText, local.onUnreadable(renewed))
+        assertEquals(LocalPages.REASON_UNREADABLE, local.get(renewed)!!.reason)
+        assertFalse(local.get(renewed)!!.needsNewId)
+        assertTrue(local.discard(renewed))
+        assertEquals(setOf("index", "garten/", "garten/beet"), storedTree())
+        assertEquals(2, files.backups().size)
+    }
+
+    @Test
+    fun `a damaged new page that the server has already is not doubled when it is opened`() {
+        val page = createdWithoutAnswer()
+        local.storeText(page, "my text")
+        records.update(page) { it.retried().copy(sent = true) }
+        now += 1_000
+        local.storeTree(tree(more = arrayOf(page)), requestedAt = now)
+
+        assertEquals(UnreadableCopy.SetAside, local.onUnreadable(page))
+
+        assertEquals(PageState.Done, local.get(page)!!.state)
+        assertEquals("my text", copies.keptTexts(page).single().text)
+        assertTrue(local.due().isEmpty())
+    }
+
+    @Test
+    fun `the text of a page that is gone or has another id is not stored again`() {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        local.reject(page, ReservationReason.ID_EXISTS, null)
+        val renewed = local.renew(page)
+        local.storeText(page, "late")
+        assertNull(pages.contents.findByDocumentId(page))
+        assertTrue(local.discard(renewed))
+        local.storeText(renewed, "late")
+        assertNull(pages.contents.findByDocumentId(renewed))
+    }
+
     private fun failWith(error: Throwable?) {
         api.failure = error?.let { FuelError.wrap(it) }
     }
@@ -1325,17 +1411,5 @@ class LocalPagesTest {
         register()
         assertEquals(2, api.registrations.size)
         assertTrue(ids.all { local.get(it)!!.sent })
-    }
-
-    @Test
-    fun `the text of a page that is gone or has another id is not stored again`() {
-        val page = local.create(PageKind.Page, "minze", "s-garten")
-        local.reject(page, ReservationReason.ID_EXISTS, null)
-        val renewed = local.renew(page)
-        local.storeText(page, "late")
-        assertNull(pages.contents.findByDocumentId(page))
-        assertTrue(local.discard(renewed))
-        local.storeText(renewed, "late")
-        assertNull(pages.contents.findByDocumentId(renewed))
     }
 }

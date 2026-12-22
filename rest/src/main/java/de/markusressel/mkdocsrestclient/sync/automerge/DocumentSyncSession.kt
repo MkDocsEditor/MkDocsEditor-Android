@@ -253,6 +253,12 @@ class DocumentSyncSession(
         fun onLocalEditsKeptAside() {}
 
         /**
+         * The local copy had to be loaded again, and can't be read any more. The session has none now and stays
+         * disconnected: the document of the server must not take its place unnoticed. The page has to be opened again.
+         */
+        fun onLocalCopyUnreadable() {}
+
+        /**
          * The document was deleted on the server. The local copy is kept.
          */
         fun onDocumentDeleted() {}
@@ -323,18 +329,24 @@ class DocumentSyncSession(
     // until this session persists, which keeps it aside (see reconcileWithStore). Its edits must never reach this server.
     private var local: LocalCopy? = loadStoredCopy()
 
-    private fun loadStoredCopy(): LocalCopy? =
-        store.load(documentId)?.takeUnless { it.isFromOtherServer(origin) }?.let { stored ->
-            storedState = stored.documentState
-            storedOrigin = stored.origin
-            LocalCopy(
-                document = AutomergeTextDocument.load(stored.documentState, stored.actorId.hexToBytes()),
-                actorId = stored.actorId,
-                epoch = stored.epoch,
-                serverHeads = stored.serverHeads,
-                serverHeadsUnusable = stored.serverHeadsUnusable,
-            )
+    /** @throws UnreadableCopyException when there is a copy that can't be read */
+    private fun loadStoredCopy(): LocalCopy? {
+        val stored = store.load(documentId)?.takeUnless { it.isFromOtherServer(origin) } ?: return null
+        val document = try {
+            AutomergeTextDocument.load(stored.documentState, stored.actorId.hexToBytes())
+        } catch (e: Exception) {
+            throw UnreadableCopyException(documentId, damaged = true, e)
         }
+        storedState = stored.documentState
+        storedOrigin = stored.origin
+        return LocalCopy(
+            document = document,
+            actorId = stored.actorId,
+            epoch = stored.epoch,
+            serverHeads = stored.serverHeads,
+            serverHeadsUnusable = stored.serverHeadsUnusable,
+        )
+    }
 
     private var send: ((String) -> Unit)? = null
 
@@ -486,11 +498,14 @@ class DocumentSyncSession(
      * Loads the local copy again from the store, after Automerge panicked: the copy in memory is broken then, every call
      * on it panics too. Edits that were not persisted yet are lost, the server still has those it got. Call
      * [onDisconnected] as well, the sync state belongs to the broken copy.
+     *
+     * @throws UnreadableCopyException when the stored copy can't be read: then this session has none any more
      */
     fun reloadAfterPanic() {
-        local = loadStoredCopy()
+        local = null
         dirty = false
         pendingAgentChanges.clear()
+        local = loadStoredCopy()
         listener.onTextReplaced(local?.document?.text ?: "")
     }
 

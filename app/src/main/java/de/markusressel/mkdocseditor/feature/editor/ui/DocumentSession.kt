@@ -14,12 +14,15 @@ import de.markusressel.mkdocsrestclient.sync.automerge.RemotePeer
 import de.markusressel.mkdocsrestclient.sync.automerge.RemoteGhost
 import de.markusressel.mkdocsrestclient.sync.automerge.RemotePosition
 import de.markusressel.mkdocsrestclient.sync.automerge.SyncedDocument
+import de.markusressel.mkdocsrestclient.sync.automerge.UnreadableCopyException
 import de.markusressel.mkdocsrestclient.sync.automerge.protocol.CloseCode
 import de.markusressel.mkdocsrestclient.sync.text.TextSplice
+import de.markusressel.mkdocseditor.feature.uploads.data.PageState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
 import de.markusressel.mkdocseditor.feature.uploads.domain.DiscardOutcome
 import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageRecords
 import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
+import de.markusressel.mkdocseditor.feature.uploads.domain.UnreadableCopy
 import de.markusressel.mkdocseditor.feature.uploads.domain.localState
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -55,6 +58,10 @@ private const val INDICATOR_DELAY_MS = 2_000L
  * but one that hangs, or a proxy in front of it, only fails after the timeouts: the websocket upgrade gives up after 15 s.
  */
 internal const val OPENING_TIMEOUT_MS = 3_000L
+
+/** a copy that can't be read this often in a row is given up, one failure can be of the moment */
+private const val COPY_READS = 3
+private const val COPY_READ_DELAY_MS = 300L
 
 /** how long after the last typing the text is stored */
 internal const val STORE_TEXT_DELAY_MS = 2_000L
@@ -213,6 +220,9 @@ internal class DocumentSession(
 
         /** the page could not be stored under its new id, it stays as it is */
         fun onRenewalFailed()
+
+        /** the copy of the page was damaged and could not be read, and the device has no other text of it to show the user */
+        fun onCopyLost()
     }
 
     data class State(
@@ -237,6 +247,10 @@ internal class DocumentSession(
          * before the server started it anew), until the user discards them. See [LocalDocumentStore.keepText].
          */
         val hasKeptText: Boolean = false,
+        /** [hasKeptText] is about a copy that could not be read, see [KeptText.ofDamagedCopy] */
+        val keptOfDamagedCopy: Boolean = false,
+        /** the copy of the page can't be read now, so nothing is loaded over it, see [retry] */
+        val copyNotReadable: Boolean = false,
         /** the document of the server could not be loaded several times, and the session stopped trying */
         val notLoadable: Boolean = false,
         /** how the page stands while only this device has it, null once the server has it */
@@ -375,6 +389,9 @@ internal class DocumentSession(
     /** the page that could not get its new id: only the user tries again */
     private var renewalFailedOf: String? = null
 
+    /** the open document is only shown, because its copy can't be read: there is no [syncedDocument] */
+    private var showsStoredText = false
+
     /** stores the text some time after the user typed, see [onTyped] */
     private var storeJob: Job? = null
 
@@ -448,6 +465,8 @@ internal class DocumentSession(
                 noOfflineVersion = false,
                 tooLargeForServer = false,
                 hasKeptText = false,
+                keptOfDamagedCopy = false,
+                copyNotReadable = false,
                 notLoadable = false,
                 localState = null,
                 refusal = null,
@@ -456,6 +475,7 @@ internal class DocumentSession(
         }
         localPageJob?.cancel()
         leavingDocument = false
+        showsStoredText = false
         if (documentId != null) scope.launch { host.loadWikiTree(documentId) }
         storeTyped()
         syncedDocument?.shutdown()
@@ -477,8 +497,14 @@ internal class DocumentSession(
             return
         }
 
-        val document = withContext(environment.ioDispatcher) {
-            wiki.createSyncedDocument(documentId, listener(documentId, wiki), instanceId)
+        val document = createDocument(documentId, wiki)
+        if (document == null) {
+            showsStoredText = true
+            scope.launch { loadKeptTexts(documentId) }
+            localPageJob = scope.launch { followLocalPage(documentId, wiki, record) }
+            load(documentId, connect = false)
+            if (_state.value.loading) showOfflineVersionIfPossible()
+            return
         }
         syncedDocument = document
         document.onLocalColorChanged(localColor)
@@ -495,6 +521,42 @@ internal class DocumentSession(
 
         load(documentId, connect = true)
     }
+
+    /** @return null when the page has a copy that can't be read: then only its stored text shows, and nothing connects */
+    private suspend fun createDocument(documentId: String, wiki: DocumentWiki): SyncedDocument? {
+        repeat(COPY_READS - 1) {
+            readDocument(documentId, wiki)?.let { return it }
+            delay(COPY_READ_DELAY_MS)
+        }
+        readDocument(documentId, wiki)?.let { return it }
+        val outcome = try {
+            wiki.localPages.onUnreadable(documentId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.e(e) { "Could not move the damaged copy of $documentId out of the way" }
+            UnreadableCopy.NotNow
+        }
+        val document = when (outcome) {
+            UnreadableCopy.StoredText -> return null
+            UnreadableCopy.NotNow -> null
+            UnreadableCopy.Readable, UnreadableCopy.SetAside -> readDocument(documentId, wiki)
+        }
+        if (document == null) _state.update { old -> old.copy(copyNotReadable = true) }
+        if (outcome == UnreadableCopy.SetAside && withContext(environment.ioDispatcher) { wiki.keptTexts(documentId).none { it.ofDamagedCopy } }) {
+            host.onCopyLost()
+        }
+        return document
+    }
+
+    private suspend fun readDocument(documentId: String, wiki: DocumentWiki): SyncedDocument? = try {
+        withContext(environment.ioDispatcher) { wiki.createSyncedDocument(documentId, listener(documentId, wiki), instanceId) }
+    } catch (e: UnreadableCopyException) {
+        Timber.e(e) { "Could not read the copy of $documentId" }
+        null
+    }
+
+    private fun reopen() = reopenings.update { it + 1 }
 
     private fun listener(documentId: String, wiki: DocumentWiki) = object : AutomergeDocumentSyncManager.Listener {
         override fun onConnectionStatusChanged(connected: Boolean, closeCode: Int?, throwable: Throwable?) {
@@ -583,6 +645,22 @@ internal class DocumentSession(
             wiki.onServerAnswered()
         }
 
+        // like a page that is opened with such a copy
+        override fun onLocalCopyUnreadable() {
+            // the editor still shows what was typed last
+            val shown = text.text.takeIf { localCopyAvailable.value }
+            scope.launch {
+                try {
+                    if (shown != null) wiki.localPages.storeText(documentId, shown)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.e(e) { "Could not store the text of $documentId" }
+                }
+                reopen()
+            }
+        }
+
         override fun onLocalEditsKeptAside() {
             scope.launch { loadKeptTexts(documentId) }
         }
@@ -613,6 +691,11 @@ internal class DocumentSession(
                 // a record also ends when the server has the page, and steps in between can be missing here
                 page == null && last != null && wiki.localPages.isDiscarded(documentId) -> onDiscarded(documentId, wiki)
                 page?.needsNewId == true -> renew(documentId, wiki)
+                // the user tried it again, or the server has it: its copy may be readable now, or in the backups
+                showsStoredText && last?.state != page?.state && page?.state != PageState.Rejected -> reopen()
+                // the server has the page and its copy went to the backups, so the answer this document waits for never comes
+                last?.state != PageState.Done && page?.state == PageState.Done && page.adoption == null &&
+                    syncedDocument?.isUnregistered == true -> reopen()
                 // it did not connect while it was deleted; a page that registers first waits for that
                 isBack -> reconnect()
             }
@@ -634,7 +717,7 @@ internal class DocumentSession(
             } catch (e: Exception) {
                 Timber.e(e) { "Could not give the page $documentId a new id" }
                 onRenewalFailed(documentId)
-                reopenings.update { it + 1 }
+                reopen()
             }
         }
     }
@@ -729,6 +812,10 @@ internal class DocumentSession(
                 // the offline version, if the server does not answer in time
                 loadedDocument = cached
                 showCachedDocument(cached)
+            } else if (showsStoredText) {
+                loadedDocument = cached
+                updateTitle(cached)
+                showOfflineVersionIfPossible()
             }
         }
         // a failed load may know nothing, while the cached text is still the offline version
@@ -793,8 +880,10 @@ internal class DocumentSession(
 
     private suspend fun loadKeptTexts(documentId: String) {
         val wiki = wiki ?: return
-        val kept = withContext(environment.ioDispatcher) { wiki.keptTexts(documentId).isNotEmpty() }
-        if (_documentId.value == documentId) _state.update { old -> old.copy(hasKeptText = kept) }
+        val kept = withContext(environment.ioDispatcher) { wiki.keptTexts(documentId) }
+        if (_documentId.value == documentId) _state.update { old ->
+            old.copy(hasKeptText = kept.isNotEmpty(), keptOfDamagedCopy = kept.lastOrNull()?.ofDamagedCopy == true)
+        }
     }
 
     /** @return the texts the device kept for the open document, see [State.hasKeptText] */
@@ -815,6 +904,7 @@ internal class DocumentSession(
     /** Asks the server again for a document that is not on this device, or for changes it refused as too large */
     fun retry() {
         val documentId = _documentId.value ?: return
+        if (showsStoredText) return reopen()
         // shows again if the server refuses them again
         _state.update { old -> old.copy(tooLargeForServer = false, notLoadable = false) }
         reconnect()

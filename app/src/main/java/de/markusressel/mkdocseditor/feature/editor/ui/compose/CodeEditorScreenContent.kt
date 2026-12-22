@@ -780,7 +780,14 @@ private fun EditorBanners(uiState: CodeEditorViewModel.UiState, onUiEvent: (Code
             onAction = { onUiEvent(CodeEditorViewModel.UiEvent.RetryNotLoadableClicked) },
         )
     }
-    if (uiState.hasKeptText) KeptTextBanner(onUiEvent)
+    if (uiState.isCopyNotReadable) {
+        EditorBanner(
+            text = stringResource(R.string.copy_not_readable),
+            action = stringResource(R.string.retry),
+            onAction = { onUiEvent(CodeEditorViewModel.UiEvent.RetryOpeningClicked) },
+        )
+    }
+    if (uiState.hasKeptText) KeptTextBanner(uiState.isKeptOfDamagedCopy, onUiEvent)
 }
 
 /** the server refused the page or deleted it, so the user decides what happens to the text */
@@ -814,12 +821,12 @@ private fun LocalPageBanner(uiState: CodeEditorViewModel.UiState, onUiEvent: (Co
     }
 }
 
-/** the device keeps the user's version of the page from before the server started it anew, see [DocumentSession.State.hasKeptText] */
+/** the device keeps a text of the user that had to give way to the one of the server, see [DocumentSession.State.hasKeptText] */
 @Composable
-private fun KeptTextBanner(onUiEvent: (CodeEditorViewModel.UiEvent) -> Unit) {
+private fun KeptTextBanner(ofDamagedCopy: Boolean, onUiEvent: (CodeEditorViewModel.UiEvent) -> Unit) {
     var confirmDiscard by remember { mutableStateOf(false) }
     EditorBanner(
-        text = stringResource(R.string.kept_text_banner),
+        text = stringResource(if (ofDamagedCopy) R.string.kept_text_damaged_banner else R.string.kept_text_banner),
         action = stringResource(R.string.kept_text_show),
         onAction = { onUiEvent(CodeEditorViewModel.UiEvent.ShowKeptTextClicked) },
         secondAction = stringResource(R.string.kept_text_discard),

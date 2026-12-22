@@ -77,16 +77,36 @@ private val NO_UNSYNCED_IDS: StateFlow<Set<String>> = MutableStateFlow(emptySet(
  * [LocalDocumentStore.keepText]
  *
  * @param keptAt when, in milliseconds since the epoch
+ * @param ofDamagedCopy the copy itself could not be read: this is what the device had stored of it elsewhere
  */
-class KeptText(val documentId: String, val text: String, val keptAt: Long, val origin: String? = null) {
+class KeptText(
+    val documentId: String,
+    val text: String,
+    val keptAt: Long,
+    val origin: String? = null,
+    val ofDamagedCopy: Boolean = false,
+) {
     // a whole page does not belong in a log
     override fun toString() = "KeptText($documentId, ${text.length} characters, $keptAt)"
 }
 
 /**
+ * There is a local copy of a document, but it can't be read
+ *
+ * @param damaged the stored bytes are no copy, so every try fails. False when they could not be read at all: that can work
+ * again in a moment, and nothing may take the place of the copy because of it.
+ */
+class UnreadableCopyException(documentId: String, val damaged: Boolean, cause: Throwable) :
+    IOException("The local copy of $documentId is ${if (damaged) "damaged" else "not readable now"}", cause)
+
+/**
  * Persists the local copies of documents.
  */
 interface LocalDocumentStore {
+    /**
+     * @return null when there is no copy
+     * @throws UnreadableCopyException when there is one that can't be read
+     */
     fun load(documentId: String): StoredDocument?
 
     /** true when a copy of the document is stored, without reading it */
@@ -165,6 +185,22 @@ interface LocalDocumentStore {
         get() = NO_UNSYNCED_IDS
 }
 
+/** @return the copy, null when there is none or it can't be read. Only for what does not replace the copy. */
+fun LocalDocumentStore.loadOrNull(documentId: String): StoredDocument? = try {
+    load(documentId)
+} catch (e: Exception) {
+    Timber.e(e, "Unreadable local copy of $documentId")
+    null
+}
+
+/** @return the text of the copy, see [loadOrNull] */
+fun LocalDocumentStore.textOrNull(documentId: String): String? = try {
+    loadOrNull(documentId)?.let { AutomergeTextDocument.load(it.documentState).text }
+} catch (e: Exception) {
+    Timber.e(e, "Unreadable text in the local copy of $documentId")
+    null
+}
+
 /** @return this text with lines that end with `\n` only: the server takes no page with a `\r` */
 fun String.withLineFeeds(): String = if ('\r' in this) replace("\r\n", "\n").replace('\r', '\n') else this
 
@@ -234,6 +270,7 @@ class FileDocumentStore(
         val text: String,
         val keptAt: Long,
         val origin: String? = null,
+        val ofDamagedCopy: Boolean = false,
     )
 
     private val keptAdapter = moshi.adapter(KeptTextsJson::class.java)
@@ -260,7 +297,20 @@ class FileDocumentStore(
         if (!file.exists()) {
             return null
         }
-        val json = adapter.fromJson(file.readText()) ?: return null
+        val content = try {
+            file.readText()
+        } catch (e: IOException) {
+            throw UnreadableCopyException(documentId, damaged = false, e)
+        }
+        return try {
+            parse(content)
+        } catch (e: Exception) {
+            throw UnreadableCopyException(documentId, damaged = true, e)
+        }
+    }
+
+    private fun parse(content: String): StoredDocument {
+        val json = adapter.fromJson(content) ?: throw IOException("The copy is empty")
         return StoredDocument(
             documentState = Base64.getDecoder().decode(json.documentState),
             actorId = json.actorId,
@@ -276,7 +326,7 @@ class FileDocumentStore(
     override fun scanUnsynced() {
         val unregistered = mutableSetOf<String>()
         val unsynced = ids().filterTo(mutableSetOf()) { id ->
-            val copy = load(id) ?: return@filterTo false
+            val copy = loadOrNull(id) ?: return@filterTo false
             if (copy.isUnregistered) unregistered += id
             isUnsynced(id, copy)
         }
@@ -290,7 +340,7 @@ class FileDocumentStore(
     @Synchronized
     override fun keepText(text: KeptText) {
         val earlier = readKept(keptFileFor(text.documentId))?.texts.orEmpty()
-        writeKept(KeptTextsJson(text.documentId, earlier + KeptTextJson(text.text, text.keptAt, text.origin)))
+        writeKept(KeptTextsJson(text.documentId, earlier + KeptTextJson(text.text, text.keptAt, text.origin, text.ofDamagedCopy)))
         Timber.w("Kept the text of the local copy of ${text.documentId}")
     }
 
@@ -308,7 +358,7 @@ class FileDocumentStore(
 
     @Synchronized
     override fun keptTexts(documentId: String): List<KeptText> =
-        readKept(keptFileFor(documentId))?.texts.orEmpty().map { KeptText(documentId, it.text, it.keptAt, it.origin) }
+        readKept(keptFileFor(documentId))?.texts.orEmpty().map { KeptText(documentId, it.text, it.keptAt, it.origin, it.ofDamagedCopy) }
 
     @Synchronized
     override fun discardKeptTexts(documentId: String) {
@@ -379,8 +429,19 @@ class FileDocumentStore(
         trackUnsynced(documentId, isUnsynced(documentId, document), document.isUnregistered)
     }
 
+    /** A damaged copy goes to the backups first: whoever writes has the text, which must not get lost because of it */
     @Synchronized
-    override fun update(documentId: String, change: (StoredDocument?) -> StoredDocument) = super.update(documentId, change)
+    override fun update(documentId: String, change: (StoredDocument?) -> StoredDocument) {
+        val stored = try {
+            load(documentId)
+        } catch (e: UnreadableCopyException) {
+            if (!e.damaged) throw e
+            Timber.e(e, "Replacing the damaged copy of $documentId")
+            keepAside(documentId)
+            null
+        }
+        save(documentId, change(stored))
+    }
 
     /** under the lock, so no save comes between reading and writing the copy */
     @Synchronized
@@ -430,7 +491,7 @@ class FileDocumentStore(
     /** @param origin only look at copies of this server, null for all copies. @return the ids with unsynced changes */
     @Synchronized
     fun unsyncedOf(origin: String?): List<String> = ids().filter { id ->
-        load(id)?.let { (origin == null || it.origin == origin) && isUnsynced(id, it) } == true
+        loadOrNull(id)?.let { (origin == null || it.origin == origin) && isUnsynced(id, it) } == true
     }
 
     /**
@@ -448,7 +509,7 @@ class FileDocumentStore(
     /** Deletes the copies of a removed server. Copies of other servers and old ones without an origin stay. */
     @Synchronized
     fun deleteCopiesOf(origin: String) {
-        ids().filter { load(it)?.origin == origin }.forEach { id ->
+        ids().filter { loadOrNull(it)?.origin == origin }.forEach { id ->
             fileFor(id).delete()
             trackUnsynced(id, false)
         }

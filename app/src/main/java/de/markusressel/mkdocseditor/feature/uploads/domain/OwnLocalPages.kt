@@ -70,6 +70,9 @@ internal interface LocalPageRecords {
      */
     suspend fun renew(id: String, typed: String?): String
 
+    /** The copy of the page could not be read, see [LocalPages.onUnreadable] */
+    suspend fun onUnreadable(id: String): UnreadableCopy
+
     /** keeps the text the editor shows, see [LocalPages.storeText] */
     suspend fun storeText(id: String, text: String)
 
@@ -146,6 +149,8 @@ internal class OwnLocalPages @Inject constructor(
             scheduler.sendNow()
             return newId
         }
+
+        override suspend fun onUnreadable(id: String) = withContext(NonCancellable + Dispatchers.IO) { local.onUnreadable(id) }
 
         override suspend fun storeText(id: String, text: String) = withContext(NonCancellable + Dispatchers.IO) { local.storeText(id, text) }
 

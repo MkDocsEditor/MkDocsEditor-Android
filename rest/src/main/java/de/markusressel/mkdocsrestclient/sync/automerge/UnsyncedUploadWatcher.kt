@@ -43,6 +43,11 @@ class UnsyncedUploadWatcher : AutomergeDocumentSyncManager.Listener {
         if (readOnly) result.complete(Result.Refused)
     }
 
+    /** the user learns about it when they open the page */
+    override fun onLocalCopyUnreadable() {
+        result.complete(Result.Refused)
+    }
+
     override fun onDocumentDeleted() {
         result.complete(Result.Deleted)
     }

@@ -1,5 +1,7 @@
 package de.markusressel.mkdocseditor.service
 
+import java.io.IOException
+import de.markusressel.mkdocsrestclient.sync.automerge.UnreadableCopyException
 import de.markusressel.mkdocseditor.service.UploadUnsyncedChanges.Outcome
 import de.markusressel.mkdocseditor.service.UploadUnsyncedChanges.Result
 import kotlinx.coroutines.test.runTest
@@ -129,5 +131,13 @@ class UploadUnsyncedChangesTest {
         }
         assertEquals(Result.Finished, upload())
         assertEquals(listOf("a"), uploaded)
+    }
+
+    @Test
+    fun `a copy that can't be read does not keep the others from the server`() = runTest {
+        documents("damaged", "fine")
+        outcome = { if (it == "damaged") throw UnreadableCopyException(it, damaged = true, IOException("no JSON")) else Outcome.Done }
+        assertEquals(Result.Finished, upload())
+        assertEquals(listOf("damaged", "fine"), uploaded)
     }
 }

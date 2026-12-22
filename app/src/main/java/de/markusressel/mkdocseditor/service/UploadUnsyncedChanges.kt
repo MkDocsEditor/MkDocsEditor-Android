@@ -6,7 +6,9 @@ import de.markusressel.mkdocseditor.feature.editor.domain.SyncedDocumentFactory
 import de.markusressel.mkdocseditor.feature.editor.domain.TooLargeCopies
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
+import de.markusressel.mkdocsrestclient.sync.automerge.UnreadableCopyException
 import de.markusressel.mkdocsrestclient.sync.automerge.UnsyncedUploadWatcher
+import de.markusressel.mkdocsrestclient.sync.automerge.loadOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -78,7 +80,14 @@ internal class UploadUnsyncedChanges(
             val documentId = source.pending().firstOrNull { it !in attempted } ?: return Result.Finished
             attempted += documentId
             if (source.originOf(documentId) != source.origin) continue
-            when (source.upload(documentId)) {
+            val outcome = try {
+                source.upload(documentId)
+            } catch (e: UnreadableCopyException) {
+                // it must not keep the others from the server, and opening the page deals with it
+                Timber.e(e) { "Could not upload the changes of $documentId" }
+                continue
+            }
+            when (outcome) {
                 Outcome.Done -> Unit
                 Outcome.TooLarge -> {
                     Timber.w { "The server refused the changes of $documentId as too large" }
@@ -111,7 +120,7 @@ internal class UploadUnsyncedChanges(
 
         override suspend fun scan() = withContext(Dispatchers.IO) { wiki.documents.scanUnsynced() }
 
-        override fun originOf(documentId: String) = wiki.documents.load(documentId)?.origin
+        override fun originOf(documentId: String) = wiki.documents.loadOrNull(documentId)?.origin
 
         override fun onTooLarge(documentId: String) = tooLargeCopies.set(CopyOfPage(wiki.documents, documentId), true)
 
