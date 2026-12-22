@@ -646,7 +646,7 @@ class LocalPagesTest {
     private fun registerFiles() = runBlocking {
         val completion = CompleteStagedUpload(
             store = uploads, keepFile = { _, _, _, _ -> }, keepPreview = { _, _, _ -> }, onReplaced = { _, _ -> true },
-            onSent = { sentItems.put(SentItem.of(it, now)) },
+            onSent = { sentItems.add(SentItem.of(it, now)) },
         )
         val target = UploadTarget(anna, uploads, api, completion, pages = local)
         PendingRegistrations({ target }, scope, device = { null }, clock = { now }).registerNow(target)
@@ -757,18 +757,105 @@ class LocalPagesTest {
     }
 
     @Test
-    fun `a file staged from one page also registers for another page that links to it`() {
+    fun `the server learns of the links other pages have to a file once it has the file, also after a restart`() {
         writeUnsent("home", "![mint](garten/minze.jpg)")
         writeUnsent("beet", "![mint](minze.jpg)")
         stagePhoto()
         registerFiles()
         assertEquals(StagedState.Registered, uploads.get("photo")!!.state)
 
-        assertTrue(rebased("beet", "![mint](minze.jpg)"))
+        assertFalse(rebased("beet", "![mint](minze.jpg)"), "the registration of the file stays as it is")
+        assertEquals(StagedState.Registered, uploads.get("photo")!!.state)
+
+        // the page gets another actor before the file is done
+        rebased("home", "![mint](garten/minze.jpg)")
+        api.register = { fileDone(it.reservationId, "garten/minze-2.jpg") }
+        api.registrationFailure = { if (api.registrations.size == 3) 0 else null }
+        registerFiles()
+        assertTrue(uploads.all.isEmpty())
+        assertEquals(listOf(Triple("home", NEW_ACTOR, "index.md")), api.registrations[1].single().documents!!.map { Triple(it.id, it.actorId, it.path) })
+
+        restart()
+        assertTrue(local.hasWaiting())
+        api.registrationFailure = null
+        now += 90_000_000
         registerFiles()
 
-        assertEquals(listOf(Triple("home", OLD_ACTOR, "index.md"), Triple("beet", NEW_ACTOR, "garten/beet.md")), linksSent())
+        assertEquals(listOf(Triple("beet", NEW_ACTOR, "garten/beet.md")), linksSent())
+        assertFalse(local.hasWaiting())
     }
+
+    @Test
+    fun `a deleted page that only links to a file does not get the file refused`() {
+        writeUnsent("beet", "![mint](minze.jpg)")
+        // staged without a page, from the share dialog
+        stagePhoto()
+        uploads.update("photo") { it.copy(documents = emptyList()) }
+        rebased("beet", "![mint](minze.jpg)")
+        files.discard("beet")
+        now += 1_000
+        local.storeTree(treeWithoutBeet(), requestedAt = now)
+        // like the server: one deleted page refuses the file
+        api.register = { item ->
+            if (item.documents.orEmpty().any { it.id == "beet" }) rejected(item.reservationId, ReservationReason.PAGE_DELETED)
+            else fileDone(item.reservationId, "garten/minze.jpg")
+        }
+
+        registerFiles()
+
+        assertTrue(uploads.all.isEmpty())
+        assertTrue(api.registrations.flatten().all { it.documents.isNullOrEmpty() })
+        assertFalse(local.hasWaiting(), "nothing of the deleted page is left to send")
+    }
+
+    @Test
+    fun `a page that only links to a file does not hold it back when the server refused the page`() {
+        writeUnsent("home", "![mint](garten/minze.jpg)")
+        writeUnsent("beet", "![mint](minze.jpg)")
+        stagePhoto()
+        rebased("beet", "![mint](minze.jpg)")
+        // deleted on the server while it has unsent text
+        now += 100_000
+        local.storeTree(treeWithoutBeet(), requestedAt = now)
+        assertEquals(PageState.Rejected, local.get("beet")!!.state)
+        assertFalse(local.holdsBack(uploads.get("photo")!!))
+
+        registerFiles()
+
+        assertEquals(StagedState.Registered, uploads.get("photo")!!.state)
+        assertEquals(listOf(Triple("home", OLD_ACTOR, "index.md")), linksSent())
+    }
+
+    @Test
+    fun `a file whose own page is gone is still refused, whatever else links to it`() {
+        writeUnsent("beet", "![mint](minze.jpg)")
+        stagePhoto()
+        rebased("beet", "![mint](minze.jpg)")
+        api.register = { rejected(it.reservationId, ReservationReason.PAGE_DELETED) }
+
+        registerFiles()
+
+        assertEquals(listOf("home"), api.registrations.single().single().documents!!.map { it.id })
+        assertEquals(StagedState.Rejected, uploads.get("photo")!!.state)
+        assertEquals(ReservationReason.PAGE_DELETED, uploads.get("photo")!!.reason)
+        rebased("beet", "![mint](minze.jpg)", actorId = "cc".repeat(16))
+        assertEquals(StagedState.Rejected, uploads.get("photo")!!.state, "the other page changes nothing about that")
+    }
+
+    @Test
+    fun `a file with very many links registers with as many as the server takes, one of each page first`() {
+        stagePhoto()
+        val links = (1..80).flatMap { page -> listOf("a", "b").map { LinkingPage("p$page", OLD_ACTOR, "p$page.md", it) } }
+        uploads.update("photo") { it.copy(documents = links) }
+
+        registerFiles()
+
+        val sent = api.registrations.single().single().documents!!
+        assertEquals(100, sent.size)
+        assertEquals(80, sent.mapTo(HashSet()) { it.id }.size)
+    }
+
+    private fun treeWithoutBeet() = tree(folder = null).apply { subsections.add(SectionEntity(id = "s-garten", name = "garten")) }
 
     @Test
     fun `a file staged again for a new actor while the server says that it is done registers once more`() {
@@ -1252,6 +1339,24 @@ class LocalPagesTest {
         assertFalse(copies.load(page)!!.isUnregistered)
         assertEquals("my text", textOf(page))
         assertFalse(local.get(page)!!.earlierTextNotice)
+    }
+
+    @Test
+    fun `an error of the database before a damaged copy is read again ends nothing`() = runTest {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        damage(page)
+        val registrations = PendingRegistrations(
+            { target() }, backgroundScope, device = { null }, clock = { now }, io = UnconfinedTestDispatcher(testScheduler),
+        )
+        registrations.registerNow(target())
+
+        // an uncaught exception would fail this test
+        uploads.failOfOwner = IllegalStateException("The database is closed")
+        now += 20_000
+        advanceTimeBy(20_001)
+
+        assertNull(uploads.failOfOwner, "it was read again")
+        assertEquals(PageState.Staged, local.get(page)!!.state)
     }
 
     @Test

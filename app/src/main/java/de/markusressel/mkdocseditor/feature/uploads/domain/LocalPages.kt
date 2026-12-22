@@ -13,6 +13,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPageStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
+import de.markusressel.mkdocseditor.feature.uploads.data.withinLimit
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocsrestclient.reservation.ReservationDocumentModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationItemModel
@@ -508,7 +509,7 @@ internal class LocalPages(
     fun needsRepair(): Boolean = records.discarded(owner.origin).isNotEmpty() ||
         copies.unregisteredIds.value.let { ids -> all().any { it.isPage && it.state == PageState.Done && it.id in ids } }
 
-    /** a page [upload] is linked from is not on the server, which would refuse the file without it */
+    /** a page [upload] was staged from is not on the server, which would refuse the file without it */
     fun holdsBack(upload: StagedUpload): Boolean =
         upload.documents.any { link -> get(link.id)?.let { it.state != PageState.Done } == true }
 
@@ -593,10 +594,6 @@ internal class LocalPages(
             }
             .withinLimit()
     }
-
-    /** The server takes the first link of each page and actor, and looks for the others itself */
-    private fun List<LinkingPage>.withinLimit(): List<LinkingPage> =
-        (distinctBy { it.id to it.actorId } + this).distinct().take(MAX_LINKS)
 
     /**
      * Where a page is and was, the former places first: the server knows by itself where the page is.
@@ -922,7 +919,10 @@ internal class LocalPages(
     /** the files linked from a page follow it to its new id */
     private fun relink(from: String, to: String, actorId: String) = uploads.allWithLinkFrom(ownerNow, from).forEach { upload ->
         uploads.update(upload.reservationId) { current ->
-            current.copy(documents = current.documents.map { if (it.id == from) it.copy(id = to, actorId = actorId) else it }).restaged()
+            fun List<LinkingPage>.renewed() = map { if (it.id == from) it.copy(id = to, actorId = actorId) else it }
+            val relinked = current.copy(documents = current.documents.renewed(), addedLinks = current.addedLinks.renewed())
+            // the registration does not name the added links
+            if (relinked.documents == current.documents) relinked else relinked.restaged()
         }
     }
 
@@ -1126,9 +1126,6 @@ internal class LocalPages(
         private const val MAX_TEXT_BYTES = 512 * 1024
         private const val MAX_STATE_BYTES = 4 * 1024 * 1024
         private const val MAX_RECOVERED_NAME = 80
-
-        /** the server takes no more pages per item */
-        private const val MAX_LINKS = 100
 
         /** a copy that can't be read this often in a row is broken */
         private const val MAX_READS = 3

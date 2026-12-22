@@ -71,7 +71,8 @@ internal interface StagedUploadStore {
      * The server started a new lineage of a page, with a new actor: the files of [owner] linked from it register again
      * with it (docs/offline-resources.md section 5)
      *
-     * @param links what the text of the page links to, by path: also a file that was staged from another page
+     * @param links what the text of the page links to, by path. A file that was staged from another page keeps them for
+     * later, see [StagedUpload.addedLinks].
      * @return whether a file has to register again
      */
     fun onLineageChanged(
@@ -80,13 +81,17 @@ internal interface StagedUploadStore {
         var changed = false
         // a replace names no pages: the links stay as they are
         fun linksTo(upload: StagedUpload) = if (upload.replace == null) links[upload.path].orEmpty() else emptyList()
-        ofOwner(owner).filter { upload -> upload.documents.any { it.id == documentId } || linksTo(upload).isNotEmpty() }.forEach { upload ->
+        fun List<LinkingPage>.ofNewActor() = map { if (it.id == documentId) it.copy(actorId = lineage.actorId) else it }
+        ofOwner(owner).filter { it.isLinkedFrom(documentId) || linksTo(it).isNotEmpty() }.forEach { upload ->
             update(upload.reservationId) { current ->
+                val documents = current.documents.ofNewActor()
                 val relinked = current.copy(
-                    documents = (current.documents.map { if (it.id == documentId) it.copy(actorId = lineage.actorId) else it } + linksTo(current))
-                        .distinct()
+                    documents = documents,
+                    addedLinks = (current.addedLinks.ofNewActor() + linksTo(current)).distinct() - documents.toSet(),
                 )
                 when {
+                    // the registration does not name them
+                    current.documents.none { it.id == documentId } -> relinked
                     // registered before the page had its new lineage, the server did not find the page then
                     current.state == StagedState.Rejected && current.reason == ReservationReason.PAGE_DELETED ->
                         relinked.retried().also { changed = true }
@@ -99,13 +104,15 @@ internal interface StagedUploadStore {
         return changed
     }
 
-    /** the files of [owner] that link from this page: older page ids are path hashes, which can be the same on every server */
+    /** the files of [owner] linked from this page: older page ids are path hashes, which can be the same on every server */
     fun allWithLinkFrom(owner: UploadOwner, documentId: String): List<StagedUpload> =
-        ofOwner(owner).filter { upload -> upload.documents.any { it.id == documentId } }
+        ofOwner(owner).filter { it.isLinkedFrom(documentId) }
 
     /** deletes temporary files and bytes that a cancel or a crash left, see [StagedBlobStore.sweep] */
     fun sweep(): Int
 }
+
+private fun StagedUpload.isLinkedFrom(documentId: String) = (documents + addedLinks).any { it.id == documentId }
 
 /** How [StagedUploadStore.addReplace] ended; nothing changed unless [Added] */
 internal enum class AddedReplace {
@@ -224,6 +231,7 @@ internal class ObjectBoxStagedUploadStore(
         size = size,
         mimeType = mimeType,
         documents = readPages(documentsJson),
+        addedLinks = addedLinksJson?.let(::readPages).orEmpty(),
         state = StagedState.of(state),
         reason = reason,
         message = message,
@@ -280,6 +288,7 @@ internal class ObjectBoxStagedUploadStore(
         recreated = this@toEntity.recreated
         supersedesJson = supersedes?.let { supersededAdapter.toJson(it) }
         documentsJson = pagesAdapter.toJson(documents)
+        addedLinksJson = addedLinks.takeUnless { it.isEmpty() }?.let(pagesAdapter::toJson)
         state = this@toEntity.state.value
         reason = this@toEntity.reason
         message = this@toEntity.message

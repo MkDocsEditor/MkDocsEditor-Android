@@ -460,7 +460,7 @@
     },
     {
       "id": "10:5774421808146257381",
-      "lastPropertyId": "27:1147168603539370408",
+      "lastPropertyId": "28:5369129293147410106",
       "name": "StagedUploadEntity",
       "properties": [
         {
@@ -607,6 +607,11 @@
         {
           "id": "27:1147168603539370408",
           "name": "supersedesJson",
+          "type": 9
+        },
+        {
+          "id": "28:5369129293147410106",
+          "name": "addedLinksJson",
           "type": 9
         }
       ],

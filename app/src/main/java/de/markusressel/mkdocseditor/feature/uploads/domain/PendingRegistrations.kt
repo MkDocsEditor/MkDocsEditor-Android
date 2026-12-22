@@ -9,6 +9,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
+import de.markusressel.mkdocseditor.feature.uploads.data.withinLimit
 import de.markusressel.mkdocsrestclient.reference.ApiErrorModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationApi
 import de.markusressel.mkdocsrestclient.reservation.ReservationBaseModel
@@ -215,7 +216,14 @@ internal class PendingRegistrations(
             prepared.values.filter { it.id !in sent }.forEach(pages::notSent)
             if (pages.rereadsSoon()) scope.launch {
                 delay(LocalPages.READ_AGAIN_MS)
-                registerNow(target)
+                try {
+                    registerNow(target)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // the next run reads the copy again
+                    Timber.e(e) { "Could not register the page with the damaged copy again" }
+                }
             }
         }
     }
@@ -343,7 +351,7 @@ internal fun StagedUpload.toItem() = ReservationItemModel(
     mode = if (replace != null) ReservationItemModel.MODE_REPLACE else ReservationItemModel.MODE_CREATE,
     base = replace?.let { ReservationBaseModel(it.baseSha256) },
     // a replace takes no pages: the links stay as they are
-    documents = if (replace != null) null else documents.map {
+    documents = if (replace != null) null else documents.withinLimit().map {
         ReservationDocumentModel(id = it.id, actorId = it.actorId, path = it.path, destination = it.destination)
     },
 )

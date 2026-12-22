@@ -1,5 +1,6 @@
 package de.markusressel.mkdocseditor.feature.uploads
 
+import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
 import de.markusressel.mkdocseditor.feature.uploads.data.ReplaceTarget
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
@@ -121,6 +122,12 @@ class CompleteStagedUploadTest {
 
         assertEquals(listOf("photo" to 0L, "photo" to 1L), sent)
         assertNull(store.get("photo"))
+
+        sent.clear()
+        val linked = stage("linked", "image/jpeg")
+        onSent = { store.update("linked") { it.copy(addedLinks = listOf(LinkingPage("page", "actor-2", "index.md", "linked"))) } }
+        completion.complete(linked, resource = null, justCreated = false)
+        assertEquals(listOf("linked" to 0L, "linked" to 0L), sent, "a link another page got meanwhile")
 
         sent.clear()
         val replace = stage("new", "image/jpeg").copy(replace = ReplaceTarget("r1", "b"))

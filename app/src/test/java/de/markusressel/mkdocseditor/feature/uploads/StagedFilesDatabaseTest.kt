@@ -257,6 +257,26 @@ class StagedFilesDatabaseTest {
     }
 
     @Test
+    fun `the links of other pages are stored apart, and wait with the file once it is done`() {
+        val own = LinkingPage("page", "actor-1", "index.md", "a.png")
+        stage("a", documents = listOf(own))
+        // as an earlier version of the app wrote it
+        assertNull(boxStore.boxFor<StagedUploadEntity>().all.single().addedLinksJson)
+        val other = LinkingPage("other", "actor-2", "other.md", "a.png")
+        store.update("a") { it.copy(addedLinks = listOf(other)) }
+
+        val again = ObjectBoxStagedUploadStore(StagedUploadPersistenceManager(WikiDatabase(boxStore)), StagedBlobStore(staging), Moshi.Builder().build())
+        assertEquals(listOf(own), again.get("a")!!.documents)
+        assertEquals(listOf(other), again.get("a")!!.addedLinks)
+
+        val sent = SentItemStore(SentItemPersistenceManager(WikiDatabase(boxStore)), Moshi.Builder().build())
+        sent.add(SentItem.of(again.get("a")!!.copy(state = StagedState.Registered), now = 1))
+        val third = other.copy(id = "third")
+        sent.add(SentItem.of(again.get("a")!!.copy(state = StagedState.Registered, addedLinks = listOf(third)), now = 1))
+        assertEquals(listOf(other, third), sent.ofOwner(anna).single().waiting)
+    }
+
+    @Test
     fun `the files linked from a page are those of the owner only`() {
         val page = LinkingPage("page", "actor-1", "index.md", "a.png")
         stage("mine", documents = listOf(page))

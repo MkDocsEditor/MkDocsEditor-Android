@@ -43,6 +43,8 @@ data class StagedUploadEntity(
     var supersedesJson: String? = null,
     /** the pages that link to it, as JSON: an array of `{id, actorId, path, destination}` */
     var documentsJson: String = "[]",
+    /** links that other pages have to it since they got a new actor, as JSON like [documentsJson]; null without any */
+    var addedLinksJson: String? = null,
     /** `staged`, `registered` or `rejected`; a file that is done is deleted */
     @Index var state: String = "",
     /** why the server rejected it, see docs/offline-resources.md section 13 */

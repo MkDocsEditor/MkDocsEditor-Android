@@ -56,7 +56,7 @@ internal data class SentItem(
             sha256 = upload.sha256,
             size = upload.size,
             mimeType = upload.mimeType,
-            waiting = if (upload.state == StagedState.Staged) upload.documents else emptyList(),
+            waiting = (if (upload.state == StagedState.Staged) upload.documents else emptyList()) + upload.addedLinks,
             doneAt = now,
         )
     }
@@ -76,6 +76,12 @@ internal class SentItemStore(private val persistence: SentItemPersistenceManager
     fun put(item: SentItem) = persistence.inTransaction {
         persistence.standardOperation().put(item.toEntity(persistence.byReservationId(item.reservationId) ?: SentItemEntity()))
         Unit
+    }
+
+    /** Adds a record, or the links it waits for to the one that is there */
+    fun add(item: SentItem) = persistence.inTransaction {
+        val waiting = persistence.byReservationId(item.reservationId)?.toModel()?.waiting.orEmpty()
+        put(item.copy(waiting = (waiting + item.waiting).distinct()))
     }
 
     /** Changes a record in one transaction, so a change made meanwhile is not lost */

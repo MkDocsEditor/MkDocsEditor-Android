@@ -42,7 +42,7 @@ internal class CompleteStagedUpload(
         },
         keepPreview = { id, modtime, bytes -> previewFileCache.put(files, id, modtime, bytes) },
         onReplaced = replaceOutcomes::onDone,
-        onSent = { sent.put(SentItem.of(it, System.currentTimeMillis())) },
+        onSent = { sent.add(SentItem.of(it, System.currentTimeMillis())) },
     )
 
     override suspend fun complete(upload: StagedUpload, resource: ResourceModel?, justCreated: Boolean): Boolean {
@@ -54,8 +54,9 @@ internal class CompleteStagedUpload(
             // first: a page that gets a new actor meanwhile finds the file in one of the two
             if (upload.replace == null) onSent(upload)
             val removed = store.remove(upload.reservationId)
-            // staged again right before: the new actor is only in this one
-            if (removed != null && removed.replace == null && removed.revision != upload.revision) onSent(removed)
+            // changed right before: the new actor is only in this one
+            val relinked = removed != null && (removed.revision != upload.revision || removed.addedLinks != upload.addedLinks)
+            if (removed != null && relinked && removed.replace == null) onSent(removed)
         }
         return true
     }
