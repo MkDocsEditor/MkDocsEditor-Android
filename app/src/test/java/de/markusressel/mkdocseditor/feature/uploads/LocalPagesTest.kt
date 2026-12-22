@@ -65,6 +65,8 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -118,10 +120,14 @@ class LocalPagesTest {
         /** the app ends at the kept text with this number */
         var endsAtKeptText = 0
 
+        /** runs before each reading of a copy */
+        var onLoad: (() -> Unit)? = null
+
         /** the pages whose copies were read */
         val loads = mutableListOf<String>()
 
         override fun load(documentId: String): StoredDocument? {
+            onLoad?.invoke()
             loads += documentId
             if (unreadable > 0) {
                 unreadable--
@@ -843,7 +849,7 @@ class LocalPagesTest {
         registerFiles()
 
         assertEquals(2, api.registrations.size)
-        assertEquals(setOf(first, pasted), uploads.get("photo")!!.documents.map { it.actorId }.toSet(), "not the one who only cut it")
+        assertEquals(listOf(pasted), uploads.get("photo")!!.documents.map { it.actorId }, "neither the one who only cut it")
         assertEquals(listOf(pasted), actorsSent(), "the other link is gone")
         assertEquals(StagedState.Registered, uploads.get("photo")!!.state)
 
@@ -1315,12 +1321,229 @@ class LocalPagesTest {
         assertFalse(local.hasWaiting())
     }
 
+    /** the server has a photo of someone else at the path of this one, which gets another name and is on its way */
+    private fun photoIsNamed() {
+        if (uploads.get("photo") == null) stagePhoto()
+        api.register = { ReservationResultModel(it.reservationId, ReservationState.REGISTERED, path = "garten/minze-2.jpg", id = "1", renamed = true) }
+        registerFiles()
+        assertEquals(StagedState.Registered, uploads.get("photo")!!.state)
+    }
+
+    private fun photoIsDone() {
+        api.register = { fileDone(it.reservationId, "garten/minze-2.jpg") }
+        runBlocking { completingTarget().completion.complete(uploads.get("photo")!!, null, true) }
+        assertTrue(uploads.all.isEmpty())
+    }
+
+    @Test
+    fun `a link to the file that has the old name is left alone while the own file is on its way`() {
+        val text = "![of Anna](minze.jpg)"
+        val changes = mapOf<String, () -> Unit>(
+            "an edit" to { local.onActorAdded(anna, "beet", CopyLineage(copies.load("beet")!!.actorId, "e1", keepsHistory = true)) },
+            "a new epoch" to { rebased("beet", text) },
+            "a new start" to {
+                local.onLineageChanged(anna, "beet", CopyLineage(NEW_ACTOR, "e1", copies.load("beet")!!.lastEditAt, keepsHistory = true), text)
+            },
+        )
+        changes.forEach { (what, change) ->
+            uploads.all.toList().forEach { uploads.remove(it.reservationId) }
+            sentItems.ofOwner(anna).forEach { item -> sentItems.update(item.reservationId) { it.copy(waiting = emptyList()) } }
+            photoIsNamed()
+            val before = api.registrations.size
+
+            now += 1_000
+            writeInSessions("beet", text)
+            change()
+            assertEquals(emptyList(), uploads.get("photo")!!.addedLinks, what)
+            restart()
+            registerFiles()
+            now += 1_000
+            photoIsDone()
+            registerFiles()
+
+            assertFalse(local.hasWaiting(), what)
+            assertEquals(before, api.registrations.size, what)
+        }
+    }
+
+    @Test
+    fun `a link typed after the file got its name is left alone when the file is done since`() {
+        photoIsNamed()
+        now += 1_000
+        writeInSessions("beet", "![of Anna](minze.jpg)")
+        now += 1_000
+        photoIsDone()
+
+        assertFalse(rebased("beet", "![of Anna](minze.jpg)"))
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `a link from before the file got its name follows it, while it is on its way and once it is done`() {
+        writeUnsent("beet", "![mint](minze.jpg)")
+        now += 1_000
+        photoIsNamed()
+        now += 1_000
+
+        rebased("beet", "![mint](minze.jpg)")
+        assertEquals(listOf("beet"), uploads.get("photo")!!.addedLinks.map { it.id })
+        photoIsDone()
+        registerFiles()
+        assertEquals(listOf("beet"), linksSent().map { it.first })
+
+        assertTrue(rebased("beet", "![mint](minze.jpg)", actorId = "cc".repeat(16)))
+        registerFiles()
+        assertEquals(listOf("cc".repeat(16)), actorsSent())
+    }
+
+    @Test
+    fun `a page noted before the file got its name gets its next actor, unless it was edited since`() {
+        val text = "![mint](minze.jpg)"
+        writeUnsent("beet", text)
+        stagePhoto()
+        rebased("beet", text)
+        now += 1_000
+        photoIsNamed()
+
+        now += 1_000
+        rebased("beet", text, actorId = "cc".repeat(16))
+        assertEquals(listOf("cc".repeat(16)), uploads.get("photo")!!.addedLinks.map { it.actorId })
+
+        type("beet", "$text ![of Anna](minze.jpg)")
+        rebased("beet", "$text ![of Anna](minze.jpg)", actorId = "dd".repeat(16))
+        assertEquals(listOf("cc".repeat(16)), uploads.get("photo")!!.addedLinks.map { it.actorId })
+        val before = api.registrations.size
+        photoIsDone()
+        registerFiles()
+        assertEquals(before, api.registrations.size)
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `a page the file was added to is named with its new place, also when it was edited since`() {
+        writeUnsent("home", "![mint](garten/minze.jpg)")
+        photoIsNamed()
+        now += 1_000
+        local.storeTree(tree().apply { documents.clear(); documents.add(DocumentEntity(id = "home", name = "start")) }, requestedAt = now)
+        type("home", "![mint](garten/minze.jpg) more")
+
+        assertTrue(rebased("home", "![mint](garten/minze.jpg) more"))
+
+        val upload = uploads.get("photo")!!
+        assertEquals(setOf(NEW_ACTOR), (upload.documents + upload.addedLinks).map { it.actorId }.toSet())
+        assertTrue("start.md" in upload.addedLinks.map { it.path })
+    }
+
+    @Test
+    fun `a file that first kept its name and then got another one is named since the second answer`() {
+        stagePhotoRegistered(OLD_ACTOR)
+        now += 1_000
+        writeUnsent("beet", "![mint](minze.jpg)")
+        rebased("beet", "![mint](minze.jpg)")
+        assertEquals(listOf("beet"), uploads.get("photo")!!.addedLinks.map { it.id }, "nothing else has the name")
+
+        now += 1_000
+        uploads.update("photo") { it.restaged() }
+        api.register = { ReservationResultModel(it.reservationId, ReservationState.REGISTERED, path = "garten/minze-2.jpg", id = "1", renamed = true) }
+        registerFiles()
+        assertEquals(now, uploads.get("photo")!!.namedAt)
+        photoIsDone()
+        registerFiles()
+        assertEquals(listOf("beet"), linksSent().map { it.first })
+    }
+
+    @Test
+    fun `a file keeps the time it got its name when it registers again`() {
+        photoIsNamed()
+        val named = now
+        now += 1_000
+        writeUnsent("home", "![mint](garten/minze.jpg)")
+        assertTrue(rebased("home", "![mint](garten/minze.jpg)"), "the page the file was added to")
+        registerFiles()
+        assertEquals(2, api.registrations.size)
+        assertEquals(named, uploads.get("photo")!!.namedAt)
+
+        now += 1_000
+        uploads.update("photo") { it.restaged() }
+        api.register = { ReservationResultModel(it.reservationId, ReservationState.REGISTERED, path = "keller/minze-2.jpg", id = "1") }
+        registerFiles()
+        assertEquals("keller/minze-2.jpg", uploads.get("photo")!!.finalPath)
+        assertEquals(named, uploads.get("photo")!!.namedAt, "someone moved it")
+
+        now += 1_000
+        photoIsDone()
+        assertEquals(named, sentItems.ofOwner(anna).single().namedAt)
+    }
+
+    @Test
+    fun `a file whose name is from an older version, without a time, leaves the links of other pages alone`() {
+        writeUnsent("beet", "![mint](minze.jpg)")
+        photoIsNamed()
+        uploads.update("photo") { it.copy(namedAt = null) }
+
+        rebased("beet", "![mint](minze.jpg)")
+        assertEquals(emptyList(), uploads.get("photo")!!.addedLinks)
+        uploads.update("photo") { it.restaged() }
+        registerFiles()
+        assertNull(uploads.get("photo")!!.namedAt, "nobody knows it, and it is not now")
+        photoIsDone()
+
+        assertFalse(rebased("beet", "![mint](minze.jpg)"))
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
+    fun `the actors a file names do not pile up over many sessions, and the writer of the link stays`() {
+        val link = "![mint](garten/minze.jpg)"
+        val (first) = writeInSessions("home", link)
+        stagePhotoRegistered(first)
+
+        repeat(12) { session ->
+            val (actorId) = writeInSessions("home", "$link " + "x".repeat(session + 1))
+            local.onActorAdded(anna, "home", CopyLineage(actorId, "e1", keepsHistory = true))
+            registerFiles()
+            val named = uploads.get("photo")!!.documents.map { it.actorId }
+            assertTrue(first in named)
+            assertTrue(named.size <= 3, "session $session: ${named.size}")
+        }
+        // the link moves to another session
+        val (_, pasted) = writeInSessions("home", "cut", "cut $link")
+        restart()
+        registerFiles()
+        assertTrue(pasted in uploads.get("photo")!!.documents.map { it.actorId })
+        assertTrue(pasted in actorsSent())
+    }
+
+    @Test
+    fun `a page connects after the time limit also when its file takes longer to look at`() {
+        val link = "![mint](garten/minze.jpg)"
+        val (first) = writeInSessions("home", link)
+        stagePhotoRegistered(first)
+        writeInSessions("home", "cut", "cut $link")
+        restart()
+        val slow = CountDownLatch(1)
+        copies.onLoad = { slow.await(20, TimeUnit.SECONDS) }
+        val gate = PendingRegistrations({ completingTarget() }, scope, device = { null }, timeoutMs = 100, clock = { now })
+        try {
+            runBlocking { withTimeout(5_000) { gate.awaitRegistered(anna) } }
+            assertEquals(1, api.registrations.size)
+        } finally {
+            slow.countDown()
+        }
+        copies.onLoad = null
+
+        // only the one time: it registers with the next page
+        runBlocking { PendingRegistrations({ completingTarget() }, scope, device = { null }, clock = { now }).awaitRegistered(anna) }
+        assertEquals(2, api.registrations.size)
+    }
+
     @Test
     fun `an item that is done stays done since the first time`() {
-        val item = SentItem(reservationId = "photo", owner = anna, type = "resource", path = "garten/minze.jpg", doneAt = 5)
+        val item = SentItem(reservationId = "photo", owner = anna, type = "resource", path = "garten/minze.jpg", doneAt = 5, namedAt = 4)
         sentItems.add(item)
-        sentItems.add(item.copy(doneAt = 9))
+        sentItems.add(item.copy(doneAt = 9, namedAt = 8))
         assertEquals(5, sentItems.ofOwner(anna).single().doneAt)
+        assertEquals(4, sentItems.ofOwner(anna).single().namedAt)
     }
 
     @Test
@@ -1474,7 +1697,7 @@ class LocalPagesTest {
     fun `when the server refuses the links of one page, those of another still wait`() {
         photoIsDoneWhileBeetWaits()
         writeUnsent("home", "![mint](garten/minze.jpg)")
-        sentItems.update("photo") { it.copy(doneAt = now) }
+        sentItems.update("photo") { it.copy(doneAt = now, namedAt = now) }
         rebased("home", "![mint](garten/minze.jpg)")
         api.register = { rejected(it.reservationId, ReservationReason.FORBIDDEN) }
 

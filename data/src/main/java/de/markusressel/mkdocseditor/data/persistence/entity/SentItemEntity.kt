@@ -34,4 +34,6 @@ data class SentItemEntity(
     /** not registered again before this time (ms since the epoch), after an error of the server */
     var retryAt: Long = 0,
     var doneAt: Long = 0,
+    /** when the server first answered with its name (ms since the epoch), null when it is not known */
+    var namedAt: Long? = null,
 )

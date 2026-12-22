@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.map
  * @param path the path it was registered with: what the links in the pages of this device lead to
  * @param waiting the links it registers again for, because their pages got a new actor since
  * @param doneAt when the server had it, in the time of the device
+ * @param namedAt when the server first said what its name is, which for a file is before its bytes were there. Null when that is
+ * not known.
  */
 internal data class SentItem(
     val reservationId: String,
@@ -29,6 +31,7 @@ internal data class SentItem(
     val failures: Int = 0,
     val retryAt: Long = 0,
     val doneAt: Long,
+    val namedAt: Long?,
 ) {
     val isWaiting: Boolean get() = waiting.isNotEmpty()
 
@@ -66,6 +69,8 @@ internal data class SentItem(
             mimeType = upload.mimeType,
             waiting = (if (upload.state == StagedState.Staged) upload.documents else emptyList()) + upload.addedLinks,
             doneAt = now,
+            // without an answer before this one, the server had the bytes already
+            namedAt = if (upload.finalPath == null) now else upload.namedAt,
         )
     }
 }
@@ -92,7 +97,13 @@ internal class SentItemStore(private val persistence: SentItemPersistenceManager
     /** Adds a record, or the links it waits for to the one that is there. That one knows since when the item is done. */
     fun add(item: SentItem) = persistence.inTransaction {
         val known = persistence.byReservationId(item.reservationId)?.toModel()
-        put(item.copy(waiting = (known?.waiting.orEmpty() + item.waiting).distinct(), doneAt = known?.doneAt ?: item.doneAt))
+        put(
+            item.copy(
+                waiting = (known?.waiting.orEmpty() + item.waiting).distinct(),
+                doneAt = known?.doneAt ?: item.doneAt,
+                namedAt = if (known != null) known.namedAt else item.namedAt,
+            )
+        )
     }
 
     /** Changes a record in one transaction, so a change made meanwhile is not lost */
@@ -118,6 +129,8 @@ internal class SentItemStore(private val persistence: SentItemPersistenceManager
         failures = failures,
         retryAt = retryAt,
         doneAt = doneAt,
+        // a page gets its name when the server has it
+        namedAt = namedAt ?: doneAt.takeIf { type != ReservationItemModel.TYPE_RESOURCE },
     )
 
     private fun readLinks(json: String): List<LinkingPage> = try {
@@ -140,5 +153,6 @@ internal class SentItemStore(private val persistence: SentItemPersistenceManager
         it.failures = failures
         it.retryAt = retryAt
         it.doneAt = doneAt
+        it.namedAt = namedAt
     }
 }

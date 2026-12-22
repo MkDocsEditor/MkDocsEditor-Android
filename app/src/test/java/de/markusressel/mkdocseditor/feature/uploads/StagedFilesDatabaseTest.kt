@@ -91,12 +91,13 @@ class StagedFilesDatabaseTest {
         val page = LinkingPage("page", "actor-1", "garten/beete.md", "../bilder/a.png")
         stage("a", documents = listOf(page))
 
-        store.update("a") { it.copy(state = StagedState.Registered, finalPath = "bilder/a-2.png", received = 4, failures = 2, retryAt = 99) }
+        store.update("a") { it.copy(state = StagedState.Registered, finalPath = "bilder/a-2.png", namedAt = 77, received = 4, failures = 2, retryAt = 99) }
 
         val read = store.get("a")!!
         assertEquals(listOf(page), read.documents)
         assertEquals(StagedState.Registered, read.state)
         assertEquals("bilder/a-2.png", read.finalPath)
+        assertEquals(77, read.namedAt)
         assertEquals(4, read.received)
         assertEquals(2, read.failures)
         assertEquals(99, read.retryAt)
@@ -392,7 +393,7 @@ class StagedFilesDatabaseTest {
     fun `what a server has already is forgotten with the server, the account, and at the first sign-in`() {
         val sent = SentItemStore(SentItemPersistenceManager(WikiDatabase(boxStore)), Moshi.Builder().build())
         fun sentTo(origin: String, account: String) = UploadOwner(origin, account).also {
-            sent.put(SentItem(reservationId = "$origin/$account", owner = it, type = "resource", path = "a.png", doneAt = 1))
+            sent.put(SentItem(reservationId = "$origin/$account", owner = it, type = "resource", path = "a.png", doneAt = 1, namedAt = 1))
         }
         val nobody = sentTo("wiki:443", "")
         val bob = sentTo("wiki:443", "bob")

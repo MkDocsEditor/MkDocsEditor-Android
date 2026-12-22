@@ -460,7 +460,7 @@
     },
     {
       "id": "10:5774421808146257381",
-      "lastPropertyId": "28:5369129293147410106",
+      "lastPropertyId": "29:4811210530486231044",
       "name": "StagedUploadEntity",
       "properties": [
         {
@@ -613,6 +613,11 @@
           "id": "28:5369129293147410106",
           "name": "addedLinksJson",
           "type": 9
+        },
+        {
+          "id": "29:4811210530486231044",
+          "name": "namedAt",
+          "type": 6
         }
       ],
       "relations": []
@@ -981,7 +986,7 @@
     },
     {
       "id": "14:2709092741257997313",
-      "lastPropertyId": "13:1763399375374295442",
+      "lastPropertyId": "14:8346418504563087366",
       "name": "SentItemEntity",
       "properties": [
         {
@@ -1054,6 +1059,11 @@
         {
           "id": "13:1763399375374295442",
           "name": "doneAt",
+          "type": 6
+        },
+        {
+          "id": "14:8346418504563087366",
+          "name": "namedAt",
           "type": 6
         }
       ],
