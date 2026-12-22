@@ -70,6 +70,8 @@ internal class LocalPages(
     private val uploads: StagedUploadStore,
     private val newId: () -> String = { UUID.randomUUID().toString() },
     private val clock: () -> Long = System::currentTimeMillis,
+    /** tells what came first, see [LocalPages.ticks]; replaced in tests */
+    private val ticks: () -> Long = Companion::ticks,
 ) {
     /**
      * Held by everything that changes records and copies together. Not the lock of the copies themselves: the main thread
@@ -161,7 +163,7 @@ internal class LocalPages(
     /**
      * Stores a new tree of the server, with the local pages and folders added
      *
-     * @param requestedAt when the tree was asked for: what the server took later can be missing in it
+     * @param requestedAt when the tree was asked for, in [LocalPages.ticks]: what the server took later can be missing in it
      */
     fun storeTree(root: SectionEntity, requestedAt: Long) {
         synchronized(lock) {
@@ -181,6 +183,7 @@ internal class LocalPages(
                 pages.sections.insertOrUpdateRoot(root) {
                     settle(treeIds, gone, requestedAt)
                     keepLostPages(treeIds, gone, requestedAt)
+                    settleGivenUp(treeIds, requestedAt)
                     addRows()
                 }
             }
@@ -192,17 +195,51 @@ internal class LocalPages(
         val listed = page.currentId in treeIds
         when {
             // it is back: restored on the server, or a tree without it was wrong
-            page.isDeletedOnServer -> if (listed && page.doneAt <= requestedAt) {
+            page.isDeletedOnServer -> if (listed && !isOlder(requestedAt, page.id)) {
                 // one that was on the server before goes on like any other page there, also with its unsent text
                 if (page.createdHere && isUnregistered(page.id)) registerAgain(page.id)
                 else records.update(page.id) { it.copy(state = PageState.Done, reason = null, message = null, settled = true, doneAt = clock()) }
             }
+            page.reason == REASON_UNREADABLE -> if (listed) onUnreadableOnServer(page)
             page.state != PageState.Done || page.settled -> Unit
-            listed || !page.isPage -> if (listed || page.doneAt < requestedAt) records.update(page.id) { it.copy(settled = true) }
-            page.doneAt < requestedAt -> {
+            listed || !page.isPage -> if (listed || !isOlder(requestedAt, page.id)) records.update(page.id) { it.copy(settled = true) }
+            !isOlder(requestedAt, page.id) -> {
                 val unsent = hasUnsentText(page.id)
                 records.update(page.id) { if (unsent) it.deletedOnServer(it.currentPath, gone[page.id]?.title, requestedAt) else it.copy(settled = true) }
             }
+        }
+    }
+
+    /**
+     * What this device knows of the page is newer than a tree asked for at [requestedAt]. Only known while the app runs:
+     * after a restart every tree is newer. Not by the time of the device, which can be set back.
+     */
+    private fun isOlder(requestedAt: Long, id: String): Boolean = shared.saidAt[id]?.let { requestedAt < it } == true
+
+    /** A page the user gave up is not back because a tree from before still has it. One that a newer tree has is. */
+    private fun settleGivenUp(treeIds: Set<String>, requestedAt: Long) {
+        val (older, back) = shared.givenUp.filter { it in treeIds }.partition { isOlder(requestedAt, it) }
+        shared.givenUp -= back.toSet()
+        older.forEach(::removeRow)
+    }
+
+    private fun removeRow(id: String) {
+        pages.documents.findById(id)?.let { pages.documents.standardOperation().remove(it) }
+    }
+
+    /** The server has a page whose registration got no answer, and whose copy could not be read since: never a second one */
+    private fun onUnreadableOnServer(page: StagedPage) {
+        if (isReadable(page.id)) return registerAgain(page.id)
+        try {
+            copies.keepAside(page.id)
+        } catch (e: IOException) {
+            // again with the next tree
+            Timber.e(e) { "Could not move the unreadable copy of ${page.path} out of the way" }
+            return
+        }
+        wasReadable(page.id)
+        records.update(page.id) {
+            it.copy(state = PageState.Done, reason = null, message = null, settled = true, earlierTextNotice = true, doneAt = clock())
         }
     }
 
@@ -213,9 +250,12 @@ internal class LocalPages(
 
     private fun DocumentEntity.asGone() = GonePage(StagedPage.pathIn(pathOf(parentSection.target), name, PageKind.Page), title)
 
-    /** @param at when the server said so */
-    private fun StagedPage.deletedOnServer(path: String, title: String?, at: Long) =
-        rejected(ReservationReason.PAGE_DELETED).copy(path = path, title = title ?: this.title, finalPath = null, adoption = null, settled = false, doneAt = at)
+    /** @param at when the server said so, in [LocalPages.ticks] */
+    private fun StagedPage.deletedOnServer(path: String, title: String?, at: Long): StagedPage {
+        shared.saidAt[id] = at
+        return rejected(ReservationReason.PAGE_DELETED)
+            .copy(path = path, title = title ?: this.title, finalPath = null, adoption = null, settled = false, doneAt = clock())
+    }
 
     /**
      * Pages the server does not have any more, while this device has text of them that never arrived there
@@ -261,9 +301,9 @@ internal class LocalPages(
             if (!always && !readByUser && !hasUnsentText(id)) return
             records.inTransaction {
                 if (known != null) {
-                    records.update(id) { it.deletedOnServer(it.currentPath, gone?.title, clock()) }
+                    records.update(id) { it.deletedOnServer(it.currentPath, gone?.title, ticks()) }
                 } else {
-                    keepLostPage(id, gone, text ?: readableTextOf(id).orEmpty(), clock())
+                    keepLostPage(id, gone, text ?: readableTextOf(id).orEmpty(), ticks())
                     // the tree of the server still has the row, but its last word is that the page is gone
                     row?.let { pages.documents.standardOperation().remove(it) }
                 }
@@ -479,6 +519,7 @@ internal class LocalPages(
                         failed(sent.id)
                         return
                     }
+                    shared.saidAt[sent.id] = ticks()
                     records.inTransaction {
                         records.update(sent.id) { page ->
                             page.copy(
@@ -552,12 +593,16 @@ internal class LocalPages(
 
     /** The user tries a refused page or folder again, or creates a deleted page again */
     fun retry(id: String) {
-        val readable = get(id)?.reason == REASON_UNREADABLE && isReadable(id)
-        records.update(id) { page ->
-            when {
-                readable -> page.retried().copy(sent = true)
-                page.isPage && page.reason in NEEDS_FRESH_COPY -> page.copy(reason = ReservationReason.ID_EXISTS)
-                else -> page.retried()
+        synchronized(lock) {
+            val unreadable = get(id)?.takeIf { it.reason == REASON_UNREADABLE }
+            if (unreadable != null && pages.documents.findById(id)?.local == false) return onUnreadableOnServer(unreadable)
+            val readable = unreadable != null && isReadable(id)
+            records.update(id) { page ->
+                when {
+                    readable -> page.retried().copy(sent = true)
+                    page.isPage && page.reason in NEEDS_FRESH_COPY -> page.copy(reason = ReservationReason.ID_EXISTS)
+                    else -> page.retried()
+                }
             }
         }
     }
@@ -688,6 +733,8 @@ internal class LocalPages(
                 shared.givenUp += given.map { it.id }
                 given.forEach { records.update(it.id) { page -> page.copy(state = PageState.Discarded) } }
                 given.filter { it.isPage }.forEach { pages.contents.remove(it.id) }
+                // an older tree can still have it
+                given.filter { it.isDeletedOnServer }.forEach { removeRow(it.id) }
                 syncRows()
                 given
             } ?: return false
@@ -811,6 +858,9 @@ internal class LocalPages(
     } ?: pages.contents.findByDocumentId(id)?.text
 
     companion object {
+        /** The time for [storeTree]: only goes forward, also when the clock of the device is set, and starts again with the app */
+        fun ticks(): Long = System.nanoTime()
+
         /** set by this app: the copy of a page can't be read, and the server may have the page already */
         const val REASON_UNREADABLE = "copy-unreadable"
 
@@ -852,7 +902,10 @@ internal class LocalPages(
         /** the pages the user deleted on this device */
         val deletedHere = mutableSetOf<String>()
 
-        /** the pages the user gave up on this device, see [isDiscarded] */
+        /** when the server last said that it has a page or deleted it, in [LocalPages.ticks], see [isOlder] */
+        val saidAt = mutableMapOf<String, Long>()
+
+        /** the pages the user gave up on this device and no newer tree has, see [isDiscarded] */
         val givenUp = mutableSetOf<String>()
 
         /** how often in a row the copies of these pages could not be read */

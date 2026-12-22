@@ -33,6 +33,7 @@ import de.markusressel.mkdocseditor.data.persistence.ResourcePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.SectionPersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedPagePersistenceManager
 import de.markusressel.mkdocseditor.data.persistence.StagedUploadPersistenceManager
+import de.markusressel.mkdocseditor.data.persistence.entity.DocumentEntity
 import de.markusressel.mkdocseditor.data.persistence.entity.MyObjectBox
 import de.markusressel.mkdocseditor.data.persistence.entity.SectionEntity
 import de.markusressel.mkdocseditor.event.EventBusManager
@@ -68,6 +69,7 @@ import de.markusressel.mkdocseditor.feature.editor.domain.GetDocumentUseCase
 import de.markusressel.mkdocseditor.feature.editor.domain.OpenDocuments
 import de.markusressel.mkdocseditor.feature.editor.domain.PreviewFileCache
 import de.markusressel.mkdocseditor.feature.editor.domain.SyncedDocumentFactory
+import de.markusressel.mkdocseditor.feature.editor.domain.TooLargeCopies
 import de.markusressel.mkdocseditor.feature.editor.domain.UploadSource
 import de.markusressel.mkdocseditor.feature.editor.domain.WikiTreeHolder
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DataFactory
@@ -98,6 +100,7 @@ import de.markusressel.mkdocseditor.feature.uploads.di.UploadsModule
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocseditor.feature.uploads.domain.LinkSource
+import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPages
 import de.markusressel.mkdocseditor.feature.uploads.domain.ObserveUploadsBadgeUseCase
 import de.markusressel.mkdocseditor.feature.uploads.domain.OtherAccountsFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.OwnLocalPages
@@ -114,8 +117,11 @@ import de.markusressel.mkdocseditor.network.ChromeCustomTabManager
 import de.markusressel.mkdocseditor.network.NetworkManager
 import de.markusressel.mkdocseditor.service.DeleteWork
 import de.markusressel.mkdocseditor.service.OfflineSyncWorker
+import de.markusressel.mkdocseditor.service.PendingUploads
 import de.markusressel.mkdocseditor.service.PrefetchResourcesWorker
 import de.markusressel.mkdocseditor.service.StagedFilesScheduler
+import de.markusressel.mkdocseditor.service.UnsyncedChangesScheduler
+import de.markusressel.mkdocseditor.service.UnsyncedChangesWork
 import de.markusressel.mkdocseditor.service.UploadWork
 import de.markusressel.mkdocseditor.storage.ResourceStore
 import de.markusressel.mkdocseditor.storage.ResourceVariant
@@ -134,6 +140,7 @@ import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncMana
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeTextDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.FileDocumentStore
 import de.markusressel.mkdocsrestclient.sync.automerge.StoredDocument
+import de.markusressel.mkdocsrestclient.sync.automerge.newStoredPage
 import io.objectbox.BoxStore
 import java.io.File
 import java.time.Instant
@@ -584,6 +591,43 @@ class WikiSwitchTest {
             job.cancel()
         }
     }
+
+    @Test
+    fun `the upload of edits runs once the server has a deleted page again`() {
+        storeTrees()
+        val wiki = current()
+        val copy = newStoredPage(PAGE, "text", wiki.owner.origin)
+        val document = AutomergeTextDocument.load(copy.documentState)
+        document.applyLocalText("text and mine")
+        wiki.documents.save(PAGE, StoredDocument(document.save(), copy.actorId, "e1", copy.heads!!, document.headsHex, copy.origin))
+        wiki.localPages.onDeletedOnServer(PAGE)
+        assertTrue(wiki.localPages.get(PAGE)!!.isDeletedOnServer)
+        val requests = Channel<Unit>(Channel.UNLIMITED)
+        val work = object : UnsyncedChangesWork {
+            override suspend fun request() = requests.send(Unit)
+            override fun ensure() = Unit
+            override suspend fun endRun(id: UUID) = false
+        }
+        val job = CoroutineScope(Dispatchers.IO + Job())
+        try {
+            // with the triggers of the app
+            UnsyncedChangesScheduler(
+                scope.documents, PendingUploads(scope.documents, OpenDocuments(), TooLargeCopies()), work,
+                NetworkManager(context.getSystemService(ConnectivityManager::class.java), context.getSystemService(WifiManager::class.java)),
+                authRepository, scope, records(),
+            ).start(job)
+            // what the start itself asks for
+            while (runBlocking { withTimeoutOrNull(500) { requests.receive() } } != null) Unit
+
+            wiki.localPages.storeTree(rootWithPage(), requestedAt = LocalPages.ticks())
+
+            awaitOnMain("the upload") { requests.tryReceive().isSuccess }
+        } finally {
+            job.cancel()
+        }
+    }
+
+    private fun rootWithPage() = SectionEntity(id = "root", name = "docs").apply { documents.add(DocumentEntity(id = PAGE, name = "page")) }
 
     @Test
     fun `a page that could not get its new id gets it with a later try`() {

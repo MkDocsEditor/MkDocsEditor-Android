@@ -15,6 +15,7 @@ import de.markusressel.mkdocseditor.feature.filebrowser.ui.FileBrowserViewModel.
 import de.markusressel.mkdocseditor.feature.search.domain.SearchQuery
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
+import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPages
 import de.markusressel.mkdocseditor.util.Resource
 import de.markusressel.mkdocseditor.util.networkBoundResource
 import de.markusressel.mkdocsrestclient.BackendNotConfiguredException
@@ -157,7 +158,7 @@ class DataRepository @Inject internal constructor(
     }
 
     private suspend fun fetchTree(wiki: BoundWiki): Result<FetchedTree, FuelError> {
-        val requestedAt = System.currentTimeMillis()
+        val requestedAt = LocalPages.ticks()
         val tree = wiki.client.getItemTree()
         // the server that answered, which may not be the selected one any more
         if (tree is Result.Success) syncStatusStore.setLastSync(wiki.backendId, Date())

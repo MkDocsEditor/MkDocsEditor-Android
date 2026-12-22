@@ -48,10 +48,10 @@ internal enum class PageState(val value: String) {
  * @param finalId another id than [id] only for a folder the server had already
  * @param adoption what the server answered about the text of a page
  * @param renamedNotice the server gave it another name, and the user has not seen that yet
- * @param earlierTextNotice it went on with an earlier text because its copy could not be read, and the user has not seen that yet
+ * @param earlierTextNotice it went on with an earlier text, its own or that of the server, because its copy could not be read, and the user has not seen that yet
  * @param createdHere false for a page of the server that was deleted there: it never registers under its id
  * @param title the name the server showed for the page before it deleted it, null for one it never had
- * @param doneAt when the server last said that it has the page, or that it deleted it. An older tree changes nothing.
+ * @param doneAt when the server last said that it has the page, or that it deleted it, in the time of the device. What came first says [LocalPages].
  * @param settled the tree of the server decides about it from now on
  * @param formerIds earlier ids of the page: the server refused them for good, so it got a new one
  */
