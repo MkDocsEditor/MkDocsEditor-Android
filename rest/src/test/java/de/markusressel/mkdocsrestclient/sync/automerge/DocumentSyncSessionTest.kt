@@ -303,7 +303,7 @@ class DocumentSyncSessionTest {
         assertEquals("epoch-2", stored.epoch)
         assertNotEquals(oldActor, stored.actorId)
         // staged files linked from the page register again with the new actor
-        assertEquals(listOf(CopyLineage(stored.actorId, "epoch-2")), listener.lineages)
+        assertEquals(listOf(CopyLineage(stored.actorId, "epoch-2")), listener.lineages.map { it.copy(lastEditAt = null) })
         assertEquals(CopyLineage(stored.actorId, "epoch-2"), session.lineage)
     }
 
@@ -374,6 +374,104 @@ class DocumentSyncSessionTest {
         assertFailsWith<InitialContentException> { runner.dones.single()(Result.failure(RuntimeException("Rust panic: broken"))) }
         assertEquals("alpha\nlocal\n", session.text)
         assertEquals("epoch-1", session.epoch)
+    }
+
+    @Test
+    fun `the time of the newest own edit stays with the copy until the server has it, also through two new epochs`() {
+        val server = FakeSyncServer("alpha\n")
+        val store = InMemoryDocumentStore()
+        var now = 100L
+        fun stored() = store.documents.getValue(server.documentId)
+        fun open(listener: EditorListener) = DocumentSyncSession(server.documentId, store, listener, wallClock = { now })
+            .also { listener.editorText = it.text }
+
+        val first = EditorListener()
+        val online = open(first)
+        val connection = server.connect(online)
+        server.pump()
+        online.type("alpha\nsent\n", first)
+        server.pump()
+        server.edit("alpha\nsent\ndisk\n")
+        server.pump()
+        online.persist()
+        assertNull(stored().lastEditAt, "the server has everything")
+
+        server.disconnect(connection)
+        now = 200
+        online.type("alpha\nsent\ndisk\nlocal\n", first)
+        now = 300
+        online.persist()
+        assertEquals(200, stored().lastEditAt)
+
+        // the server gets nothing after its document, so the edit stays unsent
+        listOf("server\nalpha\nsent\ndisk\n", "again\nserver\nalpha\nsent\ndisk\n").forEach { text ->
+            server.restartWithLostState(text)
+            val listener = EditorListener()
+            val session = open(listener)
+            val lost = server.connect(session)
+            while (listener.lineages.isEmpty()) assertTrue(server.pumpOnce())
+            server.disconnect(lost)
+            now += 100
+            session.persist()
+            assertEquals(listOf<Long?>(200), listener.lineages.map { it.lastEditAt })
+            assertEquals(200, stored().lastEditAt)
+        }
+    }
+
+    @Test
+    fun `a new epoch without an own edit tells no time`() {
+        val server = FakeSyncServer("alpha\n")
+        val listener = EditorListener()
+        val session = DocumentSyncSession(server.documentId, InMemoryDocumentStore(), listener)
+        val connection = server.connect(session)
+        server.pump()
+        session.type("alpha\nsent\n", listener)
+        server.pump()
+        server.disconnect(connection)
+        server.restartWithLostState("alpha\nsent\nserver\n")
+
+        server.connect(session)
+        server.pump()
+
+        assertEquals(listOf<Long?>(null), listener.lineages.map { it.lastEditAt })
+    }
+
+    @Test
+    fun `an unsent edit that the text of a new epoch has already tells no time`() {
+        val server = FakeSyncServer("alpha\n")
+        val listener = EditorListener()
+        val session = DocumentSyncSession(server.documentId, InMemoryDocumentStore(), listener)
+        server.disconnect(server.connect(session).also { server.pump() })
+        session.type("alpha\nsame\n", listener)
+        server.restartWithLostState("alpha\nsame\n")
+
+        server.connect(session)
+        server.pump()
+
+        assertEquals(listOf<Long?>(null), listener.lineages.map { it.lastEditAt })
+    }
+
+    @Test
+    fun `of two that wrote a copy, the later edit counts`() {
+        for ((mine, theirs) in listOf(100L to 200L, 200L to 100L)) {
+            val server = FakeSyncServer("alpha\n")
+            val store = InMemoryDocumentStore()
+            val listener = EditorListener()
+            val session = DocumentSyncSession(server.documentId, store, listener, wallClock = { mine })
+            server.disconnect(server.connect(session).also { server.pump() })
+            session.persist()
+            val copy = store.documents.getValue(server.documentId)
+            val other = AutomergeTextDocument.load(copy.documentState, "0e".repeat(16).hexToBytes())
+            other.applyLocalText("alpha\ntheirs\n")
+            store.documents[server.documentId] =
+                StoredDocument(other.save(), copy.actorId, copy.epoch, copy.serverHeads, other.headsHex, lastEditAt = theirs)
+
+            session.type("mine\nalpha\n", listener)
+            session.persist()
+
+            assertEquals("mine\nalpha\ntheirs\n", session.text)
+            assertEquals(200, store.documents.getValue(server.documentId).lastEditAt)
+        }
     }
 
     /**

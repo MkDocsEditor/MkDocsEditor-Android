@@ -276,6 +276,8 @@ class DocumentSyncSession(
         var serverHeads: List<String>,
         /** see [StoredDocument.serverHeadsUnusable] */
         var serverHeadsUnusable: Boolean = false,
+        /** see [StoredDocument.lastEditAt] */
+        var lastEditAt: Long? = null,
     )
 
     private class Ghost(
@@ -345,6 +347,7 @@ class DocumentSyncSession(
             epoch = stored.epoch,
             serverHeads = stored.serverHeads,
             serverHeadsUnusable = stored.serverHeadsUnusable,
+            lastEditAt = stored.lastEditAt,
         )
     }
 
@@ -576,6 +579,7 @@ class DocumentSyncSession(
             applied = current.document.version
         }
         if (splices.isNotEmpty()) {
+            current.lastEditAt = wallClock()
             markDirty()
             resolvePeers()
         }
@@ -679,6 +683,7 @@ class DocumentSyncSession(
                     heads = current.document.headsHex,
                     origin = origin ?: storedOrigin,
                     serverHeadsUnusable = current.serverHeadsUnusable,
+                    lastEditAt = current.lastEditAt,
                 )
             }
             storedState = written
@@ -707,7 +712,9 @@ class DocumentSyncSession(
         // an unregistered copy with the same actor is an earlier state of this one
         if (stored.epoch == current.epoch || (stored.isUnregistered && stored.actorId == current.actorId)) {
             try {
-                return current.document.merge(AutomergeTextDocument.load(stored.documentState))
+                val merged = current.document.merge(AutomergeTextDocument.load(stored.documentState))
+                current.lastEditAt = listOfNotNull(current.lastEditAt, stored.lastEditAt).maxOrNull()
+                return merged
             } catch (e: Exception) {
                 if (e.isAutomergePanic()) throw e
                 Timber.e(e, "Could not merge the stored copy of $documentId")
@@ -879,11 +886,14 @@ class DocumentSyncSession(
             // before anything changes: if this fails, the local copy stays as it is
             store.keepText(KeptText(documentId, currentText, wallClock(), origin ?: storedOrigin))
         }
-        local = LocalCopy(document, actorId, epoch, prepared.serverHeads)
+        // the rebase is no edit of the user
+        local = LocalCopy(document, actorId, epoch, prepared.serverHeads, lastEditAt = current.lastEditAt)
+        // null when the text of the server took the place of the edits, or has them already
+        val lastEditAt = current.lastEditAt.takeIf { hasUnsyncedChanges }
         dirty = true
         // the editor gets the new text first, so it never shows the old copy when a later listener fails
         listener.onTextReplaced(document.text)
-        listener.onLineageChanged(CopyLineage(actorId, epoch))
+        listener.onLineageChanged(CopyLineage(actorId, epoch, lastEditAt))
         // their revisions are of the old lineage
         // their changes are of the old lineage, they never arrive
         pendingAgentChanges.clear()
@@ -1254,6 +1264,7 @@ class DocumentSyncSession(
 
     private fun reportUnsynced() {
         val unsynced = hasUnsyncedChanges
+        if (!unsynced) local?.lastEditAt = null
         if (unsynced != reportedUnsynced) {
             reportedUnsynced = unsynced
             listener.onUnsyncedChangesChanged(unsynced)

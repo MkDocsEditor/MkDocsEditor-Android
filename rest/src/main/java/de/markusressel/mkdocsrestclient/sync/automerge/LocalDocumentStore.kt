@@ -36,6 +36,12 @@ class StoredDocument(
      * onto the text of the server, so the result is exactly the local text.
      */
     val serverHeadsUnusable: Boolean = false,
+    /**
+     * When the user made the newest edit of this copy that the server is not known to have, in milliseconds since the
+     * epoch. Changes of others and a rebase don't count. Null when there is none, or when an older version of the app made
+     * it.
+     */
+    val lastEditAt: Long? = null,
 ) {
     /** a page created on this device that the server did not register yet, see [PlaceholderEpoch] */
     val isUnregistered: Boolean get() = PlaceholderEpoch.isPlaceholder(epoch)
@@ -229,6 +235,7 @@ fun StoredDocument.adopted(adoption: PageAdoption): StoredDocument {
         heads = heads,
         origin = origin,
         serverHeadsUnusable = !usable,
+        lastEditAt = lastEditAt,
     )
 }
 
@@ -257,6 +264,7 @@ class FileDocumentStore(
         val heads: List<String>? = null,
         val origin: String? = null,
         val serverHeadsUnusable: Boolean = false,
+        val lastEditAt: Long? = null,
     )
 
     @JsonClass(generateAdapter = true)
@@ -319,6 +327,7 @@ class FileDocumentStore(
             heads = json.heads,
             origin = json.origin,
             serverHeadsUnusable = json.serverHeadsUnusable,
+            lastEditAt = json.lastEditAt,
         )
     }
 
@@ -409,6 +418,7 @@ class FileDocumentStore(
             return
         }
         directory.mkdirs()
+        val unsynced = isUnsynced(documentId, document)
         val json = StoredDocumentJson(
             documentId = documentId,
             documentState = Base64.getEncoder().encodeToString(document.documentState),
@@ -418,6 +428,7 @@ class FileDocumentStore(
             heads = document.heads,
             origin = document.origin,
             serverHeadsUnusable = document.serverHeadsUnusable,
+            lastEditAt = document.lastEditAt.takeIf { unsynced },
         )
         val target = fileFor(documentId)
         val temp = File(directory, target.name + ".tmp")
@@ -426,7 +437,7 @@ class FileDocumentStore(
             temp.delete()
             throw IOException("Could not write $target")
         }
-        trackUnsynced(documentId, isUnsynced(documentId, document), document.isUnregistered)
+        trackUnsynced(documentId, unsynced, document.isUnregistered)
     }
 
     /** A damaged copy goes to the backups first: whoever writes has the text, which must not get lost because of it */
