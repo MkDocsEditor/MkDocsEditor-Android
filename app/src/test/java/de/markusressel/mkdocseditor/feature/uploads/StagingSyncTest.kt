@@ -78,6 +78,7 @@ class StagingSyncTest {
             listener = object : AutomergeDocumentSyncManager.Listener {},
             documentId = "page",
             onNewLineage = onNewLineage,
+            onNewActor = { lineage -> store.onActorAdded(anna, "page", lineage.actorId) },
             onRestaged = onRestaged,
             scope = CoroutineScope(backgroundScope.coroutineContext + dispatcher),
             io = dispatcher,
@@ -96,6 +97,32 @@ class StagingSyncTest {
         assertEquals("actor-2", store.get("mine")!!.documents.single().actorId)
         assertEquals(StagedState.Registered, store.get("theirs")!!.state)
         assertEquals(1, restaged)
+    }
+
+    @Test
+    fun `a new actor of the page registers the owner's files with both, and only once`() = runTest {
+        stage("mine", state = StagedState.Registered)
+        stage("rejected", state = StagedState.Rejected)
+        val before = store.get("mine")!!.documents.single()
+        var restaged = 0
+        val listener = listener { restaged++ }
+
+        listener.onActorAdded(CopyLineage("actor-2", "e1", keepsHistory = true))
+        assertEquals(StagedState.Staged, store.get("mine")!!.state)
+        assertEquals(listOf(before, before.copy(actorId = "actor-2")), store.get("mine")!!.documents)
+        assertEquals(StagedState.Rejected, store.get("rejected")!!.state)
+        assertEquals(2, store.get("rejected")!!.documents.size)
+        assertEquals(1, restaged)
+
+        store.update("mine") { it.copy(state = StagedState.Registered) }
+        listener.onActorAdded(CopyLineage("actor-2", "e1", keepsHistory = true))
+        assertEquals(StagedState.Registered, store.get("mine")!!.state, "known already")
+
+        // the server had other changes of the same actor: the text of the first actor is still in the page
+        listener.onLineageChanged(CopyLineage("actor-3", "e1", keepsHistory = true))
+        assertEquals(listOf(before.actorId, "actor-2", "actor-3"), store.get("mine")!!.documents.map { it.actorId })
+        listener.onLineageChanged(CopyLineage("actor-4", "e2"))
+        assertEquals(setOf("actor-4"), store.get("mine")!!.documents.map { it.actorId }.toSet())
     }
 
     @Test

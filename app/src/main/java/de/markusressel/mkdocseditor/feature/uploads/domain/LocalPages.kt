@@ -11,6 +11,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.SentItem
 import de.markusressel.mkdocseditor.feature.uploads.data.SentItemStore
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPageStore
+import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUploadStore
 import de.markusressel.mkdocseditor.feature.uploads.data.notOnServer
@@ -29,9 +30,11 @@ import de.markusressel.mkdocsrestclient.sync.automerge.PageAdoption
 import de.markusressel.mkdocsrestclient.sync.automerge.StoredDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.hexToBytes
 import de.markusressel.mkdocsrestclient.sync.automerge.newStoredPage
+import de.markusressel.mkdocsrestclient.sync.automerge.randomActorId
 import de.markusressel.mkdocsrestclient.sync.automerge.UnreadableCopyException
 import de.markusressel.mkdocsrestclient.sync.automerge.loadOrNull
 import de.markusressel.mkdocsrestclient.sync.automerge.textOrNull
+import de.markusressel.mkdocsrestclient.sync.automerge.withFormer
 import de.markusressel.mkdocsrestclient.sync.automerge.withLineFeeds
 import java.io.IOException
 import java.util.Base64
@@ -529,10 +532,11 @@ internal class LocalPages(
      *
      * @return null when it can't be sent: it is refused, with a reason the user sees, or gone, or its copy can't be read.
      * That never keeps the others waiting.
+     * @param writers those of all pages of this registration
      */
-    fun prepare(page: StagedPage): ReservationItemModel? {
+    fun prepare(page: StagedPage, writers: LinkWriters? = null): ReservationItemModel? {
         val item = try {
-            if (page.isPage) pageItem(page) ?: return null else ReservationItemModel(page.id, page.kind.value, page.path)
+            if (page.isPage) withWriters(writers) { pageItem(page, it) } ?: return null else ReservationItemModel(page.id, page.kind.value, page.path)
         } catch (e: Exception) {
             Timber.e(e) { "Could not read the copy of the new page ${page.path}" }
             // it can work again in a moment. Otherwise it goes on with the stored text, as a new page: only the one who
@@ -558,9 +562,9 @@ internal class LocalPages(
         return all().any { it.state == PageState.Staged && it.id in unreadable && it.retryAt in soon }
     }
 
-    private fun pageItem(page: StagedPage): ReservationItemModel? {
+    private fun pageItem(page: StagedPage, writers: LinkWriters): ReservationItemModel? {
         val copy = copyToRegister(page)
-        val links = linksTo(page)
+        val links = linksTo(page, writers)
         if (copy.documentState.size > MAX_STATE_BYTES || textOf(copy).toByteArray().size > MAX_TEXT_BYTES) {
             Timber.w { "${page.path} is too large to register: ${copy.documentState.size} bytes" }
             reject(page.id, ReservationReason.TOO_LARGE, null)
@@ -584,13 +588,19 @@ internal class LocalPages(
         return readCopy(page.id)
     }
 
-    /** @param asOther the user did not write this change */
+    /**
+     * As in a session, the edits of a page the server has are those of a new actor, see [StoredDocument.formerActors]
+     *
+     * @param asOther the user did not write this change
+     */
     private fun StoredDocument.changedTo(text: String, asOther: Boolean = false): StoredDocument {
-        return AutomergeTextDocument.load(documentState, if (asOther) null else actorId.hexToBytes()).use { document ->
+        val newActorId = if (asOther || isUnregistered) actorId else randomActorId()
+        return AutomergeTextDocument.load(documentState, if (asOther) null else newActorId.hexToBytes()).use { document ->
             document.applyLocalText(text)
             StoredDocument(
-                document.save(), actorId, epoch, serverHeads, document.headsHex, origin, serverHeadsUnusable,
+                document.save(), newActorId, epoch, serverHeads, document.headsHex, origin, serverHeadsUnusable,
                 lastEditAt = if (asOther) lastEditAt else clock(),
+                formerActors = if (newActorId == actorId) formerActors else formerActors.withFormer(actorId),
             )
         }
     }
@@ -599,17 +609,134 @@ internal class LocalPages(
      * The links this device wrote to a page the server does not have. When the page gets another name, the server rewrites
      * them; without them they would lead to the page that has the name.
      */
-    private fun linksTo(page: StagedPage): List<LinkingPage> {
+    private fun linksTo(page: StagedPage, writers: LinkWriters): List<LinkingPage> {
         // the part of the name that every way to write the link has, also an escaped one
         val name = page.name.split(NAME_BREAKS).maxBy { it.length }
         return pages.contents.storedSince(page.createdAt)
             .filter { it.documentId != page.id && it.text.contains(name) }
             .flatMap { content ->
                 val links = LinkDestinations.byTarget(placesOf(content.documentId), content.text)[page.path] ?: return@flatMap emptyList()
-                actorsOf(content.documentId).flatMap { actorId -> links.map { LinkingPage(content.documentId, actorId, it.pagePath, it.destination) } }
+                writers.actorsOf(content.documentId).flatMap { actorId -> links.map { LinkingPage(content.documentId, actorId, it.pagePath, it.destination) } }
             }
+            .let(writers::only)
             .withinLimit()
     }
+
+    /**
+     * A page can have a new actor for each time it was open. The server keeps a limited number of them for an item, so its
+     * registration names only those who wrote a link to it that is still in the text. That includes links the server has
+     * already: the page can have synced while the item could not register. And the newest actors, who can have written one
+     * that is not in the stored copy yet.
+     *
+     * Many files can be linked from one page, so one instance serves a whole registration: it reads the copy of a page once,
+     * until [clear]. It is not thread-safe, and holds native memory until it is closed.
+     */
+    inner class LinkWriters : AutoCloseable {
+        private val stored = mutableMapOf<String, StoredDocument?>()
+        private val written = mutableMapOf<Pair<String, String>, Set<String>>()
+
+        /** the documents used last: they are large, and most files are linked from the same few pages */
+        private val open = LinkedHashMap<String, AutomergeTextDocument>(16, 0.75f, true)
+
+        fun copyOf(id: String): StoredDocument? = stored.getOrPut(id) { load(id) }
+
+        /**
+         * who can have written a link in a page, the newest first: a new actor reaches the stored copy a moment later than
+         * [onLineageChanged]
+         */
+        fun actorsOf(id: String): List<String> {
+            val copy = copyOf(id)
+            if (copy == null || copy.isFromOtherServer(owner.origin)) return emptyList()
+            return (listOfNotNull(newestActorOf(id), copy.actorId) + copy.formerActors.asReversed()).distinct()
+        }
+
+        /** @throws Exception when the copy can't be read */
+        fun writersOf(id: String, destination: String): Set<String> = written.getOrPut(id to destination) {
+            val copy = copyOf(id) ?: return@getOrPut emptySet()
+            documentOf(id, copy).writersOf(destination)
+        }
+
+        private fun documentOf(id: String, copy: StoredDocument): AutomergeTextDocument = open[id] ?: run {
+            if (open.size >= MAX_OPEN_DOCUMENTS) open.remove(open.keys.first())?.close()
+            AutomergeTextDocument.load(copy.documentState).also { open[id] = it }
+        }
+
+        /** @return [links] without those of the other actors */
+        fun only(links: List<LinkingPage>): List<LinkingPage> = links.groupBy { it.id }.flatMap { (id, ofPage) ->
+            if (ofPage.distinctBy { it.actorId }.size == 1) return@flatMap ofPage
+            val copy = copyOf(id) ?: return@flatMap ofPage
+            val newest = setOfNotNull(newestActorOf(id), copy.actorId)
+            try {
+                ofPage.filter { it.actorId in newest || it.actorId in writersOf(id, it.destination) }
+            } catch (e: Exception) {
+                Timber.e(e) { "Could not read who wrote the links in $id" }
+                ofPage
+            }
+        }
+
+        /** the copies can have changed since */
+        fun clear() {
+            stored.clear()
+            written.clear()
+            open.values.forEach { it.close() }
+            open.clear()
+        }
+
+        override fun close() = clear()
+    }
+
+    /** @param writers those of a whole registration, null for this [block] alone */
+    private inline fun <T> withWriters(writers: LinkWriters?, block: (LinkWriters) -> T): T =
+        if (writers != null) block(writers) else LinkWriters().use(block)
+
+    private fun newestActorOf(id: String): String? = synchronized(lock) { shared.actors[owner to id] }
+
+    /**
+     * Names the actors who wrote a link to a waiting file and are not in its registration, so it registers again with them.
+     * [onActorAdded] does that at the first edit of a session, but the app can end after the page was saved with that edit
+     * and before the file was, or the file could not be saved. Call before a page syncs.
+     */
+    fun addMissingActors() {
+        val waiting = uploads.ofOwner(owner).filter { it.replace == null && it.state != StagedState.Rejected }
+        if (waiting.isEmpty()) return
+        val byPage = waiting.flatMap { upload -> upload.links.map { it.id }.distinct().map { it to upload } }.groupBy({ it.first }, { it.second })
+        LinkWriters().use { writers ->
+            byPage.forEach { (id, files) ->
+                try {
+                    addMissingActors(id, files, writers)
+                } catch (e: Exception) {
+                    // the page syncs without them: the server then leaves these links alone when it renames the file
+                    Timber.e(e) { "Could not look for the actors that wrote the links in $id" }
+                }
+            }
+        }
+    }
+
+    private fun addMissingActors(id: String, files: List<StagedUpload>, writers: LinkWriters) {
+        // the page started a new history, and its files got that actor. The old copy names actors the server no longer knows.
+        val epoch = synchronized(lock) { shared.epochs[owner to id] }
+        if (epoch != null && writers.copyOf(id)?.epoch != epoch) return
+        val actors = writers.actorsOf(id)
+        val linksOf = files.associate { file -> file.reservationId to file.links.filter { it.id == id } }
+        if (linksOf.values.all { links -> links.mapTo(mutableSetOf()) { it.actorId }.containsAll(actors) }) return
+        // most of the actors only wrote other text: reading that once is enough
+        val looked = LookedForWriters(actors.firstOrNull(), writers.copyOf(id)?.heads, linksOf)
+        if (synchronized(lock) { shared.lookedForWriters[owner to id] } == looked) return
+        val newest = newestActorOf(id)
+        linksOf.forEach { (reservationId, links) ->
+            val missing = (actors - links.mapTo(mutableSetOf()) { it.actorId }).filter { actorId ->
+                // the link can be missing in the stored copy still
+                actorId == newest || links.any { actorId in writers.writersOf(id, it.destination) }
+            }
+            if (missing.isNotEmpty()) {
+                Timber.w { "$reservationId registers again with ${missing.size} actors that wrote a link to it in $id" }
+                uploads.addActors(reservationId, id, missing)
+            }
+        }
+        synchronized(lock) { shared.lookedForWriters[owner to id] = looked }
+    }
+
+    private val StagedUpload.links: List<LinkingPage> get() = documents + addedLinks
 
     /**
      * Where a page is and was, the former places first: the server knows by itself where the page is.
@@ -619,13 +746,6 @@ internal class LocalPages(
     private fun placesOf(id: String): List<String> {
         val current = get(id)?.currentPath ?: pathOfRow(id) ?: return emptyList()
         return (pages.contents.formerPathsOf(id) - current) + current
-    }
-
-    /** who wrote the links in a page: a new actor reaches the stored copy a moment later than [onLineageChanged] */
-    private fun actorsOf(id: String): List<String> {
-        val copy = load(id)
-        if (copy == null || copy.isFromOtherServer(owner.origin)) return emptyList()
-        return listOfNotNull(synchronized(lock) { shared.actors[owner to id] }, copy.actorId).distinct()
     }
 
     private fun LinkingPage.toModel() = ReservationDocumentModel(id = id, actorId = actorId, path = path, destination = destination)
@@ -646,14 +766,16 @@ internal class LocalPages(
     fun onLineageChanged(owner: UploadOwner, id: String, lineage: CopyLineage, text: String?): Boolean = synchronized(lock) {
         // for the pages that register right now, or later
         shared.actors[owner to id] = lineage.actorId
+        shared.epochs[owner to id] = lineage.epoch
         val links = text?.let { LinkDestinations.byTarget(placesOf(id), it) }.orEmpty()
             .mapValues { (_, written) -> written.map { LinkingPage(id, lineage.actorId, it.pagePath, it.destination) } }
         var changed = uploads.onLineageChanged(owner, id, lineage, links)
         sentItems.ofOwner(owner).forEach { item ->
             val waiting = item.waiting.filter { it.id == id }
+            val before = if (lineage.keepsHistory) waiting else emptyList()
             val relinked = if (text == null || item.isDoneSince(lineage.lastEditAt)) {
-                (waiting.map { it.copy(actorId = lineage.actorId) } + links[item.path].orEmpty()).distinct()
-            } else emptyList()
+                (before + waiting.map { it.copy(actorId = lineage.actorId) } + links[item.path].orEmpty()).distinct()
+            } else before
             if (relinked != waiting) sentItems.update(item.reservationId) { it.waitingFor(id, relinked) }
             if (relinked.isNotEmpty()) changed = true
         }
@@ -667,15 +789,29 @@ internal class LocalPages(
      * Whether the page has no link to it that was typed later, see [onLineageChanged]. For links that waited: the user can
      * have gone on typing since they were noted.
      */
-    private fun SentItem.isDoneSinceEditsOf(id: String): Boolean {
-        val copy = load(id) ?: return !copies.contains(id)
+    private fun SentItem.isDoneSinceEditsOf(id: String, copy: StoredDocument?): Boolean {
+        if (copy == null) return !copies.contains(id)
         return !copy.hasUnsyncedChanges || isDoneSince(copy.lastEditAt)
     }
 
     /** Gives up the waiting links of a page that has later edits, as long as its copy still tells */
     private fun dropLaterLinks(id: String) {
-        sentItems.ofOwner(owner).filter { item -> item.waiting.any { it.id == id } && !item.isDoneSinceEditsOf(id) }
+        val copy by lazy { load(id) }
+        sentItems.ofOwner(owner).filter { item -> item.waiting.any { it.id == id } && !item.isDoneSinceEditsOf(id, copy) }
             .forEach { item -> sentItems.update(item.reservationId) { it.waitingFor(id, emptyList()) } }
+    }
+
+    /**
+     * The next edits of a page are those of another actor, and those before stay as they are. A link typed from now on to a
+     * file or page the server does not have yet must reach it with that actor. What the server has already can have
+     * another name, so a link typed now means what has the name now.
+     *
+     * @return whether something has to register again
+     */
+    fun onActorAdded(owner: UploadOwner, id: String, lineage: CopyLineage): Boolean = synchronized(lock) {
+        // for the pages that register right now, or later
+        shared.actors[owner to id] = lineage.actorId
+        uploads.onActorAdded(owner, id, lineage.actorId)
     }
 
     /** what the server has and has to know new links to, see [onLineageChanged] */
@@ -690,9 +826,9 @@ internal class LocalPages(
      *
      * @return the item with the links that go along, null when none is left
      */
-    fun prepareSent(item: SentItem): Pair<SentItem, ReservationItemModel>? {
+    fun prepareSent(item: SentItem, writers: LinkWriters): Pair<SentItem, ReservationItemModel>? {
         // one page the server does not have would keep the others out; its links wait until it has the page
-        val (links, later) = item.waiting.filter { isOnServer(it.id) }.partition { item.isDoneSinceEditsOf(it.id) }
+        val (links, later) = item.waiting.filter { isOnServer(it.id) }.partition { item.isDoneSinceEditsOf(it.id, writers.copyOf(it.id)) }
         val dropped = item.waiting.filter { isGone(it.id) } + later
         if (dropped.isNotEmpty()) sentItems.update(item.reservationId) { it.without(dropped) }
         if (links.isEmpty()) return null
@@ -703,7 +839,7 @@ internal class LocalPages(
             sha256 = item.sha256,
             size = item.size.takeIf { item.sha256 != null },
             mimeType = item.mimeType,
-            documents = links.withinLimit().map { it.toModel() },
+            documents = writers.only(links).withinLimit().map { it.toModel() },
         )
         return item.copy(waiting = links) to model
     }
@@ -741,8 +877,12 @@ internal class LocalPages(
     /** The server never takes these links to it. Those of other pages can still wait. */
     fun dropSent(item: SentItem) = sentItems.update(item.reservationId) { it.without(item.waiting) }
 
-    /** Applies the answer to the registration of [sent]. The record first, so an answer is never lost. */
-    fun apply(sent: StagedPage, result: ReservationResultModel) {
+    /**
+     * Applies the answer to the registration of [sent]. The record first, so an answer is never lost.
+     *
+     * @param writers those of all answers of this registration
+     */
+    fun apply(sent: StagedPage, result: ReservationResultModel, writers: LinkWriters? = null) {
         synchronized(lock) {
             when (result.state) {
                 ReservationState.DONE -> {
@@ -772,7 +912,7 @@ internal class LocalPages(
                                 retryAt = 0,
                             )
                         }
-                        if (sent.isPage) keepLinksTo(sent, result.path ?: sent.path)
+                        if (sent.isPage) withWriters(writers) { keepLinksTo(sent, result.path ?: sent.path, it) }
                         syncRows()
                     }
                     if (sent.isPage) get(sent.id)?.let(::adopt)
@@ -800,14 +940,14 @@ internal class LocalPages(
     }
 
     /** Notes a page the server has now, and what it does not know of the links to it: a page got a new actor meanwhile */
-    private fun keepLinksTo(page: StagedPage, path: String) {
+    private fun keepLinksTo(page: StagedPage, path: String, writers: LinkWriters) {
         // its own links were written there
         if (path != page.path) pages.contents.rememberPath(page.id, page.path)
         val registered = shared.registeredLinks.remove(page.id).orEmpty().mapTo(mutableSetOf()) { it.id to it.actorId }
         sentItems.add(
             SentItem(
                 reservationId = page.id, owner = page.owner, type = page.kind.value, path = page.path, doneAt = clock(),
-                waiting = linksTo(page).filter { (it.id to it.actorId) !in registered },
+                waiting = linksTo(page, writers).filter { (it.id to it.actorId) !in registered },
             )
         )
     }
@@ -1158,6 +1298,9 @@ internal class LocalPages(
     private fun readableTextOf(id: String): String? = copies.textOrNull(id) ?: pages.contents.findByDocumentId(id)?.text
 
     companion object {
+        /** how many pages [LinkWriters] keeps open */
+        private const val MAX_OPEN_DOCUMENTS = 4
+
         /** The time for [storeTree]: only goes forward, also when the clock of the device is set, and starts again with the app */
         fun ticks(): Long = System.nanoTime()
 
@@ -1194,6 +1337,9 @@ internal class LocalPages(
     /** where a page of the server was, and the name it showed */
     private class GonePage(val path: String, val title: String?)
 
+    /** What [addMissingActors] looked at: nothing is missing as long as it stays the same */
+    private data class LookedForWriters(val newest: String?, val heads: List<String>?, val links: Map<String, List<LinkingPage>>)
+
     /** What all instances for one wiki know until the app ends */
     private class Shared {
         /** the pages that a tree of the server no longer had, by id: an open editor hears of it later than the tree */
@@ -1213,6 +1359,12 @@ internal class LocalPages(
 
         /** the actors pages got since the app started, by account: the server refuses one of another. See [onLineageChanged]. */
         val actors = mutableMapOf<Pair<UploadOwner, String>, String>()
+
+        /** the histories pages got since the app started, by account: the stored copy can still be of the one before */
+        val epochs = mutableMapOf<Pair<UploadOwner, String>, String>()
+
+        /** by account and page, see [addMissingActors] */
+        val lookedForWriters = mutableMapOf<Pair<UploadOwner, String>, LookedForWriters>()
 
         /** the links that went along with the last registration of a page */
         val registeredLinks = mutableMapOf<String, List<LinkingPage>>()

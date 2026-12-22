@@ -117,7 +117,7 @@ internal class PendingRegistrations(
     }
 
     private suspend fun hasStaged(target: UploadTarget) =
-        withContext(io) { target.pages?.let { it.due().isNotEmpty() || it.dueSent().isNotEmpty() || it.needsRepair() } == true || dueOf(target).isNotEmpty() }
+        withContext(io) { target.pages?.also { it.addMissingActors() }?.let { it.due().isNotEmpty() || it.dueSent().isNotEmpty() || it.needsRepair() } == true || dueOf(target).isNotEmpty() }
 
     /** files waiting for a registration; those the server answered with an error wait for their time */
     private fun dueOf(target: UploadTarget): List<StagedUpload> {
@@ -147,7 +147,7 @@ internal class PendingRegistrations(
         val pages = target.pages?.let { registerPages(it, target) } ?: RegistrationOutcome.Registered
         if (pages !is RegistrationOutcome.Registered) return pages
         // files that are staged while this runs wait for the next registration
-        val staged = withContext(io) { dueOf(target) }.map { RegistrationEntry(it, it.toItem()) }
+        val staged = withContext(io) { itemsOf(dueOf(target), target.pages) }
         val files = RegistrationBatches<StagedUpload>(
             send = target.api::registerReservations,
             device = device,
@@ -160,9 +160,16 @@ internal class PendingRegistrations(
         return target.pages?.let { registerSent(it, target.api) } ?: RegistrationOutcome.Registered
     }
 
+    private fun itemsOf(files: List<StagedUpload>, pages: LocalPages?): List<RegistrationEntry<StagedUpload>> {
+        if (pages == null || files.isEmpty()) return files.map { RegistrationEntry(it, it.toItem(writers = null)) }
+        return pages.LinkWriters().use { writers -> files.map { RegistrationEntry(it, it.toItem(writers)) } }
+    }
+
     /** what the server has, for links to it that belong to another actor now, see [LocalPages.onLineageChanged] */
     private suspend fun registerSent(pages: LocalPages, api: ReservationApi): RegistrationOutcome = withContext(io) {
-        val due = pages.dueSent().mapNotNull(pages::prepareSent).map { (item, model) -> RegistrationEntry(item, model) }
+        val due = pages.LinkWriters().use { writers ->
+            pages.dueSent().mapNotNull { pages.prepareSent(it, writers) }.map { (item, model) -> RegistrationEntry(item, model) }
+        }
         RegistrationBatches<SentItem>(
             send = api::registerReservations,
             device = device,
@@ -182,8 +189,9 @@ internal class PendingRegistrations(
         pages.repair()
         // one at a time in memory: the states of a hundred pages can be large
         val prepared = mutableMapOf<String, StagedPage>()
+        val writers = pages.LinkWriters()
         val batches = pages.due().asSequence()
-            .mapNotNull { page -> pages.prepare(page)?.let { RegistrationEntry(page, it) }?.also { prepared[page.id] = page } }
+            .mapNotNull { page -> pages.prepare(page, writers)?.let { RegistrationEntry(page, it) }?.also { prepared[page.id] = page } }
             .batched(ReservationApi.MAX_ITEMS_PER_REGISTRATION, MAX_BODY_BYTES) { it.item.documentState?.length ?: 0 }
         // what may be on the server, also when this ends before the answer
         val sent = mutableSetOf<String>()
@@ -191,12 +199,14 @@ internal class PendingRegistrations(
             send = { request ->
                 val new = request.items.map { it.reservationId } - sent
                 sent += new
+                // the user can type while this waits for the answer
+                writers.clear()
                 target.api.registerReservations(request).also { result ->
                     if (result.component2()?.provesNothingWasSent() == true) sent -= new.toSet()
                 }
             },
             device = device,
-            apply = pages::apply,
+            apply = { page, result -> pages.apply(page, result, writers) },
             failed = { pages.failed(it.id) },
             refuse = { page, error ->
                 val body = ApiErrorModel.parse(error.response.data)
@@ -213,6 +223,7 @@ internal class PendingRegistrations(
         try {
             registration.registerAll(batches.asIterable())
         } finally {
+            writers.close()
             prepared.values.filter { it.id !in sent }.forEach(pages::notSent)
             if (pages.rereadsSoon()) scope.launch {
                 delay(LocalPages.READ_AGAIN_MS)
@@ -341,7 +352,8 @@ internal fun <T> Sequence<T>.batched(maxItems: Int, maxSize: Int, sizeOf: (T) ->
     if (batch.isNotEmpty()) yield(batch)
 }
 
-internal fun StagedUpload.toItem() = ReservationItemModel(
+/** @param writers know who wrote the links to the file */
+internal fun StagedUpload.toItem(writers: LocalPages.LinkWriters?) = ReservationItemModel(
     reservationId = reservationId,
     type = ReservationItemModel.TYPE_RESOURCE,
     path = path,
@@ -351,7 +363,7 @@ internal fun StagedUpload.toItem() = ReservationItemModel(
     mode = if (replace != null) ReservationItemModel.MODE_REPLACE else ReservationItemModel.MODE_CREATE,
     base = replace?.let { ReservationBaseModel(it.baseSha256) },
     // a replace takes no pages: the links stay as they are
-    documents = if (replace != null) null else documents.withinLimit().map {
+    documents = if (replace != null) null else (writers?.only(documents) ?: documents).withinLimit().map {
         ReservationDocumentModel(id = it.id, actorId = it.actorId, path = it.path, destination = it.destination)
     },
 )

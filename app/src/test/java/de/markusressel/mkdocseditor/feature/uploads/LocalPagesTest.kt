@@ -42,6 +42,8 @@ import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import de.markusressel.mkdocsrestclient.reservation.ReservationResultModel
 import de.markusressel.mkdocsrestclient.reservation.ReservationState
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeTextDocument
+import de.markusressel.mkdocsrestclient.sync.automerge.withFormer
+import de.markusressel.mkdocsrestclient.sync.automerge.randomActorId
 import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
 import de.markusressel.mkdocsrestclient.sync.automerge.FileDocumentStore
 import de.markusressel.mkdocsrestclient.sync.automerge.KeptText
@@ -116,7 +118,11 @@ class LocalPagesTest {
         /** the app ends at the kept text with this number */
         var endsAtKeptText = 0
 
+        /** the pages whose copies were read */
+        val loads = mutableListOf<String>()
+
         override fun load(documentId: String): StoredDocument? {
+            loads += documentId
             if (unreadable > 0) {
                 unreadable--
                 throw IOException("Too many open files")
@@ -733,6 +739,260 @@ class LocalPagesTest {
         assertNull(local.get(page))
     }
 
+    /** a session of its own for each text, so each one is another actor. @return the actors, oldest first */
+    private fun writeInSessions(id: String, vararg texts: String): List<String> {
+        if (!copies.contains(id)) storeSynced(id, "old")
+        val actors = texts.map { text ->
+            val copy = copies.load(id)!!
+            val actorId = randomActorId()
+            AutomergeTextDocument.load(copy.documentState, actorId.hexToBytes()).use { document ->
+                document.applyLocalText(text)
+                copies.save(
+                    id,
+                    StoredDocument(
+                        document.save(), actorId, copy.epoch, copy.serverHeads, document.headsHex, copy.origin, lastEditAt = now,
+                        formerActors = copy.formerActors.withFormer(copy.actorId),
+                    ),
+                )
+            }
+            actorId
+        }
+        pages.contents.insertOrUpdate(documentId = id, text = texts.last())
+        return actors
+    }
+
+    /** the server has all changes of the page */
+    private fun synced(id: String) = copies.load(id)!!.let { copy ->
+        copies.save(
+            id, StoredDocument(copy.documentState, copy.actorId, copy.epoch, copy.heads!!, copy.heads, copy.origin, formerActors = copy.formerActors),
+        )
+    }
+
+    private fun actorsSent() = linksSent().map { it.second }
+
+    @Test
+    fun `a new page registers with the actors who wrote a link to it, and the newest ones`() {
+        val link = "[mint](garten/minze.md)"
+        val (_, linking, _, last) = writeInSessions("home", "one", "one $link", "one two $link", "one two $link three")
+        local.create(PageKind.Page, "minze", "s-garten")
+        assertFalse(local.onActorAdded(anna, "home", CopyLineage(NEW_ACTOR, "e1", keepsHistory = true)))
+        api.register = { done(it.reservationId, it.path) }
+
+        register()
+
+        assertEquals(setOf(NEW_ACTOR, last, linking), actorsSent().toSet())
+        assertEquals(3, actorsSent().size)
+        assertEquals(setOf("home"), linksSent().map { it.first }.toSet())
+    }
+
+    @Test
+    fun `a page that could not register names who wrote the link also when the server has that text since`() {
+        listOf(ReservationReason.QUOTA, ReservationReason.INTERNAL).forEach { reason ->
+            val name = "minze-$reason"
+            storeSynced("home", "old")
+            val page = local.create(PageKind.Page, name, "s-garten")
+            val (linking) = writeInSessions("home", "[mint](garten/$name.md)")
+            api.register = { rejected(it.reservationId, reason) }
+            register()
+
+            synced("home")
+            // later sessions, whose edits have nothing to do with the link
+            val (_, last) = writeInSessions("home", "one [mint](garten/$name.md)", "one two [mint](garten/$name.md)")
+            synced("home")
+            now += 60 * 60_000
+            api.register = { done(it.reservationId, "garten/$name-2.md", renamed = true) }
+            register()
+
+            assertEquals(page, api.registrations.last().single().reservationId)
+            assertEquals(setOf(last, linking), actorsSent().toSet(), reason)
+            assertEquals("garten/$name-2.md", local.get(page)!!.currentPath)
+        }
+    }
+
+    @Test
+    fun `a file registers with the actors who wrote a link to it, and the newest ones`() {
+        val link = "![mint](garten/minze.jpg)"
+        val (first, second, linking, last) = writeInSessions("home", "one", "one two", "one two $link", "one two $link three")
+        stagePhoto(actorId = first)
+        listOf(second, linking, last).forEach { local.onActorAdded(anna, "home", CopyLineage(it, "e1", keepsHistory = true)) }
+        api.register = { fileDone(it.reservationId, "garten/minze.jpg") }
+
+        registerFiles()
+
+        assertEquals(setOf(linking, last), actorsSent().toSet())
+        assertEquals(2, actorsSent().size)
+    }
+
+    /** the server has the file registered, and waits for its bytes */
+    private fun stagePhotoRegistered(actorId: String) {
+        stagePhoto(actorId = actorId)
+        api.register = { ReservationResultModel(it.reservationId, ReservationState.REGISTERED, path = it.path, id = "1") }
+        registerFiles()
+        assertEquals(StagedState.Registered, uploads.get("photo")!!.state)
+        assertEquals(1, api.registrations.size)
+    }
+
+    @Test
+    fun `a link that was pasted right before the app ended registers with its new actor before the page syncs`() {
+        val link = "![mint](garten/minze.jpg)"
+        val (first) = writeInSessions("home", link)
+        stagePhotoRegistered(first)
+        val (_, pasted) = writeInSessions("home", "cut", "cut $link")
+
+        restart()
+        registerFiles()
+
+        assertEquals(2, api.registrations.size)
+        assertEquals(setOf(first, pasted), uploads.get("photo")!!.documents.map { it.actorId }.toSet(), "not the one who only cut it")
+        assertEquals(listOf(pasted), actorsSent(), "the other link is gone")
+        assertEquals(StagedState.Registered, uploads.get("photo")!!.state)
+
+        registerFiles()
+        restart()
+        registerFiles()
+        assertEquals(2, api.registrations.size, "nothing is missing any more")
+    }
+
+    @Test
+    fun `a link pasted offline registers also when the file registered again since the app started`() {
+        val link = "![mint](garten/minze.jpg)"
+        val (first) = writeInSessions("home", link)
+        stagePhotoRegistered(first)
+        restart()
+        val (online) = writeInSessions("home", "$link online")
+        assertTrue(local.onActorAdded(anna, "home", CopyLineage(online, "e1", keepsHistory = true)))
+        registerFiles()
+        synced("home")
+        assertEquals(2, api.registrations.size)
+        assertEquals(setOf(first, online), actorsSent().toSet())
+
+        val (_, pasted) = writeInSessions("home", "online", "online $link")
+        registerFiles()
+
+        assertEquals(3, api.registrations.size)
+        assertTrue(pasted in actorsSent())
+    }
+
+    @Test
+    fun `a file does not register again for actors that wrote something else`() {
+        val link = "![mint](garten/minze.jpg)"
+        val (first) = writeInSessions("home", link)
+        stagePhotoRegistered(first)
+        writeInSessions("home", "$link one", "$link one two")
+        restart()
+
+        registerFiles()
+        registerFiles()
+
+        assertEquals(1, api.registrations.size)
+        assertEquals(listOf(first), uploads.get("photo")!!.documents.map { it.actorId })
+    }
+
+    @Test
+    fun `the copy of the history before names no actors for a file`() {
+        val link = "![mint](garten/minze.jpg)"
+        val (first) = writeInSessions("home", link)
+        stagePhotoRegistered(first)
+        writeInSessions("home", "", link)
+        // the copy could not be written yet
+        assertTrue(rebased("home", link))
+
+        registerFiles()
+
+        assertEquals(listOf(NEW_ACTOR), actorsSent())
+        assertEquals(2, api.registrations.size)
+    }
+
+    @Test
+    fun `a rejected file waits for the user, whoever wrote its link`() {
+        val link = "![mint](garten/minze.jpg)"
+        val (first) = writeInSessions("home", link)
+        stagePhoto(actorId = first)
+        api.register = { rejected(it.reservationId, ReservationReason.BLOCKED) }
+        registerFiles()
+        writeInSessions("home", "", link)
+        restart()
+
+        registerFiles()
+
+        assertEquals(1, api.registrations.size)
+        assertEquals(StagedState.Rejected, uploads.get("photo")!!.state)
+    }
+
+    @Test
+    fun `the copy of a page is read once for all files it links to`() {
+        val names = List(30) { "garten/photo-$it.jpg" }
+        val actors = writeInSessions("home", "one", names.joinToString("\n") { "![]($it)" }, "last\n" + names.joinToString("\n") { "![]($it)" })
+        names.forEach { name ->
+            uploads.add(
+                StagedUpload(
+                    reservationId = name, owner = anna, path = name, sha256 = "", size = 0, mimeType = "image/jpeg",
+                    documents = actors.map { LinkingPage("home", it, "index.md", name) },
+                ),
+                content = ByteArray(1),
+            )
+        }
+        api.register = { ReservationResultModel(it.reservationId, ReservationState.REGISTERED, path = it.path, id = it.path) }
+        copies.loads.clear()
+
+        registerFiles()
+
+        val items = api.registrations.single()
+        assertEquals(30, items.size)
+        items.forEach { item -> assertEquals(actors.drop(1).toSet(), item.documents!!.map { it.actorId }.toSet(), item.path) }
+        assertTrue(copies.loads.count { it == "home" } <= 2, "the check before, and the registration: ${copies.loads}")
+    }
+
+    @Test
+    fun `the copy of a page is read once for all new pages it links to`() {
+        val names = List(30) { "neu-$it" }
+        names.forEach { local.create(PageKind.Page, it, "s-garten") }
+        writeInSessions("home", "one", names.joinToString("\n") { "[]($it.md)" }.replace("(", "(garten/"), "last")
+        writeInSessions("home", names.joinToString("\n") { "[](garten/$it.md)" })
+        api.register = { done(it.reservationId, it.path) }
+        copies.loads.clear()
+
+        register()
+
+        assertEquals(30, api.registrations.single().size)
+        assertTrue(api.registrations.single().all { item -> item.documents!!.any { it.id == "home" } })
+        assertTrue(copies.loads.count { it == "home" } <= 2, "for the request, and for its answer: ${copies.loads}")
+    }
+
+    @Test
+    fun `a page that starts over in the same history keeps the links that wait, next to those of its new actor`() {
+        val text = "![mint](garten/minze.jpg)"
+        val (writer) = writeInSessions("home", text)
+        stagePhoto(actorId = writer)
+        api.register = { fileDone(it.reservationId, "garten/minze-2.jpg") }
+        registerFiles()
+        val item = sentItems.ofOwner(anna).single()
+        sentItems.update(item.reservationId) { it.waitingFor("home", listOf(LinkingPage("home", writer, "index.md", "garten/minze.jpg"))) }
+
+        assertTrue(local.onLineageChanged(anna, "home", CopyLineage(NEW_ACTOR, "e1", copies.load("home")!!.lastEditAt, keepsHistory = true), text))
+        registerFiles()
+
+        assertEquals(2, api.registrations.size)
+        assertEquals(setOf(writer, NEW_ACTOR), actorsSent().toSet())
+    }
+
+    @Test
+    fun `what the server has already gets no link of an actor that starts later`() {
+        writeUnsent("home", "![mint](garten/minze.jpg)")
+        val writer = copies.load("home")!!.actorId
+        stagePhoto(actorId = writer)
+        assertTrue(local.onActorAdded(anna, "home", CopyLineage(NEW_ACTOR, "e1", keepsHistory = true)))
+        api.register = { fileDone(it.reservationId, "garten/minze-2.jpg") }
+        registerFiles()
+        assertEquals(listOf(writer, NEW_ACTOR), linksSent().map { it.second })
+        assertFalse(local.hasWaiting())
+
+        assertFalse(local.onActorAdded(anna, "home", CopyLineage("a3", "e1", keepsHistory = true)))
+        assertFalse(local.hasWaiting())
+        registerFiles()
+        assertEquals(1, api.registrations.size)
+    }
+
     @Test
     fun `a page that got a new actor while the page it links to registers makes that one register again`() {
         writeUnsent("home", "[mint](garten/minze.md)")
@@ -821,7 +1081,8 @@ class LocalPagesTest {
     fun `a page that only links to a file does not hold it back when the server refused the page`() {
         writeUnsent("home", "![mint](garten/minze.jpg)")
         writeUnsent("beet", "![mint](minze.jpg)")
-        stagePhoto()
+        val writer = copies.load("home")!!.actorId
+        stagePhoto(actorId = writer)
         rebased("beet", "![mint](minze.jpg)")
         // deleted on the server while it has unsent text
         now += 100_000
@@ -832,7 +1093,7 @@ class LocalPagesTest {
         registerFiles()
 
         assertEquals(StagedState.Registered, uploads.get("photo")!!.state)
-        assertEquals(listOf(Triple("home", OLD_ACTOR, "index.md")), linksSent())
+        assertEquals(listOf(Triple("home", writer, "index.md")), linksSent())
     }
 
     @Test
@@ -869,7 +1130,8 @@ class LocalPagesTest {
     @Test
     fun `a file staged again for a new actor while the server says that it is done registers once more`() {
         writeUnsent("home", "![mint](garten/minze.jpg)")
-        stagePhoto()
+        val writer = copies.load("home")!!.actorId
+        stagePhoto(actorId = writer)
         api.register = { item ->
             if (api.registrations.size == 1) rebased("home", "![mint](garten/minze.jpg)")
             fileDone(item.reservationId, "garten/minze-2.jpg")
@@ -878,7 +1140,7 @@ class LocalPagesTest {
         registerFiles()
 
         assertTrue(uploads.all.isEmpty())
-        assertEquals(listOf(OLD_ACTOR, NEW_ACTOR), api.registrations.map { it.single().documents!!.single().actorId })
+        assertEquals(listOf(writer, NEW_ACTOR), api.registrations.map { it.single().documents!!.single().actorId })
     }
 
     @Test

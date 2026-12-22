@@ -92,6 +92,7 @@ class LiveBackendSyncTest {
         var peers: List<RemotePeer> = emptyList()
         var connected = false
         var closeCode: Int? = null
+        var unmergeable = false
 
         val session = run(executor) { DocumentSyncSession(documentId, store, this) }
         private val connection = WebsocketConnectionHandler({ auth.authorization }, http)
@@ -104,7 +105,13 @@ class LiveBackendSyncTest {
                     session.onConnected(send = { connection.send(it) })
                 }
 
-                override fun onMessage(text: String) = executor.execute { session.onMessage(text) }
+                override fun onMessage(text: String) = executor.execute {
+                    try {
+                        session.onMessage(text)
+                    } catch (_: UnmergeableException) {
+                        unmergeable = true
+                    }
+                }
 
                 override fun onClosed(code: Int?, httpStatus: Int?, throwable: Throwable?) = executor.execute {
                     connected = false
@@ -423,6 +430,70 @@ class LiveBackendSyncTest {
             alice.close()
             bob.close()
         } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * An older version of the app was killed after it sent an edit and before it saved it, and used the number of that edit
+     * again. The page was stuck then: neither side could take the changes of the other.
+     */
+    @Test
+    fun `a page that is stuck starts over with the document of the server`() {
+        if (baseUrl == null || users == null) return
+        val auth = users.first()
+        val dir: File = createTempDirectory("live-stuck").toFile()
+        val id = UUID.randomUUID().toString()
+        val clients = mutableListOf<LiveClient>()
+        fun client(name: String) = LiveClient(auth, id, FileDocumentStore(File(dir, name))).also { clients += it }
+
+        try {
+            registerPage(id, "stuck-${System.currentTimeMillis().toString(36)}.md", newStoredPage(id, "start\n", null), auth)
+            client("before").run {
+                connect()
+                waitFor("the page") { session.text == "start\n" && !session.hasUnsyncedChanges }
+                read { persist() }
+                close()
+            }
+            val copy = FileDocumentStore(File(dir, "before")).load(id)!!
+            fun store(name: String, text: String) {
+                val document = AutomergeTextDocument.load(copy.documentState, copy.actorId.hexToBytes())
+                document.applyLocalText(text)
+                FileDocumentStore(File(dir, name)).save(
+                    id, StoredDocument(document.save(), copy.actorId, copy.epoch, copy.serverHeads, document.headsHex, copy.origin),
+                )
+            }
+            store("sent", "start\nsent, not saved\n")
+            store("stuck", "start\ntyped offline\n")
+            client("sent").run {
+                connect()
+                waitFor("the server confirmed it") { !session.hasUnsyncedChanges }
+            }
+
+            val stuck = client("stuck")
+            stuck.connect()
+            // like the sync manager
+            stuck.waitFor("one side to refuse the changes") { stuck.unmergeable || (!stuck.connected && stuck.session.startOverWhenRefused()) }
+            stuck.disconnect()
+            stuck.connect()
+
+            stuck.waitFor("the edits on the server") { !stuck.session.hasUnsyncedChanges }
+            assertEquals("start\ntyped offline\nsent, not saved\n", stuck.read { text })
+            clients[1].waitFor("the edits on the other device") { clients[1].editorText == "start\ntyped offline\nsent, not saved\n" }
+            val author = stuck.read { actorMap[lineage!!.actorId]?.username }
+            assertEquals(auth.username, author)
+            // the next session has another actor, whose author the others learn with its first change
+            stuck.read { persist() }
+            stuck.close()
+            val next = client("stuck")
+            next.connect()
+            next.type { it + "typed later\n" }
+            next.waitFor("the server confirmed it") { !next.session.hasUnsyncedChanges }
+            clients[1].waitFor("the author of the edit") {
+                clients[1].session.actorMap[next.session.lineage!!.actorId]?.username == auth.username
+            }
+        } finally {
+            clients.forEach { it.close() }
             dir.deleteRecursively()
         }
     }

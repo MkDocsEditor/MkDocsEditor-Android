@@ -469,6 +469,12 @@ class AutomergeDocumentSyncManager(
         }
         session.onDisconnected()
         persistNow()
+        if (code == CloseCode.PROTOCOL_ERROR && session.startOverWhenRefused()) {
+            // no error to show: the next connection brings the edits to the server in another way
+            listener.onConnectionStatusChanged(false, null, throwable)
+            if (wantConnection) handler.post(reconnectRunnable)
+            return
+        }
         listener.onConnectionStatusChanged(false, code ?: httpStatus, throwable)
 
         if (!wantConnection) return
@@ -597,6 +603,12 @@ class AutomergeDocumentSyncManager(
             recovering({}) { block() }
         } catch (e: InitialContentException) {
             onInitialContentFailed(e)
+        } catch (e: UnmergeableException) {
+            Timber.w(e, "Starting over with the document of the server")
+            if (connection.isConnected) {
+                dropConnection(CloseCode.GOING_AWAY, "Starting over")
+                onConnectionClosed(code = null, httpStatus = null, throwable = null)
+            }
         } catch (e: Exception) {
             Timber.e(e, "Error handling sync message")
         }

@@ -45,9 +45,10 @@ interface SyncedDocument : EditableTextDocument {
 /**
  * Who makes the local changes of a copy, and which lineage of the server document they belong to
  *
- * @param actorId the actor of this copy's local changes (32 hex characters)
+ * @param actorId the actor of the next local change of this copy (32 hex characters)
  * @param epoch the lineage of the server document
  * @param lastEditAt when the text was rebased onto this lineage: the time of the newest edit in it that the server does
  * not have, see [StoredDocument.lastEditAt]
+ * @param keepsHistory whether the text of the actors before is still in the document, with what they linked to
  */
-data class CopyLineage(val actorId: String, val epoch: String, val lastEditAt: Long? = null)
+data class CopyLineage(val actorId: String, val epoch: String, val lastEditAt: Long? = null, val keepsHistory: Boolean = false)

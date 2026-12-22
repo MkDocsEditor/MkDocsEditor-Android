@@ -115,6 +115,16 @@ class StageFilesUseCaseTest {
     }
 
     @Test
+    fun `the link is registered with the next actor of the editor and that of the stored copy`() = runTest {
+        // the editor types with a new actor, or saved the copy of a new history a moment ago
+        stored = CopyLineage("stored", "epoch-1")
+
+        useCase()(wiki, target, uris("beet.png"))
+
+        assertEquals(listOf("actor-1", "stored"), store.all.single().documents.map { it.actorId })
+    }
+
+    @Test
     fun `a page without a local copy registers no link, the file is staged anyway`() = runTest {
         useCase()(wiki, target.copy(page = page.copy(lineage = null)), uris("beet.png"))
 

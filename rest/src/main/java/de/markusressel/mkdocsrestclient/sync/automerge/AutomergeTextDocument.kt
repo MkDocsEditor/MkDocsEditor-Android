@@ -16,6 +16,7 @@ import org.automerge.PatchLog
 import org.automerge.SyncState
 import org.automerge.Transaction
 import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import java.util.zip.DataFormatException
 import java.util.zip.Inflater
 import timber.log.Timber
@@ -221,6 +222,27 @@ class AutomergeTextDocument private constructor(
     }
 
     /**
+     * @return the actors (hex) who wrote the characters of [part], wherever the text has it. automerge-java has no call for
+     * that, but a cursor names the operation that inserted the character: `<counter>@<actor>`.
+     */
+    fun writersOf(part: String): Set<String> {
+        if (part.isEmpty()) return emptySet()
+        val writers = mutableSetOf<String>()
+        val current = text
+        val length = part.codePointCount(0, part.length)
+        var at = current.indexOf(part)
+        var counted = 0
+        var codePoints = 0
+        while (at >= 0) {
+            codePoints += current.codePointCount(counted, at)
+            counted = at
+            repeat(length) { writers += document.makeCursor(contentId, (codePoints + it).toLong()).toString().substringAfter('@') }
+            at = current.indexOf(part, at + part.length)
+        }
+        return writers
+    }
+
+    /**
      * Resolves an Automerge cursor to a UTF-16 position in the current text.
      *
      * @return the position, or null if the cursor cannot be resolved (yet)
@@ -388,6 +410,10 @@ class AutomergeTextDocument private constructor(
         null
     }
 
+    /** @return the changes that came after [headsHex], which this document must have */
+    internal fun changesSince(headsHex: List<String>): List<ChangeHeader> =
+        changeHeaders(document.encodeChangesSince(headsHex.map { RestoredChangeHash(it.hexToBytes()) as ChangeHash }.toTypedArray()))
+
     /**
      * Runs an operation that changes the document and converts its patches to splices.
      */
@@ -519,6 +545,12 @@ internal fun freeNative(what: String, free: () -> Unit) {
 }
 
 /**
+ * Whether Automerge refused changes because the document has others of the same actor with the same numbers. The two sides
+ * can never be merged.
+ */
+internal fun Throwable.isDuplicateSeq(): Boolean = this is RuntimeException && message?.contains("duplicate seq") == true
+
+/**
  * Lower case hex representation of these bytes
  */
 fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
@@ -538,13 +570,23 @@ private const val CHUNK_COMPRESSED_CHANGE = 2
 private const val HASH_LENGTH = 32
 
 /**
- * Reads the actor of each change from concatenated change chunks, see the Automerge binary format: magic bytes,
- * checksum, chunk type, length, and then the dependencies and the actor of the change.
+ * @param hash of the change (hex)
+ * @param dependencies the hashes of the changes it builds on
+ */
+internal class ChangeHeader(val hash: String, val dependencies: List<String>, val actorId: String)
+
+/** @return the actor of each change, see [changeHeaders] */
+internal fun changeActors(bytes: ByteArray): Set<String> = changeHeaders(bytes).mapTo(mutableSetOf()) { it.actorId }
+
+/**
+ * Reads the start of each change from concatenated change chunks, see the Automerge binary format: magic bytes,
+ * checksum, chunk type, length, and then the dependencies and the actor of the change. The hash is that of the uncompressed
+ * chunk, from its type on.
  *
  * @throws IllegalArgumentException if the bytes are not such chunks
  */
-internal fun changeActors(bytes: ByteArray): Set<String> {
-    val actors = mutableSetOf<String>()
+internal fun changeHeaders(bytes: ByteArray): List<ChangeHeader> {
+    val headers = mutableListOf<ChangeHeader>()
     val reader = ByteReader(bytes)
     while (!reader.atEnd) {
         require(CHUNK_MAGIC.all { it == reader.byte() }) { "not an Automerge chunk" }
@@ -557,10 +599,37 @@ internal fun changeActors(bytes: ByteArray): Set<String> {
             else -> throw IllegalArgumentException("chunk type $type is no change")
         }
         val header = ByteReader(change)
-        header.skip(header.uLeb().toInt() * HASH_LENGTH) // dependencies
-        actors.add(header.bytes(header.uLeb().toInt()).toHex())
+        val dependencies = List(header.uLeb().toInt()) { header.bytes(HASH_LENGTH).toHex() }
+        headers += ChangeHeader(hashOfChange(change), dependencies, actorId = header.bytes(header.uLeb().toInt()).toHex())
     }
-    return actors
+    return headers
+}
+
+private fun hashOfChange(contents: ByteArray): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    digest.update(CHUNK_CHANGE.toByte())
+    var length = contents.size
+    do {
+        val more = length ushr 7 != 0
+        digest.update((length and 0x7f or if (more) 0x80 else 0).toByte())
+        length = length ushr 7
+    } while (more)
+    return digest.digest(contents).toHex()
+}
+
+/**
+ * The newest state that two copies of one lineage share
+ *
+ * @param known heads (hex) both sides are thought to have
+ * @param later the changes one side has after them
+ * @return its heads, null when [other] lacks the known ones
+ */
+internal fun commonHeads(known: List<String>, later: List<ChangeHeader>, other: AutomergeTextDocument): List<String>? {
+    if (known.isEmpty() || !other.hasHeads(known)) return null
+    val common = later.filter { other.hasHeads(listOf(it.hash)) }
+    // what a common change builds on is common too
+    val followed = common.flatMapTo(mutableSetOf()) { it.dependencies }
+    return (known + common.map { it.hash }).filter { it !in followed }
 }
 
 /** The first byte of an encoded sync state */

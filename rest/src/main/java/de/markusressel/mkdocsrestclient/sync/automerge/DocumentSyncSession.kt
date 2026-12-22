@@ -129,6 +129,15 @@ data class AgentReveal(
 internal class InitialContentException(cause: Throwable) : Exception("Could not take the document of the server", cause)
 
 /**
+ * The changes of the server can't be merged into the local copy, see [isDuplicateSeq]. The connection has to be closed, the
+ * next one starts on the document of the server.
+ */
+internal class UnmergeableException(cause: Throwable) : Exception("The local copy and the server have other changes of the same actor", cause)
+
+/** what the server says before it closes the connection because Automerge did not take the changes of this device */
+private const val CHANGES_REFUSED = "unable to apply the sync message"
+
+/**
  * Runs work off the thread of a [DocumentSyncSession]: the rebase onto a new lineage loads a document and diffs whole
  * pages, which takes seconds on a big page.
  */
@@ -160,7 +169,7 @@ class DocumentNotLoadableException(cause: Throwable) : Exception("The document o
 const val AGENT_WAIT_MS = 30_000L
 
 /** A new actor of a copy: 32 lowercase hex characters */
-internal fun randomActorId(random: SecureRandom): String = ByteArray(16).also(random::nextBytes).toHex()
+fun randomActorId(random: SecureRandom = SecureRandom()): String = ByteArray(16).also(random::nextBytes).toHex()
 
 /** A new id of a client instance, which the server expects as 32 lowercase hex characters */
 fun newInstanceId(random: SecureRandom = SecureRandom()): String =
@@ -176,7 +185,8 @@ fun newInstanceId(random: SecureRandom = SecureRandom()): String =
  *   merged through the Automerge sync protocol, and unsynced edits of an old epoch are
  *   rebased onto the new one.
  * - Each persisted copy has its own actor id. A fresh copy loaded from the server gets a
- *   new random actor id, because two copies that change concurrently must never share one.
+ *   new random actor id, because two copies that change concurrently must never share one. A session that goes on with
+ *   a stored copy makes its changes with a new one too, see [LocalCopy.nextActorId].
  * - One [SyncState] per connection, never persisted.
  *
  * Not thread safe: call all methods from one thread. Only the rebase onto a new lineage runs on another, see
@@ -262,6 +272,13 @@ class DocumentSyncSession(
         fun onLocalCopyUnreadable() {}
 
         /**
+         * The local changes from now on have another actor. Those before stay in the document.
+         *
+         * @see onLineageChanged
+         */
+        fun onActorAdded(lineage: CopyLineage) {}
+
+        /**
          * The document was deleted on the server. The local copy is kept.
          */
         fun onDocumentDeleted() {}
@@ -274,13 +291,22 @@ class DocumentSyncSession(
 
     private class LocalCopy(
         val document: AutomergeTextDocument,
-        val actorId: String,
+        /** who made the newest changes of this copy */
+        var actorId: String,
         var epoch: String,
         var serverHeads: List<String>,
         /** see [StoredDocument.serverHeadsUnusable] */
         var serverHeadsUnusable: Boolean = false,
         /** see [StoredDocument.lastEditAt] */
         var lastEditAt: Long? = null,
+        /**
+         * The actor of the next edit, the one of [document]. A stored copy can lack the last changes of its actor: they reached
+         * the server, and the app ended before they were written, or the copy is from a backup. An edit with their number could
+         * never be merged with them. Only an edit makes it the [actorId], so that pages do not collect actors by being read.
+         */
+        var nextActorId: String? = null,
+        /** see [StoredDocument.formerActors] */
+        var formerActors: List<String> = emptyList(),
     )
 
     private class Ghost(
@@ -322,7 +348,7 @@ class DocumentSyncSession(
 
     /** see [SyncedDocument.lineage] */
     val lineage: CopyLineage?
-        get() = local?.let { CopyLineage(it.actorId, it.epoch) }
+        get() = local?.let { CopyLineage(it.nextActorId ?: it.actorId, it.epoch) }
 
     /** the state this session last loaded from or wrote to the store */
     private var storedState: ByteArray? = null
@@ -337,8 +363,10 @@ class DocumentSyncSession(
     /** @throws UnreadableCopyException when there is a copy that can't be read */
     private fun loadStoredCopy(): LocalCopy? {
         val stored = store.load(documentId)?.takeUnless { it.isFromOtherServer(origin) } ?: return null
+        // a page the server does not have is only here, with all its changes. The server limits how many actors made it.
+        val nextActorId = if (stored.isUnregistered) null else newActorId()
         val document = try {
-            AutomergeTextDocument.load(stored.documentState, stored.actorId.hexToBytes())
+            AutomergeTextDocument.load(stored.documentState, (nextActorId ?: stored.actorId).hexToBytes())
         } catch (e: Exception) {
             throw UnreadableCopyException(documentId, damaged = true, e)
         }
@@ -351,8 +379,19 @@ class DocumentSyncSession(
             serverHeads = stored.serverHeads,
             serverHeadsUnusable = stored.serverHeadsUnusable,
             lastEditAt = stored.lastEditAt,
+            nextActorId = nextActorId,
+            formerActors = stored.formerActors,
         )
     }
+
+    /** the server has other changes with the numbers of changes here: the next connection starts on its document */
+    private var unmergeable = false
+
+    /** it did that already, and the server did not take the changes since */
+    private var startedOver = false
+
+    /** the last error the server sent on this connection */
+    private var serverError: ErrorMessage? = null
 
     private var send: ((String) -> Unit)? = null
 
@@ -493,6 +532,7 @@ class DocumentSyncSession(
         check(!isUnregistered) { "The server does not know the page $documentId yet" }
         this.send = send
         syncState = null
+        serverError = null
         behindServer = false
         val current = local
         val actorId = current?.actorId ?: newActorId().also { pendingActorId = it }
@@ -501,7 +541,7 @@ class DocumentSyncSession(
                 documentId = documentId,
                 actorId = actorId,
                 // without heads the server knows, its document comes and the copy is rebased onto it
-                epoch = current?.takeUnless { it.serverHeadsUnusable }?.epoch,
+                epoch = current?.takeUnless { it.serverHeadsUnusable || unmergeable }?.epoch,
                 ticket = ticket,
                 client = clientName,
                 instanceId = instanceId,
@@ -509,6 +549,27 @@ class DocumentSyncSession(
             )
         )
     }
+
+    /**
+     * The changes of this copy can't be merged with those of the server, see [isDuplicateSeq]: the next connection loads the
+     * document of the server and rebases the local edits onto it.
+     *
+     * @return false when that did not help before: then the connection fails like for any other error
+     */
+    private fun startOver(): Boolean {
+        if (local == null || startedOver) return false
+        Timber.w("The server has other changes of the same actor in $documentId, starting over with its document")
+        unmergeable = true
+        return true
+    }
+
+    /**
+     * To be called when the server closed the connection with [CloseCode.PROTOCOL_ERROR]. Whoever gets the changes of the other
+     * side first finds out that they do not go together: this is the case where the server did.
+     *
+     * @return whether another connection helps
+     */
+    fun startOverWhenRefused(): Boolean = serverError?.message == CHANGES_REFUSED && startOver()
 
     /**
      * Loads the local copy again from the store, after Automerge panicked: the copy in memory is broken then, every call
@@ -573,7 +634,10 @@ class DocumentSyncSession(
             }
 
             MessageType.DOCUMENT_DELETED -> listener.onDocumentDeleted()
-            MessageType.ERROR -> parse<ErrorMessage>(text).let { listener.onServerError(it.code, it.message) }
+            MessageType.ERROR -> parse<ErrorMessage>(text).let {
+                serverError = it
+                listener.onServerError(it.code, it.message)
+            }
             MessageType.HEARTBEAT -> Unit
             MessageType.AGENT_CHANGE -> onAgentChange(parse(text))
             // unknown types must be ignored
@@ -606,6 +670,12 @@ class DocumentSyncSession(
         }
         if (splices.isNotEmpty()) {
             current.lastEditAt = wallClock()
+            current.nextActorId?.let {
+                current.formerActors = current.formerActors.withFormer(current.actorId)
+                current.actorId = it
+                current.nextActorId = null
+                listener.onActorAdded(CopyLineage(it, current.epoch, keepsHistory = true))
+            }
             markDirty()
             resolvePeers()
         }
@@ -710,6 +780,7 @@ class DocumentSyncSession(
                     origin = origin ?: storedOrigin,
                     serverHeadsUnusable = current.serverHeadsUnusable,
                     lastEditAt = current.lastEditAt,
+                    formerActors = current.formerActors,
                 )
             }
             storedState = written
@@ -799,11 +870,12 @@ class DocumentSyncSession(
         val bytes = Base64.getDecoder().decode(message.documentState)
 
         when {
-            current != null && current.epoch == message.epoch && !current.serverHeadsUnusable -> {
+            current != null && current.epoch == message.epoch && !current.serverHeadsUnusable && !unmergeable -> {
                 // same lineage: keep the local copy, the sync merges offline edits
             }
 
-            // the server started a new lineage, or the heads it adopted for a new page are not in the copy
+            // the server started a new lineage, or the heads it adopted for a new page are not in the copy, or its changes do
+            // not go together with those of the copy
             current != null -> {
                 startNewLineage(current, bytes, message.epoch, baseHeads = current.serverHeads) {
                     finishInitialContent(message)
@@ -849,6 +921,9 @@ class DocumentSyncSession(
      * The loading and the rebase run on [background]; local edits made meanwhile go into the old copy, and are rebased
      * as well when it is done. Then [then] runs.
      *
+     * In the same lineage (see [startOver]) the base is the newest state both documents have. The heads of [baseHeads] can be
+     * older: the app can have ended after it sent changes, before it wrote what the server confirmed.
+     *
      * @param baseHeads the heads of the old copy the server has
      */
     private fun startNewLineage(
@@ -859,9 +934,16 @@ class DocumentSyncSession(
         val localText = current.document.text
         // without heads, textAt is the empty text, and every local character would be an unsynced edit
         val serverIsBase = current.serverHeadsUnusable
-        val base = baseHeads.takeIf { it.isNotEmpty() && current.document.hasHeads(it) }?.let { current.document.textAt(it) }
+        val known = baseHeads.takeIf { it.isNotEmpty() && current.document.hasHeads(it) }
+        val sameLineage = current.epoch == epoch && !serverIsBase
+        val base = if (sameLineage) null else known?.let { current.document.textAt(it) }
+        val later = if (sameLineage && known != null) current.document.changesSince(known) else emptyList()
         background.run(
-            work = { prepareLineage(id, bytes, actorId, base, localText, serverIsBase) },
+            work = {
+                prepareLineage(id, bytes, actorId, localText, serverIsBase) { document ->
+                    if (sameLineage && known != null) commonHeads(known, later, document)?.let(document::textAt) else base
+                }
+            },
             done = { result ->
                 initialContentStep {
                     // a failure belongs to the new document, the local copy is fine
@@ -875,11 +957,26 @@ class DocumentSyncSession(
                         throw e
                     }
                     current.document.close()
+                    persistBeforeSending()
                     then()
                 }
             },
             unused = { it.document.close() },
         )
+    }
+
+    /**
+     * Writes the rebased copy before its edits go out. If the app ended in between, the old copy would be rebased again onto
+     * a document that has the edits already, and they would be there twice.
+     */
+    private fun persistBeforeSending() {
+        try {
+            persist()
+        } catch (e: Exception) {
+            if (e.isAutomergePanic()) throw e
+            // without space the edits still have to reach the server. The copy stays dirty, so it is written later.
+            Timber.e(e, "Could not write the rebased copy of $documentId before sending its edits")
+        }
     }
 
     /**
@@ -898,15 +995,16 @@ class DocumentSyncSession(
     /**
      * the work of [startNewLineage] off the session thread: it touches no state of the session
      *
-     * @param knownBase the text both sides had, null when that is not known
+     * @param knownBase the text both sides had, null when that is not known. It gets the document of the server.
      * @param serverIsBase the text of the server is the base: the result is exactly [localText]
      */
     private fun prepareLineage(
-        id: String, bytes: ByteArray, actorId: String, knownBase: String?, localText: String, serverIsBase: Boolean,
+        id: String, bytes: ByteArray, actorId: String, localText: String, serverIsBase: Boolean,
+        knownBase: (AutomergeTextDocument) -> String?,
     ): PreparedLineage {
         val document = AutomergeTextDocument.load(bytes, actorId.hexToBytes())
         return try {
-            rebaseOnto(document, id, knownBase, localText, serverIsBase)
+            rebaseOnto(document, id, knownBase(document), localText, serverIsBase)
         } catch (e: Exception) {
             if (!e.isAutomergePanic()) document.close()
             throw e
@@ -952,14 +1050,20 @@ class DocumentSyncSession(
             // before anything changes: if this fails, the local copy stays as it is
             store.keepText(KeptText(documentId, currentText, wallClock(), origin ?: storedOrigin))
         }
+        val keepsHistory = current.epoch == epoch
         // the rebase is no edit of the user
-        local = LocalCopy(document, actorId, epoch, prepared.serverHeads, lastEditAt = current.lastEditAt)
+        local = LocalCopy(
+            document, actorId, epoch, prepared.serverHeads, lastEditAt = current.lastEditAt,
+            formerActors = if (keepsHistory) current.formerActors.withFormer(current.actorId) else emptyList(),
+        )
         // null when the text of the server took the place of the edits, or has them already
         val lastEditAt = current.lastEditAt.takeIf { hasUnsyncedChanges }
+        startedOver = unmergeable
+        unmergeable = false
         dirty = true
         // the editor gets the new text first, so it never shows the old copy when a later listener fails
         listener.onTextReplaced(document.text)
-        listener.onLineageChanged(CopyLineage(actorId, epoch, lastEditAt))
+        listener.onLineageChanged(CopyLineage(actorId, epoch, lastEditAt, keepsHistory))
         // their revisions are of the old lineage
         // their changes are of the old lineage, they never arrive
         pendingAgentChanges.clear()
@@ -998,7 +1102,12 @@ class DocumentSyncSession(
         val state = syncState ?: return
         val before = current.document.heads
         val bytes = Base64.getDecoder().decode(message.syncMessage)
-        val splices = current.document.receiveSyncMessage(state, bytes)
+        val splices = try {
+            current.document.receiveSyncMessage(state, bytes)
+        } catch (e: RuntimeException) {
+            if (e.isDuplicateSeq() && startOver()) throw UnmergeableException(e)
+            throw e
+        }
         val wasBehind = behindServer
         behindServer = parseSyncMessageHeads(bytes)?.let { heads ->
             // in sync, the usual case: no lookup of the heads in the document
@@ -1032,6 +1141,8 @@ class DocumentSyncSession(
             // empty until the server answered on this connection
             sharedHeads(state)?.takeIf { it.isNotEmpty() && current.document.hasHeads(it) } ?: return
         }
+        // it has all changes of this copy
+        if (heads.toSet() == current.document.headsHex.toSet()) startedOver = false
         if (heads.toSet() != current.serverHeads.toSet()) {
             current.serverHeads = heads
             markDirty()

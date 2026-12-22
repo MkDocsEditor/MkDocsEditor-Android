@@ -81,7 +81,9 @@ internal interface StagedUploadStore {
         var changed = false
         // a replace names no pages: the links stay as they are
         fun linksTo(upload: StagedUpload) = if (upload.replace == null) links[upload.path].orEmpty() else emptyList()
-        fun List<LinkingPage>.ofNewActor() = map { if (it.id == documentId) it.copy(actorId = lineage.actorId) else it }
+        fun List<LinkingPage>.ofNewActor() =
+            if (lineage.keepsHistory) withActor(documentId, lineage.actorId)
+            else map { if (it.id == documentId) it.copy(actorId = lineage.actorId) else it }
         ofOwner(owner).filter { it.isLinkedFrom(documentId) || linksTo(it).isNotEmpty() }.forEach { upload ->
             update(upload.reservationId) { current ->
                 val documents = current.documents.ofNewActor()
@@ -104,6 +106,39 @@ internal interface StagedUploadStore {
         return changed
     }
 
+    /**
+     * The next edits of a page have another actor, see [CopyLineage]: the files of [owner] linked from it register
+     * with both.
+     *
+     * @return whether a file has to register again
+     */
+    fun onActorAdded(owner: UploadOwner, documentId: String, actorId: String): Boolean {
+        var changed = false
+        ofOwner(owner).filter { it.isLinkedFrom(documentId) }.forEach { upload ->
+            if (addActors(upload.reservationId, documentId, listOf(actorId))) changed = true
+        }
+        return changed
+    }
+
+    /**
+     * The links of the page [documentId] to a file are those of [actorIds] too
+     *
+     * @return whether the file has to register again
+     */
+    fun addActors(reservationId: String, documentId: String, actorIds: Collection<String>): Boolean {
+        var changed = false
+        update(reservationId) { current ->
+            val relinked = current.copy(
+                documents = actorIds.fold(current.documents) { links, actorId -> links.withActor(documentId, actorId) },
+                addedLinks = actorIds.fold(current.addedLinks) { links, actorId -> links.withActor(documentId, actorId) },
+            )
+            // a rejected file waits for the user, and the registration does not name the added links
+            if (relinked.documents == current.documents || current.state == StagedState.Rejected) relinked
+            else relinked.restaged().also { changed = true }
+        }
+        return changed
+    }
+
     /** the files of [owner] linked from this page: older page ids are path hashes, which can be the same on every server */
     fun allWithLinkFrom(owner: UploadOwner, documentId: String): List<StagedUpload> =
         ofOwner(owner).filter { it.isLinkedFrom(documentId) }
@@ -111,6 +146,10 @@ internal interface StagedUploadStore {
     /** deletes temporary files and bytes that a cancel or a crash left, see [StagedBlobStore.sweep] */
     fun sweep(): Int
 }
+
+/** @return these links, where those of the page [documentId] are of [actorId] too */
+private fun List<LinkingPage>.withActor(documentId: String, actorId: String): List<LinkingPage> =
+    (this + filter { it.id == documentId }.map { it.copy(actorId = actorId) }).distinct()
 
 private fun StagedUpload.isLinkedFrom(documentId: String) = (documents + addedLinks).any { it.id == documentId }
 
