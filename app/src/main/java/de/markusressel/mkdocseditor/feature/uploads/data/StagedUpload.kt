@@ -106,6 +106,8 @@ internal data class Superseded(
  * @param addedLinks links to it that other pages have since they got a new actor. They never keep the file from the
  * server: it gets them once it has the file, see [SentItem.waiting].
  * @param finalPath where the server put it, final until a move changes it
+ * @param namedAt when the server first said a [finalPath] other than [path], or last said that it is the same, in the time of
+ * the device. Null when that is not known.
  * @param received the bytes the server has
  * @param failures how often in a row the server answered this file with an error
  * @param retryAt not registered or sent again before this time, after such an error
@@ -129,6 +131,7 @@ internal data class StagedUpload(
     val message: String? = null,
     val finalPath: String? = null,
     val finalId: String? = null,
+    val namedAt: Long? = null,
     val received: Long = 0,
     val hashMismatches: Int = 0,
     val failures: Int = 0,
@@ -168,8 +171,23 @@ internal data class StagedUpload(
      */
     fun withNewReservation(reservationId: String): StagedUpload =
         restaged().copy(
-            reservationId = reservationId, finalPath = null, finalId = null, received = 0, keptBoth = null, recreated = false,
+            reservationId = reservationId, finalPath = null, finalId = null, namedAt = null, received = 0, keptBoth = null, recreated = false,
         )
+
+    /** the server decided on the name of the file: a link to [path] that is typed later can mean another file */
+    fun named(path: String?, id: String?, now: Long): StagedUpload = copy(
+        finalPath = path ?: finalPath,
+        finalId = id ?: finalId,
+        // it had another name before already, from an older version of this app perhaps: then nobody knows since when
+        namedAt = if (path == null || (finalPath != null && finalPath != this.path)) namedAt else now,
+    )
+
+    /**
+     * Whether a link to [path] means this file, in a page the registration does not name
+     *
+     * @param lastEditAt the newest edit of that page the server does not have
+     */
+    fun isMeantBy(lastEditAt: Long?, now: Long): Boolean = finalPath == null || finalPath == path || isFromBefore(lastEditAt, namedAt, now)
 
     /** the user tries a rejected file again: it registers anew, without the waiting time of earlier errors */
     fun retried(): StagedUpload =
@@ -185,6 +203,13 @@ internal data class StagedUpload(
     fun recovered(): StagedUpload = if (failures == 0 && retryAt == 0L) this else copy(failures = 0, retryAt = 0)
 
     companion object {
+        /**
+         * Whether an edit is older than the name an item got. A time in the future is from a clock that was set back since:
+         * then nothing is sure, as without a time. A link that is left alone can be seen, one that leads to the wrong file can't.
+         */
+        fun isFromBefore(lastEditAt: Long?, namedAt: Long?, now: Long): Boolean =
+            namedAt != null && namedAt <= now && lastEditAt != null && lastEditAt <= namedAt
+
         const val FIRST_RETRY_DELAY_MS = 60_000L
         const val MAX_RETRY_DELAY_MS = 60 * 60_000L
 

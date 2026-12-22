@@ -53,6 +53,8 @@ data class StagedUploadEntity(
     /** from the answer of the server, final until a move changes them */
     var finalPath: String? = null,
     var finalId: String? = null,
+    /** when that answer came (ms since the epoch), null when it is not known */
+    var namedAt: Long? = null,
     /** the bytes the server has, where sending goes on */
     var received: Long = 0,
     /** how often the server found the whole file did not match its sha256 */

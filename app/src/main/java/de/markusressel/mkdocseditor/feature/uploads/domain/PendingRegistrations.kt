@@ -7,6 +7,7 @@ import de.markusressel.mkdocseditor.feature.uploads.data.KeptVersion
 import de.markusressel.mkdocseditor.feature.uploads.data.SentItem
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
+import de.markusressel.mkdocseditor.feature.uploads.data.LinkingPage
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedUpload
 import de.markusressel.mkdocseditor.feature.uploads.data.UploadOwner
 import de.markusressel.mkdocseditor.feature.uploads.data.withinLimit
@@ -90,12 +91,20 @@ internal class PendingRegistrations(
     /** Waits until the staged files of [owner] are registered, at most [timeoutMs]; opens at once with none */
     suspend fun awaitRegistered(owner: UploadOwner) {
         val target = targetOf(owner) ?: return
-        if (!hasStaged(target)) return
-        val registration = mutex.withLock {
-            if (owner in openAfterFailure) return
-            start(target)
+        // reads the copies of pages, which can't be interrupted: so it goes on by itself when it takes too long
+        val check = scope.async { hasStaged(target) }
+        var started: Deferred<RegistrationOutcome>? = null
+        val outcome = withTimeoutOrNull(timeoutMs) {
+            if (!check.await()) return@withTimeoutOrNull RegistrationOutcome.Registered
+            mutex.withLock { if (owner in openAfterFailure) null else start(target) }.also { started = it }?.await()
+                // stays open after a failure
+                ?: RegistrationOutcome.Registered
         }
-        val outcome = withTimeoutOrNull(timeoutMs) { registration.await() }
+        val registration = started
+        if (registration == null) {
+            if (outcome == null) Timber.w { "Connecting before the staged files were looked at: that takes too long" }
+            return
+        }
         if (outcome !is RegistrationOutcome.Registered) {
             Timber.w { "Connecting without the registration of the staged files: ${outcome ?: "no answer in time"}" }
             mutex.withLock {
@@ -160,9 +169,12 @@ internal class PendingRegistrations(
         return target.pages?.let { registerSent(it, target.api) } ?: RegistrationOutcome.Registered
     }
 
+    /** the files with only the links of the actors who wrote one that is still there, see [LocalPages.LinkWriters] */
     private fun itemsOf(files: List<StagedUpload>, pages: LocalPages?): List<RegistrationEntry<StagedUpload>> {
-        if (pages == null || files.isEmpty()) return files.map { RegistrationEntry(it, it.toItem(writers = null)) }
-        return pages.LinkWriters().use { writers -> files.map { RegistrationEntry(it, it.toItem(writers)) } }
+        if (pages == null || files.isEmpty()) return files.map { RegistrationEntry(it, it.toItem()) }
+        return pages.LinkWriters().use { writers ->
+            files.map { file -> file.copy(documents = writers.only(file.documents)).let { RegistrationEntry(it, it.toItem()) } }
+        }
     }
 
     /** what the server has, for links to it that belong to another actor now, see [LocalPages.onLineageChanged] */
@@ -258,10 +270,11 @@ internal class PendingRegistrations(
 
             ReservationState.REGISTERED -> store.update(sent.reservationId) { current ->
                 val placed = current.withReplaceOutcome(result)
-                    .copy(finalPath = result.path ?: current.finalPath, finalId = result.id ?: current.finalId)
+                    .named(result.path, result.id, clock())
                 // a change since the request (a new actor of a page) needs another registration
                 if (current.revision != sent.revision) placed
-                else placed.recovered().copy(state = StagedState.Registered, received = result.received ?: 0, reason = null, message = null)
+                // each session with edits adds an actor: those without a link do not pile up
+                else placed.recovered().copy(documents = sent.documents.withPagesOf(current.documents), state = StagedState.Registered, received = result.received ?: 0, reason = null, message = null)
             }
 
             ReservationState.REJECTED -> store.update(sent.reservationId) { current ->
@@ -287,6 +300,13 @@ internal class PendingRegistrations(
             else -> Timber.w { "Unknown state of a registered file: ${result.state}" }
         }
     }
+
+    /**
+     * @return these links, with the last one of each page that is only in [noted]: the link can be cut there now and pasted
+     * again later, and only the new actors of noted pages are added
+     */
+    private fun List<LinkingPage>.withPagesOf(noted: List<LinkingPage>): List<LinkingPage> =
+        this + noted.groupBy { it.id }.filterKeys { id -> none { it.id == id } }.values.map { it.last() }
 
     /** the server refused the registration of this one file; it stays until the user acts */
     private fun UploadTarget.refuse(upload: StagedUpload, error: FuelError) {
@@ -352,8 +372,7 @@ internal fun <T> Sequence<T>.batched(maxItems: Int, maxSize: Int, sizeOf: (T) ->
     if (batch.isNotEmpty()) yield(batch)
 }
 
-/** @param writers know who wrote the links to the file */
-internal fun StagedUpload.toItem(writers: LocalPages.LinkWriters?) = ReservationItemModel(
+internal fun StagedUpload.toItem() = ReservationItemModel(
     reservationId = reservationId,
     type = ReservationItemModel.TYPE_RESOURCE,
     path = path,
@@ -363,7 +382,7 @@ internal fun StagedUpload.toItem(writers: LocalPages.LinkWriters?) = Reservation
     mode = if (replace != null) ReservationItemModel.MODE_REPLACE else ReservationItemModel.MODE_CREATE,
     base = replace?.let { ReservationBaseModel(it.baseSha256) },
     // a replace takes no pages: the links stay as they are
-    documents = if (replace != null) null else (writers?.only(documents) ?: documents).withinLimit().map {
+    documents = if (replace != null) null else documents.withinLimit().map {
         ReservationDocumentModel(id = it.id, actorId = it.actorId, path = it.path, destination = it.destination)
     },
 )

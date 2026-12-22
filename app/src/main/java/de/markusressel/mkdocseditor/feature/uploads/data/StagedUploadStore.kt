@@ -73,10 +73,12 @@ internal interface StagedUploadStore {
      *
      * @param links what the text of the page links to, by path. A file that was staged from another page keeps them for
      * later, see [StagedUpload.addedLinks].
+     * @param now the time of the device
      * @return whether a file has to register again
      */
     fun onLineageChanged(
         owner: UploadOwner, documentId: String, lineage: CopyLineage, links: Map<String, List<LinkingPage>> = emptyMap(),
+        now: Long = System.currentTimeMillis(),
     ): Boolean {
         var changed = false
         // a replace names no pages: the links stay as they are
@@ -86,6 +88,8 @@ internal interface StagedUploadStore {
             else map { if (it.id == documentId) it.copy(actorId = lineage.actorId) else it }
         ofOwner(owner).filter { it.isLinkedFrom(documentId) || linksTo(it).isNotEmpty() }.forEach { upload ->
             update(upload.reservationId) { current ->
+                // the file has another name, and something else its old one: the user can have linked to that on purpose
+                if (current.documents.none { it.id == documentId } && !current.isMeantBy(lineage.lastEditAt, now)) return@update current
                 val documents = current.documents.ofNewActor()
                 val relinked = current.copy(
                     documents = documents,
@@ -276,6 +280,7 @@ internal class ObjectBoxStagedUploadStore(
         message = message,
         finalPath = finalPath,
         finalId = finalId,
+        namedAt = namedAt,
         received = received,
         hashMismatches = hashMismatches,
         failures = failures,
@@ -333,6 +338,7 @@ internal class ObjectBoxStagedUploadStore(
         message = this@toEntity.message
         finalPath = this@toEntity.finalPath
         finalId = this@toEntity.finalId
+        namedAt = this@toEntity.namedAt
         received = this@toEntity.received
         hashMismatches = this@toEntity.hashMismatches
         failures = this@toEntity.failures

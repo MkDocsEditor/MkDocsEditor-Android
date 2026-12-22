@@ -224,11 +224,11 @@ class AutomergeTextDocument private constructor(
     /**
      * @return the actors (hex) who wrote the characters of [part], wherever the text has it. automerge-java has no call for
      * that, but a cursor names the operation that inserted the character: `<counter>@<actor>`.
+     * @param current the [text], for a caller that has it already: reading it takes long for a large page
      */
-    fun writersOf(part: String): Set<String> {
+    fun writersOf(part: String, current: String = text): Set<String> {
         if (part.isEmpty()) return emptySet()
         val writers = mutableSetOf<String>()
-        val current = text
         val length = part.codePointCount(0, part.length)
         var at = current.indexOf(part)
         var counted = 0

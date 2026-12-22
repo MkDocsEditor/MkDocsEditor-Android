@@ -636,7 +636,7 @@ internal class LocalPages(
         private val written = mutableMapOf<Pair<String, String>, Set<String>>()
 
         /** the documents used last: they are large, and most files are linked from the same few pages */
-        private val open = LinkedHashMap<String, AutomergeTextDocument>(16, 0.75f, true)
+        private val open = LinkedHashMap<String, OpenPage>(16, 0.75f, true)
 
         fun copyOf(id: String): StoredDocument? = stored.getOrPut(id) { load(id) }
 
@@ -653,12 +653,13 @@ internal class LocalPages(
         /** @throws Exception when the copy can't be read */
         fun writersOf(id: String, destination: String): Set<String> = written.getOrPut(id to destination) {
             val copy = copyOf(id) ?: return@getOrPut emptySet()
-            documentOf(id, copy).writersOf(destination)
+            pageOf(id, copy).let { it.document.writersOf(destination, it.text) }
         }
 
-        private fun documentOf(id: String, copy: StoredDocument): AutomergeTextDocument = open[id] ?: run {
-            if (open.size >= MAX_OPEN_DOCUMENTS) open.remove(open.keys.first())?.close()
-            AutomergeTextDocument.load(copy.documentState).also { open[id] = it }
+        private fun pageOf(id: String, copy: StoredDocument): OpenPage = open[id] ?: run {
+            if (open.size >= MAX_OPEN_DOCUMENTS) open.remove(open.keys.first())?.document?.close()
+            val document = AutomergeTextDocument.load(copy.documentState)
+            OpenPage(document, document.text).also { open[id] = it }
         }
 
         /** @return [links] without those of the other actors */
@@ -678,7 +679,7 @@ internal class LocalPages(
         fun clear() {
             stored.clear()
             written.clear()
-            open.values.forEach { it.close() }
+            open.values.forEach { it.document.close() }
             open.clear()
         }
 
@@ -769,11 +770,11 @@ internal class LocalPages(
         shared.epochs[owner to id] = lineage.epoch
         val links = text?.let { LinkDestinations.byTarget(placesOf(id), it) }.orEmpty()
             .mapValues { (_, written) -> written.map { LinkingPage(id, lineage.actorId, it.pagePath, it.destination) } }
-        var changed = uploads.onLineageChanged(owner, id, lineage, links)
+        var changed = uploads.onLineageChanged(owner, id, lineage, links, clock())
         sentItems.ofOwner(owner).forEach { item ->
             val waiting = item.waiting.filter { it.id == id }
             val before = if (lineage.keepsHistory) waiting else emptyList()
-            val relinked = if (text == null || item.isDoneSince(lineage.lastEditAt)) {
+            val relinked = if (text == null || item.isNamedSince(lineage.lastEditAt)) {
                 (before + waiting.map { it.copy(actorId = lineage.actorId) } + links[item.path].orEmpty()).distinct()
             } else before
             if (relinked != waiting) sentItems.update(item.reservationId) { it.waitingFor(id, relinked) }
@@ -782,22 +783,21 @@ internal class LocalPages(
         changed
     }
 
-    /** A time in the future is from a clock that was set back since: then nothing is sure, as without a time */
-    private fun SentItem.isDoneSince(lastEditAt: Long?): Boolean = doneAt <= clock() && lastEditAt != null && lastEditAt <= doneAt
+    private fun SentItem.isNamedSince(lastEditAt: Long?): Boolean = StagedUpload.isFromBefore(lastEditAt, namedAt, clock())
 
     /**
      * Whether the page has no link to it that was typed later, see [onLineageChanged]. For links that waited: the user can
      * have gone on typing since they were noted.
      */
-    private fun SentItem.isDoneSinceEditsOf(id: String, copy: StoredDocument?): Boolean {
+    private fun SentItem.isNamedSinceEditsOf(id: String, copy: StoredDocument?): Boolean {
         if (copy == null) return !copies.contains(id)
-        return !copy.hasUnsyncedChanges || isDoneSince(copy.lastEditAt)
+        return !copy.hasUnsyncedChanges || isNamedSince(copy.lastEditAt)
     }
 
     /** Gives up the waiting links of a page that has later edits, as long as its copy still tells */
     private fun dropLaterLinks(id: String) {
         val copy by lazy { load(id) }
-        sentItems.ofOwner(owner).filter { item -> item.waiting.any { it.id == id } && !item.isDoneSinceEditsOf(id, copy) }
+        sentItems.ofOwner(owner).filter { item -> item.waiting.any { it.id == id } && !item.isNamedSinceEditsOf(id, copy) }
             .forEach { item -> sentItems.update(item.reservationId) { it.waitingFor(id, emptyList()) } }
     }
 
@@ -828,7 +828,7 @@ internal class LocalPages(
      */
     fun prepareSent(item: SentItem, writers: LinkWriters): Pair<SentItem, ReservationItemModel>? {
         // one page the server does not have would keep the others out; its links wait until it has the page
-        val (links, later) = item.waiting.filter { isOnServer(it.id) }.partition { item.isDoneSinceEditsOf(it.id, writers.copyOf(it.id)) }
+        val (links, later) = item.waiting.filter { isOnServer(it.id) }.partition { item.isNamedSinceEditsOf(it.id, writers.copyOf(it.id)) }
         val dropped = item.waiting.filter { isGone(it.id) } + later
         if (dropped.isNotEmpty()) sentItems.update(item.reservationId) { it.without(dropped) }
         if (links.isEmpty()) return null
@@ -946,7 +946,7 @@ internal class LocalPages(
         val registered = shared.registeredLinks.remove(page.id).orEmpty().mapTo(mutableSetOf()) { it.id to it.actorId }
         sentItems.add(
             SentItem(
-                reservationId = page.id, owner = page.owner, type = page.kind.value, path = page.path, doneAt = clock(),
+                reservationId = page.id, owner = page.owner, type = page.kind.value, path = page.path, doneAt = clock(), namedAt = clock(),
                 waiting = linksTo(page, writers).filter { (it.id to it.actorId) !in registered },
             )
         )
@@ -1339,6 +1339,9 @@ internal class LocalPages(
 
     /** What [addMissingActors] looked at: nothing is missing as long as it stays the same */
     private data class LookedForWriters(val newest: String?, val heads: List<String>?, val links: Map<String, List<LinkingPage>>)
+
+    /** @param text of [document], which takes long to read from it */
+    private class OpenPage(val document: AutomergeTextDocument, val text: String)
 
     /** What all instances for one wiki know until the app ends */
     private class Shared {
