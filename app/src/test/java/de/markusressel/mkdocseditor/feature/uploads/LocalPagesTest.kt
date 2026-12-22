@@ -1022,6 +1022,21 @@ class LocalPagesTest {
     }
 
     @Test
+    fun `after the clock was set back, the links are left alone`() {
+        writeUnsent("home", "[mint](garten/minze.md)")
+        local.create(PageKind.Page, "minze", "s-garten")
+        now = 9_000
+        api.register = { done(it.reservationId, "garten/minze-2.md", renamed = true) }
+        register()
+
+        // typed after the page was done, but it does not look like it
+        now = 5_000
+        type("home", "[the other mint](garten/minze.md)")
+        assertFalse(rebased("home", "[the other mint](garten/minze.md)"))
+        assertFalse(local.hasWaiting())
+    }
+
+    @Test
     fun `a link added to a file that waits stays valid when the file is done, whatever is typed later`() {
         writeUnsent("beet", "![mint](minze.jpg)")
         stagePhoto()

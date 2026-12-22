@@ -651,7 +651,8 @@ internal class LocalPages(
         var changed = uploads.onLineageChanged(owner, id, lineage, links)
         sentItems.ofOwner(owner).forEach { item ->
             val waiting = item.waiting.filter { it.id == id }
-            val writtenBefore = text == null || lineage.lastEditAt.let { it != null && it <= item.doneAt }
+            // a time in the future is from a clock that was set back since: then nothing is sure
+            val writtenBefore = text == null || (item.doneAt <= clock() && lineage.lastEditAt.let { it != null && it <= item.doneAt })
             val relinked = if (writtenBefore) {
                 (waiting.map { it.copy(actorId = lineage.actorId) } + links[item.path].orEmpty()).distinct()
             } else emptyList()
