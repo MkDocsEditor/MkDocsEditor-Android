@@ -371,6 +371,9 @@ class DocumentSyncSession(
 
     private var dirty = false
 
+    /** [keepTextOf] kept a text, and the listener does not know yet */
+    private var keptText = false
+
     /**
      * Whether the last sync message of the server named heads this copy does not have yet. Presence and sync travel
      * separately, and the server may send a change a round later than the presence that points into it (when the
@@ -711,6 +714,10 @@ class DocumentSyncSession(
             }
             storedState = written
         } finally {
+            if (keptText) {
+                keptText = false
+                listener.onLocalEditsKeptAside()
+            }
             // the document has them, also when it could not be written
             if (merged.isNotEmpty()) listener.onRemoteChange(current.document.text, merged, author = null)
         }
@@ -721,7 +728,9 @@ class DocumentSyncSession(
     /**
      * Never overwrites a copy that someone else wrote under this id since this session read or
      * wrote it (a background upload may have run while the page opened): a copy of
-     * the same lineage is merged into this one, any other copy is kept aside as a backup.
+     * the same lineage is merged into this one, any other copy is kept aside as a backup. When two copies of the same
+     * lineage can't be merged, both made changes under the same actor without knowing each other: then the user gets to
+     * see the text that has to give way, see [LocalDocumentStore.keepText].
      *
      * @return what the merge changed in the text
      */
@@ -741,10 +750,25 @@ class DocumentSyncSession(
             } catch (e: Exception) {
                 if (e.isAutomergePanic()) throw e
                 Timber.e(e, "Could not merge the stored copy of $documentId")
+                keepTextOf(stored, current.document.text)
             }
         }
         store.keepAside(documentId)
         return emptyList()
+    }
+
+    /** Not when every line of it is in [shown] too: then there is nothing to tell */
+    private fun keepTextOf(stored: StoredDocument, shown: String) {
+        try {
+            val text = AutomergeTextDocument.load(stored.documentState).use { it.text }
+            if (shown.hasLinesOf(text)) return
+            store.keepText(KeptText(documentId, text, wallClock(), stored.origin ?: origin))
+            keptText = true
+        } catch (e: Exception) {
+            if (e.isAutomergePanic()) throw e
+            // the copy goes to the backups in any case
+            Timber.e(e, "Could not keep the text of the stored copy of $documentId")
+        }
     }
 
     private fun onInitialContent(message: InitialContentMessage) {
@@ -1321,5 +1345,15 @@ class DocumentSyncSession(
 
     private inline fun <reified T : Any> parse(text: String): T {
         return requireNotNull(moshi.adapter(T::class.java).fromJson(text))
+    }
+}
+
+/** @return whether all lines of [other] are lines of this text too, in the same order */
+internal fun String.hasLinesOf(other: String): Boolean {
+    val lines = lineSequence().iterator()
+    return other.lineSequence().filter { it.isNotBlank() }.all { line ->
+        var found = false
+        while (!found && lines.hasNext()) found = lines.next() == line
+        found
     }
 }

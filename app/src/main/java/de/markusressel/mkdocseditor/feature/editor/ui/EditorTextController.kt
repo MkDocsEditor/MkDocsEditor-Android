@@ -24,6 +24,7 @@ import de.markusressel.mkdocsrestclient.sync.automerge.RemotePeer
 import de.markusressel.mkdocsrestclient.sync.automerge.RemoteGhost
 import de.markusressel.mkdocsrestclient.sync.automerge.RemotePosition
 import de.markusressel.mkdocsrestclient.sync.automerge.withLineFeeds
+import de.markusressel.mkdocsrestclient.sync.text.TextDiff
 import de.markusressel.mkdocsrestclient.sync.text.TextSplice
 import timber.log.Timber
 import de.markusressel.kodeeditor.library.compose.state.TextSplice as EditorSplice
@@ -42,6 +43,7 @@ import de.markusressel.kodeeditor.library.compose.state.TextSplice as EditorSpli
  * @param onSelectionChanged the user moved the selection
  * @param onEdited an edit that does not come from the user typing in the editor was applied
  * @param onLocalEdit the user changed the text, by typing or with an action
+ * @param onEditRefused an edit of the user or of an action went away again, because no document took it
  * @param onDocumentChanged the text changed in any way
  * @param formatTables whether a table is formatted when the cursor leaves it (setting "Format tables")
  * @param post runs a block later on the main thread, for an edit that follows an edit of the user
@@ -52,6 +54,7 @@ internal class EditorTextController(
     private val onSelectionChanged: (TextRange) -> Unit = {},
     private val onEdited: () -> Unit = {},
     private val onLocalEdit: () -> Unit = {},
+    private val onEditRefused: () -> Unit = {},
     private val onDocumentChanged: () -> Unit = {},
     private val formatTables: () -> Boolean = { false },
     private val post: (() -> Unit) -> Unit = { it() },
@@ -199,6 +202,27 @@ internal class EditorTextController(
         forgetAuthors()
     }
 
+    /** Disconnects the editor from its document, but keeps its text. It takes no edits until [goOnWith]. */
+    fun detach() {
+        document = NoDocument
+        stopReveals()
+        editorState.finishAppearing()
+        onPeersChanged(emptyList())
+        onGhostsChanged(emptyList())
+        onPresenceKnownChanged(false)
+    }
+
+    /**
+     * Connects the editor to a document of the page it shows already, after [detach]. The page can have changed since: only
+     * what differs changes, so the selection and what the editor is scrolled to stay.
+     */
+    fun goOnWith(document: EditableTextDocument) {
+        this.document = document
+        val newText = document.text.orEmpty()
+        val splices = TextDiff.diff(text, newText)
+        if (splices.isNotEmpty()) onRemoteChange(newText, splices, appear = false)
+    }
+
     /** Disconnects the editor from its document */
     fun unbind() = bind(NoDocument)
 
@@ -245,8 +269,9 @@ internal class EditorTextController(
      * @param splices the change, each one refers to the text after the one before it
      * @param author who made all of [splices], null if not known
      * @param agentReveals live changes of agents among [splices], whose text is typed out if [revealAllowed]
+     * @param appear whether the inserted text fades in
      */
-    fun onRemoteChange(text: String, splices: List<TextSplice>, author: String? = null, agentReveals: List<AgentReveal> = emptyList()) {
+    fun onRemoteChange(text: String, splices: List<TextSplice>, author: String? = null, agentReveals: List<AgentReveal> = emptyList(), appear: Boolean = true) {
         // a long change shows at once, after what the agent still types out
         val typedOut = agentReveals.filter { reveal ->
             val length = reveal.ranges.sumOf { it.last + 1 - it.first }
@@ -257,7 +282,7 @@ internal class EditorTextController(
         showInEditor {
             editorState.applyRemote(
                 split.splices.map { EditorSplice(it.index, it.deleteCount, it.insert) },
-                appear = true,
+                appear = appear,
                 appearTag = author.orEmpty(),
             )
             // in the same call, so the text of an agent never shows for a frame before it is hidden
@@ -407,6 +432,7 @@ internal class EditorTextController(
      * or composition goes on in the table any more.
      */
     private fun formatTable(table: MarkdownTables.TableRange) {
+        if (document.version == null) return
         val formatted = MarkdownTables.format(text, table) ?: return
         if (formatted != text.substring(table.start, table.end)) replaceKeepingSelection(table.start, table.end, formatted)
     }
@@ -493,6 +519,7 @@ internal class EditorTextController(
             if (splice.removedLength > 0 && !applyingAction) linkPastedUrl(before, splice)
         } else {
             onTextReplaced()
+            onEditRefused()
         }
     }
 

@@ -313,6 +313,12 @@ class WikiScope @Inject constructor(
     private fun stagingDirectoryOf(directory: String): File =
         File(context.filesDir, if (directory == ScopeDirectories.EXISTING) "pending" else "$STAGING_PREFIX$directory")
 
+    /** Tries again to write the copies that could not be written, of all wikis used since the app started */
+    fun writeUnwrittenCopies() {
+        val used = synchronized(this) { documentStores.values.toList() }
+        used.forEach { it.writeUnwritten() }
+    }
+
     private fun documentStoreOf(directory: String): FileDocumentStore = documentStores.getOrPut(directory) {
         val name = if (directory == ScopeDirectories.EXISTING) "automerge" else "$COPIES_PREFIX$directory"
         FileDocumentStore(File(context.filesDir, name))

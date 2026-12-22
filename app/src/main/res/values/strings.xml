@@ -438,7 +438,8 @@
     <string name="document_changes_too_large_retrying">Trying again to send your changes to this page…</string>
     <string name="document_changes_too_large">The server does not take your changes to this page: they are too large. They stay on this device, copy out the text you want to keep.</string>
     <string name="document_not_loadable">This page could not be loaded from the server. Your copy stays on this device.</string>
-    <string name="kept_text_banner">The server started this page anew, and your edits since the last sync could not be added to it. Your version is kept on this device.</string>
+    <string name="edit_not_added">The page was not ready for editing yet, so your edit was not added. Please try again.</string>
+    <string name="kept_text_banner">Some of your edits could not be added to this page. Your version is kept on this device.</string>
     <string name="kept_text_damaged_banner">This device\'s copy of this page was damaged, so the page goes on with the version of the server. The last text this device had stored of it is kept, in case it has edits the server does not have.</string>
     <string name="copy_damaged_lost">This device\'s copy of this page was damaged. Edits that were not on the server yet may be missing.</string>
     <string name="copy_not_readable">This device can\'t read its copy of this page right now. You see the stored text and can\'t edit it. Nothing was replaced.</string>

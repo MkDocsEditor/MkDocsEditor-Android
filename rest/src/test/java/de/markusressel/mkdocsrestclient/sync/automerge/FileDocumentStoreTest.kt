@@ -67,6 +67,15 @@ class FileDocumentStoreTest {
     }
 
     @Test
+    fun `a text is kept once, also when what follows failed and runs again`() {
+        val store = FileDocumentStore(createTempDirectory("store").toFile())
+        store.keepText(KeptText("a", "mine", keptAt = 1, origin = "host:1"))
+        store.keepText(KeptText("a", "mine", keptAt = 2, origin = "host:1"))
+        store.keepText(KeptText("a", "mine", keptAt = 3, origin = "other:1"))
+        assertEquals(listOf(1L, 3L), store.keptTexts("a").map { it.keptAt })
+    }
+
+    @Test
     fun `the kept texts of a removed server go with its copies`() {
         val store = FileDocumentStore(createTempDirectory("store").toFile())
         store.keepText(KeptText("a", "of the removed server", keptAt = 1, origin = "old:1"))

@@ -32,6 +32,7 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.OwnLocalPages
 import de.markusressel.mkdocseditor.service.StagedFilesScheduler
 import de.markusressel.mkdocseditor.service.QueuedDeletesScheduler
 import de.markusressel.mkdocseditor.service.UnsyncedChangesScheduler
+import de.markusressel.mkdocseditor.service.UnwrittenCopies
 import de.markusressel.mkdocseditor.service.WikiChangesPushStarter
 import de.markusressel.mkdocseditor.service.WikiChangesSignInTrigger
 import de.markusressel.mkdocseditor.service.WikiChangesWorker
@@ -65,6 +66,9 @@ class App : Application(), Configuration.Provider, SingletonImageLoader.Factory 
 
     @Inject
     internal lateinit var unsyncedChangesScheduler: UnsyncedChangesScheduler
+
+    @Inject
+    internal lateinit var unwrittenCopies: UnwrittenCopies
 
     @Inject
     internal lateinit var wikiScope: WikiScope
@@ -130,6 +134,7 @@ class App : Application(), Configuration.Provider, SingletonImageLoader.Factory 
         scheduleOfflineCacheUpdate()
 
         unsyncedChangesScheduler.start(MainScope())
+        unwrittenCopies.start(MainScope())
         stagedFilesScheduler.start(MainScope())
         queuedDeletesScheduler.start(MainScope())
         ownLocalPages.start(MainScope())

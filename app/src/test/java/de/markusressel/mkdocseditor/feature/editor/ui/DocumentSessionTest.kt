@@ -7,6 +7,7 @@ import de.markusressel.mkdocseditor.data.persistence.SavedDocumentView
 import de.markusressel.mkdocseditor.feature.auth.backendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
 import de.markusressel.mkdocseditor.feature.editor.documentData
+import de.markusressel.mkdocseditor.feature.editor.domain.OpenDocuments
 import de.markusressel.mkdocseditor.feature.editor.domain.WikiTreeHolder
 import de.markusressel.mkdocseditor.feature.editor.sectionData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
@@ -31,6 +32,7 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.LocalPageState
 import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -180,8 +182,16 @@ class DocumentSessionTest {
         var failingReads = 0
 
         var openDocument: String? = null
-        override fun onDocumentOpen(wiki: DocumentWiki?, documentId: String?) {
+        override suspend fun take(wiki: DocumentWiki, documentId: String, holder: OpenDocuments.Holder) {
             openDocument = documentId
+        }
+
+        override fun nextShown() = 1L
+
+        override fun has(wiki: DocumentWiki, documentId: String, holder: OpenDocuments.Holder) = openDocument == documentId
+
+        override fun leave(holder: OpenDocuments.Holder) {
+            openDocument = null
         }
 
         val kept = mutableMapOf<String, List<KeptText>>()
@@ -209,12 +219,12 @@ class DocumentSessionTest {
 
         fun put(page: StagedPage) = pages.update { it + (page.id to page) }
 
-        /** holds back the lookups after the first one, while a document opens */
+        /** holds back the lookups after the two of opening the document */
         var lookup: CompletableDeferred<Unit>? = null
         private var lookups = 0
 
         override suspend fun currentIdOf(id: String): String {
-            if (++lookups > 1) lookup?.await()
+            if (++lookups > 2) lookup?.await()
             return current[id] ?: id
         }
 
@@ -459,7 +469,7 @@ class DocumentSessionTest {
         assertFalse(f.state.loading, "with a local copy, the connection is all it waits for")
     }
 
-    private fun TestScope.waitForFailedOpening(f: Fixture) = backgroundScope.launch { f.session.awaitOpeningFailed() }
+    private fun TestScope.waitForFailedOpening(f: Fixture) = backgroundScope.launch { f.session.openingFailures.first() }
 
     @Test
     fun `opening has not failed before it starts or while it connects`() = test { f ->

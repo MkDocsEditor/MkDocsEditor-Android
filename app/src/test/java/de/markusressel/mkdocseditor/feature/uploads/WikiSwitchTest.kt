@@ -63,6 +63,7 @@ import de.markusressel.mkdocseditor.feature.dashboard.domain.LoadFeedUseCase
 import de.markusressel.mkdocseditor.feature.dashboard.domain.LoadHomePageUseCase
 import de.markusressel.mkdocseditor.feature.dashboard.domain.SetPinUseCase
 import de.markusressel.mkdocseditor.feature.dashboard.ui.DashboardViewModel
+import de.markusressel.mkdocseditor.feature.editor.domain.CopyOfPage
 import de.markusressel.mkdocseditor.feature.editor.domain.EditorResources
 import de.markusressel.mkdocseditor.feature.editor.domain.ExternalLinkOpener
 import de.markusressel.mkdocseditor.feature.editor.domain.GetDocumentUseCase
@@ -122,6 +123,7 @@ import de.markusressel.mkdocseditor.service.PrefetchResourcesWorker
 import de.markusressel.mkdocseditor.service.StagedFilesScheduler
 import de.markusressel.mkdocseditor.service.UnsyncedChangesScheduler
 import de.markusressel.mkdocseditor.service.UnsyncedChangesWork
+import de.markusressel.mkdocseditor.service.UploadUnsyncedChanges
 import de.markusressel.mkdocseditor.service.UploadWork
 import de.markusressel.mkdocseditor.storage.ResourceStore
 import de.markusressel.mkdocseditor.storage.ResourceVariant
@@ -156,8 +158,10 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -1191,6 +1195,53 @@ class WikiSwitchTest {
 
         assertEquals("Bearer anna-A", serverA.received.first().second)
         assertTrue(serverB.received.isEmpty())
+    }
+
+    private class PageEditor : OpenDocuments.Holder {
+        override val isEditor get() = true
+        override suspend fun letGo() = Unit
+        override fun onFree() = Unit
+    }
+
+    /** @param whileUploading runs while the server does not answer the background upload of the page */
+    private fun uploadInBackground(whileUploading: (open: OpenDocuments, copy: CopyOfPage, job: CoroutineScope, run: Deferred<UploadUnsyncedChanges.Result>) -> Unit) {
+        configs.selectBackendConfig(wikiA)
+        copyWithEdits(current())
+        val answers = CountDownLatch(1)
+        serverA.answer = { answers.await(20, TimeUnit.SECONDS); 500 to "" }
+        val open = OpenDocuments()
+        val job = CoroutineScope(Dispatchers.IO + Job())
+        val tooLarge = TooLargeCopies()
+        val upload = UploadUnsyncedChanges(wikis, PendingUploads(scope.documents, open, tooLarge), syncedDocuments(job), tooLarge, open)
+        val run = job.async { upload() }
+        try {
+            awaitOnMain("the upload connects") { serverA.received.isNotEmpty() }
+            whileUploading(open, CopyOfPage(current().documents, PAGE), job, run)
+        } finally {
+            answers.countDown()
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun `an editor that opens a page ends its background upload first, and the upload goes on with the others`() =
+        uploadInBackground { open, copy, job, run ->
+            val editor = PageEditor()
+            val taken = job.async { open.take(editor, copy) }
+            awaitOnMain("the editor gets the page") { taken.isCompleted && run.isCompleted }
+            assertTrue(runBlocking { taken.await() })
+            assertEquals(UploadUnsyncedChanges.Result.Finished, runBlocking { run.await() })
+            assertTrue(open.has(editor, copy))
+        }
+
+    @Test
+    fun `a background upload that is stopped keeps the page until it wrote its copy`() = uploadInBackground { open, copy, job, run ->
+        run.cancel()
+        val taken = job.async { open.take(PageEditor(), copy) }
+        Thread.sleep(300)
+        // it writes on the main thread, which did not run since
+        assertFalse(taken.isCompleted)
+        awaitOnMain("the editor gets the page") { taken.isCompleted }
     }
 
     private fun ownFiles(newId: String): OwnStagedFiles = OwnStagedFiles(

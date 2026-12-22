@@ -336,6 +336,7 @@ internal class CodeEditorViewModel @Inject constructor(
             // the user has started on their own work
             if (uiState.value.following != null) stopFollowing()
         },
+        onEditRefused = { launch { showMessage(context.getString(R.string.edit_not_added)) } },
         onDocumentChanged = {
             authorshipRequests.update { it + 1 }
             refreshQrKeys()
@@ -523,27 +524,11 @@ internal class CodeEditorViewModel @Inject constructor(
             }
         }
 
-        launch {
-            session.editable.collect { editable ->
-                if (editable.not()) {
-                    // automatically disable edit mode, if (for whatever reason)
-                    // editing is currently not possible
-                    if (uiState.value.editModeActive) {
-                        disableEditMode()
-                    }
-                }
-
-                _uiState.update { old ->
-                    old.copy(
-                        canEdit = editable,
-                    )
-                }
-            }
-        }
+        EditModePause(session, _uiState, ::disableEditMode).start(viewModelScope)
 
         launch {
             combine(
-                session.editable,
+                session.opensEditable,
                 openedByJoinLink,
                 restoringEditMode,
             ) { editable, _, restoring ->
@@ -565,12 +550,6 @@ internal class CodeEditorViewModel @Inject constructor(
 
         launch {
             uiState.collect { savedMode.save(it) }
-        }
-
-        launch {
-            // the page only comes up when the edit mode will not open after all
-            session.awaitOpeningFailed()
-            if (uiState.value.editModeOpening) disableEditMode()
         }
 
         launch {
@@ -938,6 +917,8 @@ internal class CodeEditorViewModel @Inject constructor(
         result.failure?.let { showMessage(context.getString(R.string.upload_failed, context.getString(it))) }
         if (result.snippets.isEmpty()) return
 
+        // another editor of the same page can have the document
+        session.waitsForDocument.first { !it }
         if (append) {
             editorText.appendParagraphs(result.snippets)
         } else if (result.snippets.size == 1) {
@@ -1269,7 +1250,7 @@ internal class CodeEditorViewModel @Inject constructor(
         }
         launch {
             // each change of the user, after the mode the page opened in
-            uiState.map { it.editModeActive }.distinctUntilChanged().drop(1).collect { editorModeMemory.remember(wiki, documentId, it) }
+            uiState.map { it.editModeActive || it.editModeOpening }.distinctUntilChanged().drop(1).collect { editorModeMemory.remember(wiki, documentId, it) }
         }
     }
 

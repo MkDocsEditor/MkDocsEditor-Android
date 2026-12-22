@@ -42,8 +42,17 @@ internal class AndroidDocumentSessionEnvironment @Inject constructor(
 
     override suspend fun currentWiki(): DocumentWiki? = wikis.current()?.let { BoundDocumentWiki(it) }
 
-    override fun onDocumentOpen(wiki: DocumentWiki?, documentId: String?) =
-        openDocuments.set(this, wiki?.bound?.let { bound -> documentId?.let { CopyOfPage(bound.documents, it) } })
+    override suspend fun take(wiki: DocumentWiki, documentId: String, holder: OpenDocuments.Holder) {
+        openDocuments.take(holder, copyOf(wiki, documentId))
+    }
+
+    override fun nextShown() = openDocuments.nextShown()
+
+    override fun has(wiki: DocumentWiki, documentId: String, holder: OpenDocuments.Holder) = openDocuments.has(holder, copyOf(wiki, documentId))
+
+    private fun copyOf(wiki: DocumentWiki, documentId: String) = CopyOfPage(checkNotNull(wiki.bound).documents, documentId)
+
+    override fun leave(holder: OpenDocuments.Holder) = openDocuments.leave(holder)
 
     private inner class BoundDocumentWiki(override val bound: BoundWiki) : DocumentWiki {
         private val authorization = syncedDocumentFactory.authorizationOf(bound)
