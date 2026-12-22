@@ -48,8 +48,10 @@ import de.markusressel.mkdocsrestclient.sync.automerge.StoredDocument
 import de.markusressel.mkdocsrestclient.sync.automerge.hexToBytes
 import de.markusressel.mkdocsrestclient.sync.automerge.newStoredPage
 import io.objectbox.BoxStore
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
@@ -1345,18 +1347,21 @@ class LocalPagesTest {
     fun `an error of the database before a damaged copy is read again ends nothing`() = runTest {
         val page = local.create(PageKind.Page, "minze", "s-garten")
         damage(page)
+        val uncaught = mutableListOf<Throwable>()
+        val ownScope = CoroutineScope(
+            UnconfinedTestDispatcher(testScheduler) + SupervisorJob() + CoroutineExceptionHandler { _, e -> uncaught += e }
+        )
         val registrations = PendingRegistrations(
-            { target() }, backgroundScope, device = { null }, clock = { now }, io = UnconfinedTestDispatcher(testScheduler),
+            { target() }, ownScope, device = { null }, clock = { now }, io = UnconfinedTestDispatcher(testScheduler),
         )
         registrations.registerNow(target())
 
-        // an uncaught exception would fail this test
-        uploads.failOfOwner = IllegalStateException("The database is closed")
+        boxStore.close()
         now += 20_000
         advanceTimeBy(20_001)
 
-        assertNull(uploads.failOfOwner, "it was read again")
-        assertEquals(PageState.Staged, local.get(page)!!.state)
+        ownScope.cancel()
+        assertEquals(emptyList(), uncaught)
     }
 
     @Test

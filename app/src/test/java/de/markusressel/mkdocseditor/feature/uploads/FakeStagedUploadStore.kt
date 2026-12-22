@@ -24,13 +24,7 @@ internal class FakeStagedUploadStore : StagedUploadStore {
 
     val all: List<StagedUpload> get() = uploads.value
 
-    /** thrown by the next [ofOwner] */
-    var failOfOwner: Exception? = null
-
-    override fun ofOwner(owner: UploadOwner): List<StagedUpload> {
-        failOfOwner?.let { failOfOwner = null; throw it }
-        return uploads.value.filter { it.owner == owner }.sortedBy { it.createdAt }
-    }
+    override fun ofOwner(owner: UploadOwner) = uploads.value.filter { it.owner == owner }.sortedBy { it.createdAt }
 
     override fun get(reservationId: String) = uploads.value.firstOrNull { it.reservationId == reservationId }
 
