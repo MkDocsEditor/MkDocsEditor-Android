@@ -480,27 +480,26 @@ private fun isGoneInBoth(base: Page, local: Page, server: Page, deadline: Long):
     val theirs = base.hunksTo(server, deadline) ?: return false
     val isGone = BooleanArray(base.lines.size)
     mine.forEach { isGone.fill(true, it.oldFrom, it.oldTo) }
-    /** Whether these lines are gone here; each of them counts for one change of others */
-    fun takeGone(from: Int, to: Int): Boolean {
-        if ((from until to).any { !isGone[it] }) return false
-        isGone.fill(false, from, to)
-        return true
+    /**
+     * Whether this line is gone here, or an equal one next to it, as a diff can take any of them. Each counts for one change of
+     * others.
+     */
+    fun takeGone(line: Int): Boolean {
+        var at = line
+        while (at > 0 && base.lines[at - 1] == base.lines[line]) at--
+        while (at < base.lines.size && base.lines[at] == base.lines[line]) {
+            if (isGone[at]) {
+                isGone[at] = false
+                return true
+            }
+            at++
+        }
+        return false
     }
     return theirs.all { hunk ->
-        if (hunk.newFrom < hunk.newTo) {
-            takeGone(hunk.oldFrom, hunk.oldTo) && isPartGoneInBoth(base, local, server, hunk, mine, theirs)
-        } else {
-            // a diff can take any of several equal lines
-            var from = hunk.oldFrom
-            var to = hunk.oldTo
-            while (from > 0 && base.lines[from - 1] == base.lines[to - 1]) {
-                from--
-                to--
-            }
-            var isFound = takeGone(from, to)
-            while (!isFound && to < base.lines.size && base.lines[from] == base.lines[to]) isFound = takeGone(++from, ++to)
-            isFound
-        }
+        if (System.nanoTime() > deadline) return false
+        (hunk.oldFrom until hunk.oldTo).all(::takeGone) &&
+            (hunk.newFrom == hunk.newTo || isPartGoneInBoth(base, local, server, hunk, mine, theirs))
     } && areBlanksGoneInBoth(base, local, server, base.placesWith(mine), base.placesWith(theirs))
 }
 
@@ -523,8 +522,10 @@ private fun isPartGoneInBoth(base: Page, local: Page, server: Page, hunk: Hunk, 
     fun Page.changedBy(hunks: List<Hunk>) = lines.subList(from + hunks.filter { it.oldTo < from }.shiftAt(from), to + hunks.shiftAt(to))
     val before = count(base.lines.subList(from, to))
     val there = count(server.changedBy(theirs))
-    // a word that is new there is here as well, or the local text would not be compared: then it is my own edit
-    if (there.any { (part, count) -> part.hasWordAt() && count > (before[part] ?: 0) }) return true
+    // a word that is new there is here as well, or the local text would not be compared: then it is my own edit. Unless a word
+    // of the base is left there: then others can have taken something away next to it
+    val isLeft = before.keys.any { it.hasWordAt() && it in there }
+    if (!isLeft && there.any { (part, count) -> part.hasWordAt() && count > (before[part] ?: 0) }) return true
     val own = count(local.changedBy(mine))
     return before.all { (part, count) -> (there[part] ?: 0).let { it >= count || (own[part] ?: 0) <= it } }
 }
@@ -548,7 +549,7 @@ private fun Page.placesWith(hunks: List<Hunk>): IntArray {
 
 /**
  * Whether the blank lines that others took away are gone here too: as many of them, between each two lines that are still in all
- * texts. One that went together with the line next to it does not count, as it may be here because I added one in that place.
+ * texts. One next to a line that others deleted or changed does not count, as it may be here because I added one in that place.
  *
  * @param here where the lines of [base] are in [local]
  * @param there where they are in [server]
@@ -559,8 +560,9 @@ private fun areBlanksGoneInBoth(base: Page, local: Page, server: Page, here: Int
     var localFrom = 0
     for (line in here.indices) {
         before += base.blanks[line]
+        val thereFrom = if (line == 0) 0 else there[line - 1] + 1
         val isNextToLast = there[line] >= 0 && (line == 0 || there[line - 1] >= 0)
-        if (isNextToLast) gone += maxOf(base.blanks[line] - server.blanks[there[line]], 0)
+        if (isNextToLast) gone += maxOf(base.blanks[line] - (thereFrom..there[line]).sumOf { server.blanks[it] }, 0)
         if (here[line] < 0 || there[line] < 0) continue
         val own = (localFrom..here[line]).sumOf { local.blanks[it] }
         if (gone > 0 && own > before - gone) return false

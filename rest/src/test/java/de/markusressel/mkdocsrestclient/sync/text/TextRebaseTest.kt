@@ -459,6 +459,8 @@ class TextRebaseTest {
         val base = "## Mo\nMilch\n## Di\nMilch\nEier\n"
         // both deleted a "Milch", but not the same one
         assertEquals("## Mo\n## Di\nEier kochen\n", rebase(base, "## Mo\nMilch\n## Di\nEier kochen\n", "## Mo\n## Di\nMilch\nEier\n"))
+        // both of two rules, of which I only deleted one
+        assertEquals("A neu\n", rebase("---\n---\nA\nWeg\n", "---\nA neu\n", "A\n"))
         // the same one, which the server got from me
         assertEquals("## Mo\n## Di\nMilch\nEier kochen\n", rebase(base, "## Mo\n## Di\nMilch\nEier kochen\n", "## Mo\n## Di\nMilch\nEier\n"))
     }
@@ -470,5 +472,30 @@ class TextRebaseTest {
         for (local in listOf("A\n\nB neu\n\nC\n", "A\n\nBrot.\n\nB\n\nC\n", "A\n\n\nB\n\nC\n", "A\n\nB\n\nC\n\nD.\n")) {
             assertEquals(local, rebase(base, local, server))
         }
+    }
+
+    @Test
+    fun `an edit in one of several equal lines counts once when the server has it`() {
+        val head = "| Tag | Essen |\n|---|---|\n"
+        val row = "|  |  |\n"
+        val cases = listOf(
+            listOf(head + row.repeat(3), "$head| Mo | Suppe |\n$row| Mi | Reis |\n", "$head$row$row| Mi | Reis |\n"),
+            listOf(head + row.repeat(4), "$head| Mo | Suppe |\n$row$row| Do | Reis |\n", "$head$row$row$row| Do | Reis |\n"),
+            listOf("Di\nBrot kaufen\nBrot kaufen\nMo\nEnde\n", "Do\nBrot kaufen\nkaufen\nMo\nneu\nEnde\n", "Do\nBrot kaufen\nkaufen\nMo\nEnde\n"),
+            // the blank line is above a new line now
+            listOf("\n\n\n---\nTee\n\nEnde\n", "Mo\n\n\n**---**\nTee\n\nneu\nEnde\n", "\n\n\n**---**\nTee\n\nneu\nEnde\n"),
+            listOf("Milch\n".repeat(4), "Milch x\nMilch\nMilch\nneu\n", "Milch\nMilch\nMilch\nneu\n"),
+            listOf("- [ ] \n".repeat(4), "- [ ] Tee\n- [ ] \n- [ ] \n- [ ] Brot\n", "- [ ] \n- [ ] \n- [ ] \n- [ ] Brot\n"),
+        )
+        assertEquals(cases.map { it[1] }, cases.map { (base, local, server) -> rebase(base, local, server) })
+    }
+
+    @Test
+    fun `what someone else took out of a line that I changed as well stays away`() {
+        val cases = listOf(
+            listOf("- [ ] **A** b\nC\n", "- [x] **A** b\nC neu\n", "- [x] A b\nC\n", "- [x] A b\nC neu\n"),
+            listOf("- A\n  - [ ] B\nC\n", "- A\n  - [x] B\nC neu\n", "- A\n- [x] B\nC\n", "- A\n- [x] B\nC neu\n"),
+        )
+        assertEquals(cases.map { it[3] }, cases.map { (base, local, server) -> rebase(base, local, server) })
     }
 }
