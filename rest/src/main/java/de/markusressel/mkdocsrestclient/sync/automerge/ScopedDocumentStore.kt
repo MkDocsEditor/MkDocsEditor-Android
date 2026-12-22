@@ -35,7 +35,6 @@ class ScopedDocumentStore(initial: LocalDocumentStore, scope: CoroutineScope) : 
     override fun save(documentId: String, document: StoredDocument) = current.save(documentId, document)
     override fun scanUnsynced() = current.scanUnsynced()
     override fun ids() = current.ids()
-    override fun move(fromDocumentId: String, toDocumentId: String) = current.move(fromDocumentId, toDocumentId)
     override fun keepAside(documentId: String) = current.keepAside(documentId)
     override fun keepText(text: KeptText) = current.keepText(text)
     override fun keptTexts(documentId: String) = current.keptTexts(documentId)

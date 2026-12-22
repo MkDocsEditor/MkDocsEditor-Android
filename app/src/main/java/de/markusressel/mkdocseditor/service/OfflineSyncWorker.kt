@@ -64,8 +64,8 @@ internal class OfflineSyncWorker @AssistedInject constructor(
     }
 
     private suspend fun work(): CacheOutcome {
-        // the pages of one server and account, also when another one is selected during the run: page ids are path hashes
-        // that both can have, so the text of one could show as the offline copy of the other
+        // the pages of one server and account, also when another one is selected during the run: older page ids
+        // are path hashes that both can have, so the text of one could show as the offline copy of the other
         val wiki = wikis.current() ?: return CacheOutcome.NotSignedIn
         val documents = dataRepository.getAllDocuments()
         // the list may be of the other one already

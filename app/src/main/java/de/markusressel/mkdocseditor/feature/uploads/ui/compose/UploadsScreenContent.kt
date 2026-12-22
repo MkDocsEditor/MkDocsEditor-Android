@@ -336,7 +336,7 @@ private fun stateText(upload: StagedUpload, now: Long): String {
 @Composable
 private fun UploadsScreenContentPreview() {
     val owner = UploadOwner("wiki:443", "anna")
-    val page = LinkingPage(id = "garten", epoch = null, actorId = "a", path = "garten/index.md", destination = "beet.jpg")
+    val page = LinkingPage(id = "garten", actorId = "a", path = "garten/index.md", destination = "beet.jpg")
     fun upload(id: String, state: StagedState, reason: String? = null, received: Long = 0, finalPath: String? = null) = StagedUpload(
         reservationId = id, owner = owner, path = "garten/$id.jpg", sha256 = "", size = 2_400_000, mimeType = "image/jpeg",
         documents = listOf(page), state = state, reason = reason, received = received, finalPath = finalPath,

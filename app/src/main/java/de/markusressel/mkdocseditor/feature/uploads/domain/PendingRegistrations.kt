@@ -313,6 +313,6 @@ internal fun StagedUpload.toItem() = ReservationItemModel(
     base = replace?.let { ReservationBaseModel(it.baseSha256) },
     // a replace takes no pages: the links stay as they are
     documents = if (replace != null) null else documents.map {
-        ReservationDocumentModel(id = it.id, epoch = it.epoch, actorId = it.actorId, path = it.path, destination = it.destination)
+        ReservationDocumentModel(id = it.id, actorId = it.actorId, path = it.path, destination = it.destination)
     },
 )

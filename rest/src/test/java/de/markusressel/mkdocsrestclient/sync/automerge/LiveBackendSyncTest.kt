@@ -5,10 +5,7 @@ import de.markusressel.mkdocsrestclient.sync.text.applySplices
 import de.markusressel.mkdocsrestclient.sync.websocket.WebsocketConnectionHandler
 import de.markusressel.mkdocsrestclient.sync.websocket.WebsocketConnectionListener
 import de.markusressel.mkdocsrestclient.reference.MoveResultModel
-import de.markusressel.mkdocsrestclient.reference.MovedListModel
-import de.markusressel.mkdocsrestclient.reference.MovedModel
 import de.markusressel.mkdocsrestclient.toEntity
-import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.OkHttpClient
@@ -118,18 +115,6 @@ class LiveBackendSyncTest {
         fun connect() {
             connection.connect(wsUrl(session.documentId))
             waitFor("${auth.username} syncing") { session.isSyncing }
-        }
-
-        /**
-         * Connects with an old id of a moved document: the server answers `document-renamed`
-         * and closes, the session re-keys its copy, then this connects again with the new id
-         */
-        fun connectFollowingMove(newId: String) {
-            val oldId = session.documentId
-            connection.connect(wsUrl(oldId))
-            waitFor("${auth.username} learns the new id") { session.documentId == newId }
-            waitFor("${auth.username} closed with 4009") { !connected && closeCode == 4009 }
-            connect()
         }
 
         fun disconnect() {
@@ -277,12 +262,6 @@ class LiveBackendSyncTest {
     }
 
     /**
-     * The document moves on the server while alice holds it offline with unsynced edits. Her
-     * copy follows the move and the edits reach the moved document, merged with the link the
-     * move rewrote. Then the same with the redirect lookup the app runs before opening a
-     * document (`GET /moved/{id}/`).
-     */
-    /**
      * Edits made on an older state of the document, as an editor does that has not shown a
      * remote change yet: their Automerge changes are concurrent to changes the client already has.
      */
@@ -323,6 +302,10 @@ class LiveBackendSyncTest {
         }
     }
 
+    /**
+     * The document moves on the server while alice holds it offline with unsynced edits. It keeps its id, and her edits
+     * merge with the link the move rewrote. A session that is connected during a move stays connected.
+     */
     @Test
     fun `offline edits survive a move on the server`() {
         if (baseUrl == null || users == null) return
@@ -350,47 +333,35 @@ class LiveBackendSyncTest {
                 "POST", "/move/", bobAuth,
                 """{"type":"document","id":"$documentId","parent":"root","name":"moved-$suffix","dryRun":false}""",
             ).toEntity<MoveResultModel>()
-            val newId = moved.newId
             assertEquals("moved-$suffix.md", moved.newPath)
+            assertEquals(documentId, moved.id)
             assertEquals("[home](index.md)", moved.documents.single().edits.single().after)
-            assertEquals(newId, get("/moved/$documentId/", aliceAuth).toEntity<MovedModel>().item.id)
 
-            // alice comes back with the old id
-            val alice2 = LiveClient(aliceAuth, documentId, FileDocumentStore(File(dir, "alice")))
+            // alice comes back
+            val store = FileDocumentStore(File(dir, "alice"))
+            val alice2 = LiveClient(aliceAuth, documentId, store)
             assertEquals(start + "offline by alice\n", alice2.editorText)
-            alice2.connectFollowingMove(newId)
+            alice2.connect()
             val expected = "# Page\n\n[home](index.md)\noffline by alice\n"
             alice2.waitFor("alice2 merged") { alice2.session.text == expected }
             assertEquals(expected, alice2.editorText)
-            assertEquals(listOf(newId), FileDocumentStore(File(dir, "alice")).ids())
-            alice2.waitFor("server has the offline edit") { get("/document/$newId/content/", aliceAuth) == expected }
-            alice2.close()
+            alice2.waitFor("server has the offline edit") { get("/document/$documentId/content/", aliceAuth) == expected }
 
-            // second round: bob moves it back into the folder while alice is offline again;
-            // the app follows the redirect before it opens the document by its new id
-            val store = FileDocumentStore(File(dir, "alice"))
-            run {
-                val offline = LiveClient(aliceAuth, newId, store)
-                offline.type(expected + "second offline edit\n")
-                offline.read { persist() }
-                offline.close()
-            }
-            val backId = send(
+            // bob moves it back while alice is connected: her connection goes on, with the link rewritten
+            val back = send(
                 "POST", "/move/", bobAuth,
-                """{"type":"document","id":"$newId","parent":"$section","name":"page","dryRun":false}""",
-            ).toEntity<MoveResultModel>().newId
-            val copies = LocalCopyRedirects.Copies(store) { ids ->
-                val query = ids.joinToString("&") { "id=$it" }
-                get("/moved/?$query", aliceAuth).toEntity<MovedListModel>().moved.associate { it.oldId to it.item.id }
+                """{"type":"document","id":"$documentId","parent":"$section","name":"page","dryRun":false}""",
+            ).toEntity<MoveResultModel>()
+            assertEquals(documentId, back.id)
+            val expected2 = "# Page\n\n[home](../index.md)\noffline by alice\n"
+            alice2.waitFor("alice2 has the rewritten link") { alice2.session.text == expected2 }
+            assertTrue(alice2.connected)
+            alice2.type(expected2 + "after the move\n")
+            alice2.waitFor("server has the edit after the move") {
+                get("/document/$documentId/content/", aliceAuth) == expected2 + "after the move\n"
             }
-            assertEquals(backId, runBlocking { LocalCopyRedirects().beforeOpening(copies, backId) })
-            assertEquals(listOf(backId), store.ids())
-            val alice4 = LiveClient(aliceAuth, backId, store)
-            alice4.connect()
-            val expected2 = "# Page\n\n[home](../index.md)\noffline by alice\nsecond offline edit\n"
-            alice4.waitFor("alice4 merged") { alice4.session.text == expected2 }
-            alice4.waitFor("server has the second offline edit") { get("/document/$backId/content/", aliceAuth) == expected2 }
-            alice4.close()
+            assertEquals(listOf(documentId), store.ids())
+            alice2.close()
         } finally {
             dir.deleteRecursively()
         }

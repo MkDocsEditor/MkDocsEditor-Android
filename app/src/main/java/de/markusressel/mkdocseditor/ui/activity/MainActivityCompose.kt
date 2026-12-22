@@ -121,7 +121,8 @@ class MainActivityCompose : AppCompatActivity() {
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
-        super.onCreate(savedInstanceState)
+        super.onCreate(savedInstanceState?.takeIfReadable(classLoader))
+        // also not after a state that was not readable: the link was opened before it was saved
         if (savedInstanceState == null) {
             handleAuthLink(intent)
         }

@@ -17,7 +17,6 @@ object MessageType {
     const val PRESENCE_LEAVE = "presence-leave"
     const val ACTOR = "actor"
     const val HEARTBEAT = "heartbeat"
-    const val DOCUMENT_RENAMED = "document-renamed"
     const val DOCUMENT_DELETED = "document-deleted"
     const val ERROR = "error"
     const val AGENT_CHANGE = "agent-change"
@@ -281,13 +280,6 @@ data class InitialContentMessage(
 )
 
 @JsonClass(generateAdapter = true)
-data class DocumentRenamedMessage(
-    val documentId: String,
-    val newDocumentId: String,
-    val type: String = MessageType.DOCUMENT_RENAMED,
-)
-
-@JsonClass(generateAdapter = true)
 data class DocumentDeletedMessage(
     val documentId: String,
     val type: String = MessageType.DOCUMENT_DELETED,
@@ -322,6 +314,5 @@ object CloseCode {
     const val FORBIDDEN = 4003
     const val NOT_FOUND = 4004
     const val HEARTBEAT_TIMEOUT = 4008
-    const val RENAMED = 4009
     const val PROTOCOL_ERROR = 4400
 }

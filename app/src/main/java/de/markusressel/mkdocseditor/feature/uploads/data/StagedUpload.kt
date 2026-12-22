@@ -32,8 +32,7 @@ internal enum class StagedState(val value: String) {
  * A page that links to a staged file. The server rewrites only the links this copy inserted, when the file lands on
  * another path than requested.
  *
- * @param id the id of the page when the link was inserted; the server follows moves of it
- * @param epoch the lineage of the copy, null if it has none yet
+ * @param id the id of the page
  * @param actorId the actor of the copy that inserted the link
  * @param path the page's path relative to the docs folder
  * @param destination the link destination as written in the page
@@ -41,7 +40,6 @@ internal enum class StagedState(val value: String) {
 @JsonClass(generateAdapter = true)
 internal data class LinkingPage(
     val id: String,
-    val epoch: String?,
     val actorId: String,
     val path: String,
     val destination: String,

@@ -70,11 +70,8 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.DataFactory
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DataRepository
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DocumentData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceData
-import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.LoadWikiTreeUseCase
-import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.MoveItemUseCase
-import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.MoveOutcome
 import de.markusressel.mkdocseditor.feature.history.ui.HistoryViewModel
 import de.markusressel.mkdocseditor.feature.main.data.MainNavigationRequests
 import de.markusressel.mkdocseditor.feature.main.data.isLeft
@@ -126,9 +123,7 @@ import de.markusressel.mkdocsrestclient.reservation.ReservationReason
 import de.markusressel.mkdocsrestclient.resource.ResourceModel
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeTextDocument
-import de.markusressel.mkdocsrestclient.sync.automerge.CopyLineage
 import de.markusressel.mkdocsrestclient.sync.automerge.FileDocumentStore
-import de.markusressel.mkdocsrestclient.sync.automerge.LocalCopyRedirects
 import de.markusressel.mkdocsrestclient.sync.automerge.StoredDocument
 import io.objectbox.BoxStore
 import java.io.File
@@ -609,35 +604,6 @@ class WikiSwitchTest {
         copyWithEdits(current())
     }
 
-    @Test
-    fun `a move in one wiki leaves the copy of the page with the same id in the other alone`() {
-        copiesInBoth()
-        val moved = """{"dryRun":false,"type":"document","oldId":"$PAGE","newId":"moved","oldPath":"index.md","newPath":"new.md",
-            "moved":[{"type":"document","oldId":"$PAGE","newId":"moved","oldPath":"index.md","newPath":"new.md"}],"documents":[],"config":[]}"""
-        during(serverA, "POST /move/", 200 to moved) { configs.selectBackendConfig(wikiB) }
-        val page = WikiItem.Document(DocumentData(entityId = 0, id = PAGE, name = "index", filesize = 1, modtime = Date(5), content = null, isOfflineAvailable = false))
-
-        val outcome = runBlocking { MoveItemUseCase(wikis)(page, parentId = null, name = "new", dryRun = false) }
-
-        assertIs<MoveOutcome.Done>(outcome)
-        assertEquals(listOf(PAGE), copiesIn(wikiB))
-        assertEquals(listOf("moved"), copiesIn(wikiA))
-    }
-
-    @Test
-    fun `the moves of one wiki are not followed in the wiki selected meanwhile`() {
-        copiesInBoth()
-        val moved = """{"moved":[{"oldId":"$PAGE","type":"document","movedAt":"2026-12-22T10:00:00Z",
-            "item":{"type":"document","id":"moved","path":"new.md","name":"new"}}]}"""
-        during(serverA, "GET /moved/", 200 to moved) { configs.selectBackendConfig(wikiB) }
-
-        runBlocking { LocalCopyRedirects().followAll(current().copies) }
-
-        assertTrue(serverB.received.isEmpty())
-        assertEquals(listOf(PAGE), copiesIn(wikiB))
-        assertEquals(listOf("moved"), copiesIn(wikiA))
-    }
-
     private fun answerContent(server: TestHttpServer, text: String) = during(server, "GET /document/$PAGE/content", 200 to text) {
         configs.selectBackendConfig(wikiB)
     }
@@ -891,7 +857,7 @@ class WikiSwitchTest {
         configs.selectBackendConfig(wikiA)
         val opened = current()
         copyWithEdits(opened)
-        val lineage = opened.documents.load(PAGE)!!.let { CopyLineage(it.actorId, it.epoch) }
+        val actorId = opened.documents.load(PAGE)!!.actorId
         configs.selectBackendConfig(wikiB)
         val stageFiles = StageFilesUseCase(
             source = object : UploadSource {
@@ -914,7 +880,7 @@ class WikiSwitchTest {
         configs.selectBackendConfig(wikiA)
         val staged = current().stagedFiles().single()
         assertEquals(opened.owner, staged.owner)
-        assertEquals(lineage, staged.documents.single().let { CopyLineage(it.actorId, it.epoch!!) })
+        assertEquals(actorId, staged.documents.single().actorId)
     }
 
     private fun <W : ListenableWorker> run(type: Class<W>, create: (Context, WorkerParameters) -> W): ListenableWorker.Result = runBlocking {

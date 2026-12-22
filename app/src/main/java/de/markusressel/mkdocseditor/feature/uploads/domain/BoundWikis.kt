@@ -30,7 +30,6 @@ import de.markusressel.mkdocseditor.storage.ResourceVariant
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocsrestclient.reference.ItemType
 import de.markusressel.mkdocsrestclient.reservation.ReservationApi
-import de.markusressel.mkdocsrestclient.sync.automerge.LocalCopyRedirects
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import io.objectbox.BoxStore
 import java.io.File
@@ -102,7 +101,7 @@ data class WikiRef(val backendId: Long, val account: String, val scope: String, 
  * One server and account with its data on this device: database, local copies, staged bytes, kept files and REST
  * client. None of it follows the selection, so work that began before the user selected another wiki ends in its own:
  * no request goes to the other server, and no answer changes the other database, where the same ids are other records.
- * Ids of pages and files come from their paths, so two wikis share many of them (each has an `index.md`).
+ * Older ids of pages and files are hashes of their paths, so two wikis can share many of them (each has an `index.md`).
  */
 internal class BoundWiki(
     val backend: BackendConfig,
@@ -132,11 +131,6 @@ internal class BoundWiki(
 
     /** what the database keeps of single pages */
     val pages = PageStore(database)
-
-    /** for [LocalCopyRedirects] */
-    val copies = LocalCopyRedirects.Copies(documents) { oldIds ->
-        client.getMoved(oldIds).get().moved.filter { it.item.type == ItemType.DOCUMENT }.associate { it.oldId to it.item.id }
-    }
 }
 
 /** @return the file of this version kept on the device, null if it is not */

@@ -3,6 +3,10 @@ package de.markusressel.mkdocseditor.feature.editor.ui
 import de.markusressel.mkdocseditor.data.persistence.SavedDocumentView
 import de.markusressel.mkdocseditor.feature.auth.backendConfig
 import de.markusressel.mkdocseditor.feature.backendconfig.common.data.BackendConfig
+import de.markusressel.mkdocseditor.feature.editor.documentData
+import de.markusressel.mkdocseditor.feature.editor.domain.WikiTreeHolder
+import de.markusressel.mkdocseditor.feature.editor.sectionData
+import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
 import de.markusressel.mkdocseditor.feature.uploads.domain.PageMemory
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
 import de.markusressel.mkdocsrestclient.sync.automerge.DocumentNotLoadableException
@@ -14,6 +18,7 @@ import de.markusressel.mkdocsrestclient.sync.text.TextSplice
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -30,7 +35,7 @@ import kotlin.test.assertTrue
 class DocumentSessionTest {
 
     private class FakeDocument(
-        override var documentId: String,
+        override val documentId: String,
         override var text: String? = null,
         val listener: AutomergeDocumentSyncManager.Listener,
     ) : SyncedDocument {
@@ -104,11 +109,6 @@ class DocumentSessionTest {
         var backend: BackendConfig? = backendConfig(1)
         val documents = mutableListOf<FakeDocument>()
         var localCopyText: String? = null
-        var localCopyInStore = true
-        var redirects = mapOf<String, String>()
-        var redirectLookups = 0
-        /** the lookup waits for it, if set */
-        var redirectAnswer: CompletableDeferred<Unit>? = null
         var cached: CachedDocument? = null
         var loadAnswer: CompletableDeferred<DocumentLoad>? = null
         var loadCount = 0
@@ -136,6 +136,8 @@ class DocumentSessionTest {
             }
         }
 
+        override val isSelected get() = selected == null
+
         /** the wiki the user selected meanwhile, if another one */
         var selected: DocumentWiki? = null
 
@@ -156,19 +158,12 @@ class DocumentSessionTest {
             openDocument = documentId
         }
 
-        override fun hasLocalCopy(documentId: String) = localCopyInStore
-
         val kept = mutableMapOf<String, List<KeptText>>()
 
         override fun keptTexts(documentId: String) = kept[documentId].orEmpty()
 
         override fun discardKeptTexts(documentId: String) {
             kept.remove(documentId)
-        }
-        override suspend fun followRedirect(documentId: String): String {
-            redirectLookups++
-            redirectAnswer?.await()
-            return redirects[documentId] ?: documentId
         }
 
         override suspend fun loadDocument(documentId: String, onCached: (CachedDocument?) -> Unit): DocumentLoad {
@@ -455,14 +450,6 @@ class DocumentSessionTest {
     }
 
     @Test
-    fun `the loading shows while it looks for a moved copy`() = test { f ->
-        f.environment.localCopyInStore = false
-        f.environment.redirectAnswer = CompletableDeferred()
-        f.open()
-        assertTrue(f.session.showsLoading.value)
-    }
-
-    @Test
     fun `retrying asks the server again, and stops waiting again`() = test { f ->
         f.environment.loadAnswer = CompletableDeferred(DocumentLoad(null, IOException("no server")))
         f.open()
@@ -503,50 +490,32 @@ class DocumentSessionTest {
     }
 
     @Test
-    fun `a moved document keeps its connection`() = test { f ->
+    fun `a moved document keeps its connection and shows its new name`() = test { f ->
+        f.environment.cached = CachedDocument("page.md", "text", title = "Page")
         f.open()
-        val document = f.document
-        document.documentId = "moved"
-        document.listener.onDocumentRenamed("page", "moved")
+        f.document.connected()
 
+        val renamed = sectionData("root", documents = listOf(documentData("page").copy(name = "renamed", title = "Renamed")))
+        val holder = WikiTreeHolder(cached = { renamed }, fresh = { renamed })
+        holder.follow(flowOf(Unit)) { f.session.onFreshTree(it) }
+
+        assertEquals("renamed", f.state.title)
+        assertEquals("Renamed", f.state.pageTitle)
         assertEquals(1, f.environment.documents.size)
-        assertEquals(1, document.connects)
-        assertEquals("moved", f.state.documentId)
-        assertEquals(listOf("page", "moved"), f.host.treesLoaded)
+        assertEquals(1, f.document.connects)
+        assertFalse(f.document.shutDown)
     }
 
     @Test
-    fun `a copy under an old id opens under the current id`() = test { f ->
-        f.environment.localCopyInStore = false
-        f.environment.redirects = mapOf("old" to "current")
-        f.open("old")
-        assertEquals(listOf("current"), f.environment.documents.map { it.documentId })
-        assertEquals("current", f.state.documentId)
-    }
-
-    @Test
-    fun `a moved document opens in the wiki that told its current id, not in the one selected meanwhile`() = test { f ->
-        val other = FakeEnvironment(this).apply { backend = backendConfig(2) }
-        f.environment.localCopyInStore = false
-        f.environment.redirects = mapOf("old" to "current")
-        val answer = CompletableDeferred<Unit>().also { f.environment.redirectAnswer = it }
-        f.open("old")
-        f.environment.selected = other
-        answer.complete(Unit)
-
-        assertEquals(listOf("current"), f.environment.documents.map { it.documentId })
-        assertTrue(other.documents.isEmpty())
-        assertEquals(1, f.session.wiki?.backendId)
-
-        // only that one document: the next one opens in the selected wiki
-        f.session.setDocument("page")
-        assertEquals(listOf("page"), other.documents.map { it.documentId })
-    }
-
-    @Test
-    fun `an existing copy opens without looking for moved copies`() = test { f ->
+    fun `an open page does not take the name of the page with its id in another wiki`() = test { f ->
+        f.environment.cached = CachedDocument("index", "text", title = "Home of A")
         f.open()
-        assertEquals(0, f.environment.redirectLookups)
+        f.environment.selected = f.environment
+
+        val ofOther = f.session.onFreshTree(WikiTree(sectionData("root", documents = listOf(documentData("page").copy(title = "Home of B")))))
+
+        assertFalse(ofOther)
+        assertEquals("Home of A", f.state.pageTitle)
     }
 
     @Test

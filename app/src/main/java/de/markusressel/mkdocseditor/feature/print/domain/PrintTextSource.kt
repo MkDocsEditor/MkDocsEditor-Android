@@ -118,7 +118,7 @@ internal class PrintTextSource(
     private val serverText: suspend (documentId: String) -> ServerText,
 ) {
     /**
-     * @param origin the server of the selected account (`host:port`): ids come from the path, so the store can hold a
+     * @param origin the server of the selected account (`host:port`): older ids are hashes of the path, so the store can hold a
      * copy of another server under the same id, which must not print
      * @param liveText the text the editor shows, null outside the editor
      */

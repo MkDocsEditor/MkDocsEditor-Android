@@ -14,10 +14,6 @@ import de.markusressel.mkdocsrestclient.reference.ItemType
 import de.markusressel.mkdocsrestclient.reference.isUnsupportedEndpoint
 import de.markusressel.mkdocsrestclient.reference.MoveRequestModel
 import de.markusressel.mkdocsrestclient.reference.MoveResultModel
-import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -53,28 +49,22 @@ sealed interface MoveOutcome {
 
 /**
  * Moves or renames an item with `POST /move/`, which updates every reference to it, or
- * previews that (`dryRun`). After a real move, the local copies of moved documents follow
- * right away (docs/references.md section 7 of the backend).
+ * previews that (`dryRun`). The item and everything in it keep their ids.
  */
 @Singleton
 internal class MoveItemUseCase(
-    /** the wiki of the item, null without one */
-    private val wiki: suspend () -> Wiki?,
+    /** the server of the item, null without one */
+    private val client: suspend () -> IMkDocsRestClient?,
 ) {
-    /** One server and the local copies of its pages: an answer never re-keys the copies of another one */
-    class Wiki(val client: IMkDocsRestClient, val documents: LocalDocumentStore) {
-        constructor(wiki: BoundWiki) : this(wiki.client, wiki.documents)
-    }
-
     @Inject
-    constructor(wikis: BoundWikis) : this(wiki = { wikis.current()?.let { Wiki(it) } })
+    constructor(wikis: BoundWikis) : this(client = { wikis.current()?.client })
 
     /**
      * @param parentId the target section, null to rename in place
      * @param name the new name (documents without `.md`), null to keep it
      */
     suspend operator fun invoke(item: WikiItem, parentId: String?, name: String?, dryRun: Boolean): MoveOutcome {
-        val target = wiki() ?: return failure(FuelError.wrap(BackendNotConfiguredException()))
+        val server = client() ?: return failure(FuelError.wrap(BackendNotConfiguredException()))
         val request = MoveRequestModel(
             type = item.type,
             id = item.id,
@@ -82,11 +72,8 @@ internal class MoveItemUseCase(
             name = name,
             dryRun = dryRun,
         )
-        return target.client.move(request).fold(
-            success = { result ->
-                if (!result.dryRun) target.followWithLocalCopies(result)
-                MoveOutcome.Done(result)
-            },
+        return server.move(request).fold(
+            success = { result -> MoveOutcome.Done(result) },
             failure = { error -> failure(error) },
         )
     }
@@ -97,7 +84,7 @@ internal class MoveItemUseCase(
      * @return the failure, null if it worked
      */
     suspend fun renameWithoutPreview(item: WikiItem, name: String): MoveOutcome.Failed? {
-        val client = (wiki() ?: return failure(FuelError.wrap(BackendNotConfiguredException()))).client
+        val client = client() ?: return failure(FuelError.wrap(BackendNotConfiguredException()))
         val error = when (item) {
             is WikiItem.Document -> client.renameDocument(item.id, name).component2()
             is WikiItem.Section -> client.renameSection(item.id, name).component2()
@@ -106,20 +93,9 @@ internal class MoveItemUseCase(
         return error?.let(::failure)
     }
 
-    private suspend fun Wiki.followWithLocalCopies(result: MoveResultModel) = withContext(Dispatchers.IO) {
-        result.moved.filter { it.type == ItemType.DOCUMENT && it.oldId != it.newId }.forEach {
-            try {
-                documents.move(it.oldId, it.newId)
-            } catch (e: Exception) {
-                // the copy stays under the old id; the redirect lookups find it later
-                Timber.e(e, "Could not re-key the local copy of ${it.oldId}")
-            }
-        }
-    }
-
     companion object {
         /** @param wiki the wiki of the item, for a screen that stays with its wiki when another one is selected */
-        fun of(wiki: suspend () -> BoundWiki?) = MoveItemUseCase(wiki = { wiki()?.let { Wiki(it) } })
+        fun of(wiki: suspend () -> BoundWiki?) = MoveItemUseCase(client = { wiki()?.client })
 
         /** the backend's error (status, `details.reason`, message) */
         fun failure(error: FuelError): MoveOutcome.Failed {

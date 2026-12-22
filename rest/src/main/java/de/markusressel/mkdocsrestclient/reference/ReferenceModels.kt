@@ -111,8 +111,7 @@ data class MoveRequestModel(
 @JsonClass(generateAdapter = true)
 data class MovedItemModel(
     val type: String,
-    val oldId: String,
-    val newId: String,
+    val id: String,
     val oldPath: String,
     val newPath: String,
 )
@@ -130,7 +129,6 @@ data class LineEditModel(
 @JsonClass(generateAdapter = true)
 data class MovedDocumentModel(
     val documentId: String,
-    val newDocumentId: String,
     val path: String,
     val newPath: String,
     val edits: List<LineEditModel>,
@@ -145,39 +143,19 @@ data class ConfigEditModel(
 )
 
 /**
- * Answer of `POST /move/`: what changed, or what would change in a dry run
+ * Answer of `POST /move/`: what changed, or what would change in a dry run. The ids of the items stay.
  */
 @JsonClass(generateAdapter = true)
 data class MoveResultModel(
     val dryRun: Boolean,
     val type: String,
-    val oldId: String,
-    val newId: String,
+    val id: String,
     val oldPath: String,
     val newPath: String,
     val moved: List<MovedItemModel>,
     val documents: List<MovedDocumentModel>,
     val config: List<ConfigEditModel>,
     val commit: String? = null,
-)
-
-/**
- * Where a moved item is now, see [MovedListModel]
- */
-@JsonClass(generateAdapter = true)
-data class MovedModel(
-    val oldId: String,
-    val type: String,
-    val item: ItemRefModel,
-    val movedAt: Date,
-)
-
-/**
- * Answer of `GET /moved/`
- */
-@JsonClass(generateAdapter = true)
-data class MovedListModel(
-    val moved: List<MovedModel>,
 )
 
 /**

@@ -66,7 +66,7 @@ class ReservationApiTest {
                     ReservationItemModel(
                         reservationId = "5b0c", type = "resource", path = "garten/bild-3fa2.jpg", sha256 = "9f86",
                         size = 1834201, mimeType = "image/jpeg", mode = "create",
-                        documents = listOf(ReservationDocumentModel(id = "1893", epoch = "k2", actorId = "a1f3", path = "garten/beete.md", destination = "bild-3fa2.jpg")),
+                        documents = listOf(ReservationDocumentModel(id = "1893", actorId = "a1f3", path = "garten/beete.md", destination = "bild-3fa2.jpg")),
                     )
                 ),
             )

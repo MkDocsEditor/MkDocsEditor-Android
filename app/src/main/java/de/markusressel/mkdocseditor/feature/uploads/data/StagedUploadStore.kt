@@ -79,7 +79,7 @@ internal interface StagedUploadStore {
             update(upload.reservationId) { current ->
                 val relinked = current.copy(
                     documents = current.documents.map {
-                        if (it.id == documentId) it.copy(actorId = lineage.actorId, epoch = lineage.epoch) else it
+                        if (it.id == documentId) it.copy(actorId = lineage.actorId) else it
                     }
                 )
                 when {
@@ -95,16 +95,7 @@ internal interface StagedUploadStore {
         return changed
     }
 
-    /** A page moved: the files linked from it name it by its new id, which the server knows without a redirect */
-    fun onDocumentRenamed(owner: UploadOwner, oldDocumentId: String, newDocumentId: String) {
-        allWithLinkFrom(owner, oldDocumentId).forEach { upload ->
-            update(upload.reservationId) { current ->
-                current.copy(documents = current.documents.map { if (it.id == oldDocumentId) it.copy(id = newDocumentId) else it })
-            }
-        }
-    }
-
-    /** the files of [owner] that link from this page: page ids are path hashes, the same on every server */
+    /** the files of [owner] that link from this page: older page ids are path hashes, which can be the same on every server */
     fun allWithLinkFrom(owner: UploadOwner, documentId: String): List<StagedUpload> =
         ofOwner(owner).filter { upload -> upload.documents.any { it.id == documentId } }
 

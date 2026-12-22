@@ -4,7 +4,7 @@ import com.github.kittinunf.fuel.core.FuelError
 import com.github.kittinunf.result.Result
 
 /**
- * References between items, moving items and redirects of old ids
+ * References between items, and moving items
  * (docs/references.md of the backend)
  */
 interface ReferenceApi {
@@ -27,14 +27,6 @@ interface ReferenceApi {
 
     /** moves or renames an item and updates the references to it, or previews that with `dryRun` */
     suspend fun move(request: MoveRequestModel): Result<MoveResultModel, FuelError>
-
-    /**
-     * Where the items with the given old ids are now. Ids that did not move (current ids too) and
-     * items that are gone are not part of the answer.
-     *
-     * @param oldIds at most 200 ids, the server refuses more
-     */
-    suspend fun getMoved(oldIds: List<String>): Result<MovedListModel, FuelError>
 
     /**
      * The files pages link to, those of the most recently changed pages first, for keeping them offline. A server

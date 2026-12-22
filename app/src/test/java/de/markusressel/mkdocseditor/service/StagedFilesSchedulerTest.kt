@@ -124,7 +124,7 @@ class StagedFilesSchedulerTest {
     @Test
     fun `files of a page with a new lineage ask for a run, also one after a run that is past them`() = runTest {
         val linked = stage("a", StagedState.Registered)
-        store.update(linked.reservationId) { it.copy(documents = listOf(LinkingPage("page", "e1", "actor-1", "index.md", "a"))) }
+        store.update(linked.reservationId) { it.copy(documents = listOf(LinkingPage("page", "actor-1", "index.md", "a"))) }
         val scheduler = scheduler()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val listener = StagingListener(

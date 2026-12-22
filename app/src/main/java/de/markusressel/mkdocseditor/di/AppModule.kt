@@ -30,7 +30,6 @@ import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.LoggingB
 import de.markusressel.mkdocseditor.feature.backendconfig.common.domain.createSelectedBackendRestClient
 import de.markusressel.mkdocsrestclient.DummyMkDocsRestClient
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
-import de.markusressel.mkdocsrestclient.sync.automerge.LocalCopyRedirects
 import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import io.objectbox.BoxStore
 import javax.inject.Singleton
@@ -104,13 +103,6 @@ class AppModule {
     @Provides
     @Singleton
     fun provideWikiDatabase(wikiScope: WikiScope): WikiDatabase = wikiScope.database
-
-    /**
-     * Re-keys local copies of documents that moved on the server
-     */
-    @Provides
-    @Singleton
-    fun provideLocalCopyRedirects(): LocalCopyRedirects = LocalCopyRedirects()
 
     @Provides
     @Singleton

@@ -72,7 +72,7 @@ class RequestTimeoutsTest {
         server.delayMs = FUEL_DEFAULT_READ_TIMEOUT_MS + 1_000L
 
         val move = client.move(MoveRequestModel(type = "section", id = "guide", parent = "archive", dryRun = false))
-        val lookup = client.getMoved(listOf("guide"))
+        val lookup = client.getDocumentContent("guide", RequestKind.Blocking)
 
         assertNull(move.component2())
         assertEquals("archive/guide", assertNotNull(move.component1()).newPath)
@@ -106,7 +106,7 @@ class RequestTimeoutsTest {
     private companion object {
         const val FUEL_DEFAULT_READ_TIMEOUT_MS = 15_000L
 
-        const val MOVE_RESULT = """{"dryRun": false, "type": "section", "oldId": "guide", "newId": "archive/guide",
+        const val MOVE_RESULT = """{"dryRun": false, "type": "section", "id": "guide",
             "oldPath": "guide", "newPath": "archive/guide", "moved": [], "documents": [], "config": []}"""
     }
 }

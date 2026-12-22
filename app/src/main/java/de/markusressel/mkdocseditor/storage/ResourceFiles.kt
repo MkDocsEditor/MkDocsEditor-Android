@@ -61,9 +61,20 @@ class ResourceFiles(
     /** all bytes kept, read from the disk once, then kept up to date; guarded by [lock] */
     private var total: Long? = null
 
-    /** the file of a version, which need not exist */
-    fun file(id: String, modtime: Date, variant: ResourceVariant): File =
-        File(File(root, keyOf(id, modtime)), variant.fileName)
+    /** the file of a version, which need not exist. One kept under the name before a rename gets the new name. */
+    fun file(id: String, modtime: Date, variant: ResourceVariant): File {
+        val file = File(File(root, keyOf(id, modtime)), variant.fileName)
+        if (variant is ResourceVariant.Original && !file.exists()) renameOriginal(file)
+        return file
+    }
+
+    /** a rename changes neither the id nor the time of a file: the original in the directory of [target] has its bytes */
+    private fun renameOriginal(target: File) = synchronized(lock) {
+        val directory = target.parentFile ?: return@synchronized
+        val kept = directory.listFiles { file -> !file.name.startsWith(".") && !file.name.startsWith(ResourceVariant.STILL_PREFIX) }
+        val original = kept?.singleOrNull()?.takeIf { it != target } ?: return@synchronized
+        if (!original.renameTo(target)) Timber.w { "Could not give the kept ${original.name} its new name ${target.name}" }
+    }
 
     /** whether a version of a file is kept */
     fun has(id: String, modtime: Date, variant: ResourceVariant): Boolean = file(id, modtime, variant).isFile

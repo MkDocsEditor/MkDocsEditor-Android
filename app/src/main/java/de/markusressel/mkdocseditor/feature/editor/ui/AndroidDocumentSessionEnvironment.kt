@@ -9,7 +9,6 @@ import de.markusressel.mkdocseditor.feature.editor.domain.TooLargeCopies
 import de.markusressel.mkdocseditor.network.NetworkManager
 import de.markusressel.mkdocseditor.network.newValues
 import de.markusressel.mkdocsrestclient.sync.automerge.AutomergeDocumentSyncManager
-import de.markusressel.mkdocsrestclient.sync.automerge.LocalCopyRedirects
 import de.markusressel.mkdocsrestclient.sync.automerge.SyncedDocument
 import de.markusressel.mkdocseditor.util.Resource
 import de.markusressel.mkdocseditor.data.persistence.entity.DocumentEntity
@@ -25,7 +24,6 @@ internal class AndroidDocumentSessionEnvironment @Inject constructor(
     private val getDocumentUseCase: GetDocumentUseCase,
     private val authRepository: AuthRepository,
     private val wikis: BoundWikis,
-    private val localCopyRedirects: LocalCopyRedirects,
     networkManager: NetworkManager,
     private val syncedDocumentFactory: SyncedDocumentFactory,
     private val openDocuments: OpenDocuments,
@@ -49,6 +47,8 @@ internal class AndroidDocumentSessionEnvironment @Inject constructor(
 
         override val backendId = bound.backendId
 
+        override val isSelected get() = bound.isSelected()
+
         override val pages = bound.pages
 
         override fun isSignedIn() = authorization.isSignedIn
@@ -65,13 +65,9 @@ internal class AndroidDocumentSessionEnvironment @Inject constructor(
             instanceId: String,
         ): SyncedDocument = syncedDocumentFactory.create(bound, documentId, listener, authorization, instanceId)
 
-        override fun hasLocalCopy(documentId: String) = bound.documents.contains(documentId)
-
         override fun keptTexts(documentId: String) = bound.documents.keptTexts(documentId)
 
         override fun discardKeptTexts(documentId: String) = bound.documents.discardKeptTexts(documentId)
-
-        override suspend fun followRedirect(documentId: String) = localCopyRedirects.beforeOpening(bound.copies, documentId)
 
         override suspend fun loadDocument(documentId: String, onCached: (CachedDocument?) -> Unit): DocumentLoad {
             val resource = getDocumentUseCase(bound, documentId) { onCached(it?.toCachedDocument()) }

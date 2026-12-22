@@ -41,7 +41,7 @@ data class StagedUploadEntity(
      * as JSON, see `Superseded`
      */
     var supersedesJson: String? = null,
-    /** the pages that link to it, as JSON: an array of `{id, epoch, actorId, path, destination}` */
+    /** the pages that link to it, as JSON: an array of `{id, actorId, path, destination}` */
     var documentsJson: String = "[]",
     /** `staged`, `registered` or `rejected`; a file that is done is deleted */
     @Index var state: String = "",

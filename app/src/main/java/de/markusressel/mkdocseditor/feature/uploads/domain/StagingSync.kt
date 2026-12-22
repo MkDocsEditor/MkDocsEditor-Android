@@ -25,8 +25,7 @@ internal fun stagingGate(owner: () -> CurrentOwner, registrations: PendingRegist
 /** keeps the pages of staged files up to date, the server rewrites only links of the actor it knows */
 internal class StagingListener(
     private val listener: AutomergeDocumentSyncManager.Listener,
-    /** follows moves of the page */
-    documentId: String,
+    private val documentId: String,
     /** the server and account of the page's copy */
     private val owner: () -> UploadOwner,
     private val store: StagedUploadStore,
@@ -36,12 +35,8 @@ internal class StagingListener(
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : AutomergeDocumentSyncManager.Listener by listener {
 
-    @Volatile
-    private var currentDocumentId: String = documentId
-
     override fun onLineageChanged(lineage: CopyLineage) {
         listener.onLineageChanged(lineage)
-        val documentId = currentDocumentId
         scope.launch {
             try {
                 if (withContext(io) { store.onLineageChanged(owner(), documentId, lineage) }) onRestaged()
@@ -49,20 +44,6 @@ internal class StagingListener(
                 throw e
             } catch (e: Exception) {
                 Timber.e(e) { "Could not give the staged files of $documentId the new actor" }
-            }
-        }
-    }
-
-    override fun onDocumentRenamed(oldDocumentId: String, newDocumentId: String) {
-        currentDocumentId = newDocumentId
-        listener.onDocumentRenamed(oldDocumentId, newDocumentId)
-        scope.launch(io) {
-            try {
-                store.onDocumentRenamed(owner(), oldDocumentId, newDocumentId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Timber.e(e) { "Could not follow the move of $oldDocumentId in the staged files" }
             }
         }
     }

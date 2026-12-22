@@ -47,7 +47,7 @@ internal class WikiTreeHolder(
             return null
         }
         val tree = WikiTree(root)
-        // the cached tree can be older than the document (new or moved)
+        // the cached tree can be older than the document (a new page)
         if (tree.documentById(documentId) == null) return refresh()
         _tree.value = tree
         return tree

@@ -11,7 +11,7 @@ class UploadUnsyncedChangesTest {
     private val pending = linkedSetOf<String>()
     private val origins = mutableMapOf<String, String?>()
     private val uploaded = mutableListOf<String>()
-    private var moves = 0
+    private var scans = 0
     private var outcome: (String) -> Outcome = { Outcome.Done }
     private val tooLarge = mutableListOf<String>()
 
@@ -28,8 +28,8 @@ class UploadUnsyncedChangesTest {
         override val origin = "server"
         override val isSelected get() = selected
         override fun pending() = pending.toSet()
-        override suspend fun followMoves() {
-            moves++
+        override suspend fun scan() {
+            scans++
         }
 
         override fun originOf(documentId: String) = origins[documentId]
@@ -46,11 +46,11 @@ class UploadUnsyncedChangesTest {
     private val upload = UploadUnsyncedChanges(source = { source })
 
     @Test
-    fun `all documents are uploaded, after following moves`() = runTest {
+    fun `all documents are uploaded, after looking for them again`() = runTest {
         documents("a", "b")
         assertEquals(Result.Finished, upload())
         assertEquals(listOf("a", "b"), uploaded)
-        assertEquals(1, moves)
+        assertEquals(1, scans)
     }
 
     @Test

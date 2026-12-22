@@ -58,9 +58,14 @@ internal class ResourcePreviews(
         resources.map { PreviewRequest(it) }.distinctUntilChanged().collectLatest { load(it.resource) }
     }
 
-    /** a new id or a new version of the file loads its preview again; a rename alone does not */
+    /**
+     * A new id, a new version or a new name of the file loads its preview again: the name decides how it is shown, and
+     * the kept file has it too. A shown 3D model is in memory, so it stays while it has the same type.
+     */
     private class PreviewRequest(val resource: ResourceData) {
-        private val key = Triple(resource.id, resource.version(), resource.pending?.reservationId)
+        private val shownAs =
+            if (previewKindOf(resource.name) == PreviewKind.Model) "model, OpenSCAD: ${isOpenScad(resource.name)}" else resource.name
+        private val key = listOf(resource.id, resource.version(), resource.pending?.reservationId, shownAs)
         override fun equals(other: Any?) = other is PreviewRequest && other.key == key
         override fun hashCode() = key.hashCode()
     }
