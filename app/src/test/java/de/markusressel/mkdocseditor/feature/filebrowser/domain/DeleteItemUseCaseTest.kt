@@ -11,6 +11,7 @@ import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteIte
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DeleteOutcome
 import de.markusressel.mkdocsrestclient.DummyMkDocsRestClient
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
+import de.markusressel.mkdocsrestclient.SignedOutException
 import de.markusressel.mkdocsrestclient.reference.BacklinkModel
 import de.markusressel.mkdocsrestclient.reference.ItemRefModel
 import kotlinx.coroutines.test.runTest
@@ -69,6 +70,15 @@ class DeleteItemUseCaseTest {
         assertEquals(DeleteOutcome.Queued, useCase(resource(), force = false, seen = seen))
 
         assertEquals(listOf<Triple<String, String, List<BacklinkModel>?>>(Triple("r1", "garten/x.jpg", seen)), queued)
+    }
+
+    @Test
+    fun `a file whose account signed out is queued, and does not count as offline`() = runTest {
+        answer = Result.error(FuelError.wrap(SignedOutException()))
+
+        assertEquals(DeleteOutcome.QueuedUntilSignIn, useCase(resource(), force = false, seen = seen))
+
+        assertEquals("r1", queued.single().first)
     }
 
     @Test

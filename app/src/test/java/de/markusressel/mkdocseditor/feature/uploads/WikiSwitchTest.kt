@@ -14,6 +14,7 @@ import androidx.work.WorkerParameters
 import androidx.work.testing.TestListenableWorkerBuilder
 import com.github.kittinunf.result.Result
 import de.markusressel.kutepreferences.core.persistence.DefaultKutePreferenceDataProvider
+import de.markusressel.mkdocseditor.R
 import de.markusressel.mkdocseditor.auth.FakeAuthApi
 import de.markusressel.mkdocseditor.auth.InMemoryTokenStore
 import de.markusressel.mkdocseditor.auth.api.AuthApiFactory
@@ -55,9 +56,14 @@ import de.markusressel.mkdocseditor.feature.filebrowser.data.DataRepository
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DocumentData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
+import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiTree
+import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.LoadWikiTreeUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.MoveItemUseCase
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.MoveOutcome
+import de.markusressel.mkdocseditor.feature.history.ui.HistoryViewModel
+import de.markusressel.mkdocseditor.feature.model.data.ModelCache
 import de.markusressel.mkdocseditor.feature.preferences.data.KutePreferencesHolder
+import de.markusressel.mkdocseditor.feature.print.domain.PrintPageUseCase
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDelete
 import de.markusressel.mkdocseditor.feature.uploads.data.QueuedDeleteState
 import de.markusressel.mkdocseditor.feature.uploads.data.StagedState
@@ -67,6 +73,7 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocseditor.feature.uploads.domain.LinkSource
 import de.markusressel.mkdocseditor.feature.uploads.domain.OwnStagedFiles
+import de.markusressel.mkdocseditor.feature.uploads.domain.PendingFiles
 import de.markusressel.mkdocseditor.feature.uploads.domain.PendingRegistrations
 import de.markusressel.mkdocseditor.feature.uploads.domain.QueueDelete
 import de.markusressel.mkdocseditor.feature.uploads.domain.StageFilesUseCase
@@ -446,6 +453,97 @@ class WikiSwitchTest {
         assertNull(current().pages.documents.findById("d-new"))
         assertEquals(listOf("A", "folder of A"), namesIn(wikiA))
         assertNotNull(current().pages.documents.findById("d-new"))
+    }
+
+    /** waits for something a ViewModel does on the main thread */
+    private fun awaitOnMain(what: String, condition: () -> Boolean) {
+        val end = System.currentTimeMillis() + 10_000
+        while (!condition()) {
+            assertTrue(System.currentTimeMillis() < end, "still waiting for $what")
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+    }
+
+    private val entry = """{"revision":"c1","time":"2026-12-22T10:00:00Z","author":{"name":"Anna","email":"anna@example.invalid"},"message":"Update index.md","path":"index.md"}"""
+
+    private fun answerHistory(server: TestHttpServer) {
+        server.answer = { request -> if (request.startsWith("GET") && "/history" in request) 200 to "[$entry]" else 200 to "" }
+    }
+
+    @Test
+    fun `the history of a page brings back the page in its own wiki, not the one with the same id in the selected wiki`() {
+        configs.selectBackendConfig(wikiA)
+        val editor = current()
+        configs.selectBackendConfig(wikiB)
+        listOf(serverA, serverB).forEach(::answerHistory)
+
+        val viewModel = HistoryViewModel(wikis)
+        viewModel.initialize(editor.ref, PAGE, canRestore = true, canRevert = true)
+        awaitOnMain("the history") { viewModel.uiState.value.entries.isNotEmpty() }
+        val entry = viewModel.uiState.value.entries.single()
+        viewModel.onUiEvent(HistoryViewModel.UiEvent.RestoreClicked(entry))
+        viewModel.onUiEvent(HistoryViewModel.UiEvent.Confirmed)
+        awaitOnMain("the restore") { serverA.received.any { !it.first.startsWith("GET") } }
+
+        assertTrue(serverB.received.isEmpty(), "B gets nothing: ${serverB.received}")
+        assertEquals(setOf<String?>("Bearer anna-A"), serverA.received.map { it.second }.toSet())
+    }
+
+    @Test
+    fun `the history of a page fails when its account signed out, and never uses the one signed in now`() {
+        configs.selectBackendConfig(wikiA)
+        val editor = current()
+        signIn(wikiA, "ben")
+        scope.refresh()
+        answerHistory(serverA)
+
+        val viewModel = HistoryViewModel(wikis)
+        viewModel.initialize(editor.ref, PAGE, canRestore = true)
+        awaitOnMain("the error") { viewModel.uiState.value.problem != null }
+
+        assertEquals(R.string.error_not_allowed, viewModel.uiState.value.problem)
+        assertTrue(serverA.received.isEmpty())
+    }
+
+    @Test
+    fun `a page that is open prints with the tree, links and images of its own wiki`() {
+        fun treeOf(name: String) = """{"id":"root","name":"$name","subsections":[],"resources":[
+            {"type":"resource","id":"pic","name":"pic.png","filesize":4,"modtime":"2026-12-22T10:00:00Z"}],"documents":[
+            {"type":"document","id":"$PAGE","name":"index","title":"Home of $name","filesize":1,"modtime":"2026-12-22T10:00:00Z"}]}"""
+        val repository = repository()
+        listOf(wikiB to serverB, wikiA to serverA).forEach { (wiki, server) ->
+            server.answer = { request ->
+                when {
+                    request.startsWith("GET /section/") -> 200 to treeOf(wiki.name)
+                    "pic" in request -> 200 to "image of ${wiki.name}"
+                    else -> answerOf(request)
+                }
+            }
+            configs.selectBackendConfig(wiki)
+            runBlocking { withTimeout(10_000) { repository.sectionStore.fresh("root") } }
+        }
+        val editor = current()
+        configs.selectBackendConfig(wikiB)
+        val treeOfB = WikiTree(assertNotNull(repository.storedTree(current())))
+        serverB.received.clear()
+        val printPage = PrintPageUseCase(
+            context = context,
+            loadWikiTree = LoadWikiTreeUseCase(repository),
+            pendingFiles = PendingFiles(emptyFlow(), { error("no file") }, emptyFlow(), emptyFlow(), { error("not read") }, CoroutineScope(Dispatchers.IO)),
+            wikis = wikis,
+            dataRepository = repository,
+            previewFileCache = PreviewFileCache(download = { error("not of the selected wiki") }, currentFiles = { error("not the selected wiki") }),
+            modelCache = ModelCache(),
+        )
+
+        val outcome = runBlocking { withTimeout(10_000) { printPage(PAGE, editorWiki = editor, tree = treeOfB, liveText = "text of A") } }
+
+        val page = assertIs<PrintPageUseCase.Outcome.Ready>(outcome).page
+        assertEquals("Home of A", page.title)
+        assertEquals("image of A", page.resourceLoader.load("pic.png")?.data?.readBytes()?.decodeToString())
+        assertTrue(serverB.received.isEmpty(), "B gets nothing: ${serverB.received}")
+        page.close()
     }
 
     /** a local copy with edits the server does not have */
@@ -846,9 +944,11 @@ class WikiSwitchTest {
 
         configs.selectBackendConfig(wikiB)
 
-        runBlocking { withTimeout(10_000) { while (known.isEmpty()) delay(10) } }
+        // the scan of A may end only now, and tell nothing about B
+        val all = setOf(PAGE, "from-before")
+        val complete = runBlocking { withTimeoutOrNull(10_000) { while (all !in known) delay(10) } } != null
         job.cancel()
-        assertEquals(setOf(PAGE, "from-before"), known.first())
+        assertTrue(complete, "known after the scans: $known")
     }
 
     @Test

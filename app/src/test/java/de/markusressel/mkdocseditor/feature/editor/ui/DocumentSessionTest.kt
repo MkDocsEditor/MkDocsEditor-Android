@@ -523,6 +523,25 @@ class DocumentSessionTest {
     }
 
     @Test
+    fun `a moved document opens in the wiki that told its current id, not in the one selected meanwhile`() = test { f ->
+        val other = FakeEnvironment(this).apply { backend = backendConfig(2) }
+        f.environment.localCopyInStore = false
+        f.environment.redirects = mapOf("old" to "current")
+        val answer = CompletableDeferred<Unit>().also { f.environment.redirectAnswer = it }
+        f.open("old")
+        f.environment.selected = other
+        answer.complete(Unit)
+
+        assertEquals(listOf("current"), f.environment.documents.map { it.documentId })
+        assertTrue(other.documents.isEmpty())
+        assertEquals(1, f.session.wiki?.backendId)
+
+        // only that one document: the next one opens in the selected wiki
+        f.session.setDocument("page")
+        assertEquals(listOf("page"), other.documents.map { it.documentId })
+    }
+
+    @Test
     fun `an existing copy opens without looking for moved copies`() = test { f ->
         f.open()
         assertEquals(0, f.environment.redirectLookups)

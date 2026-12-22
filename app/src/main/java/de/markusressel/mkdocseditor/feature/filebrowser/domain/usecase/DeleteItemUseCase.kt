@@ -3,6 +3,7 @@ package de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase
 import com.github.ajalt.timberkt.Timber
 import com.github.kittinunf.fuel.core.FuelError
 import com.github.kittinunf.result.Result
+import de.markusressel.mkdocseditor.feature.common.ui.isSignedOut
 import de.markusressel.mkdocseditor.feature.filebrowser.data.DataRepository
 import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceData
 import de.markusressel.mkdocseditor.feature.filebrowser.data.WikiItem
@@ -26,6 +27,9 @@ internal enum class DeleteOutcome {
 
     /** a file, without a connection to the server: it is deleted there once the server can be reached again */
     Queued,
+
+    /** a file whose account signed out on this device: it is deleted once that account signs in again */
+    QueuedUntilSignIn,
 }
 
 /** Where a delete of one server and account waits for a connection */
@@ -84,7 +88,8 @@ internal class DeleteItemUseCase(
             is Result.Failure -> when {
                 result.error.response.statusCode == HTTP_CONFLICT -> DeleteOutcome.InUse
                 item is WikiItem.Resource && result.error.response.statusCode in NO_RESPONSE &&
-                    wiki.queue(item, seen) -> DeleteOutcome.Queued
+                    wiki.queue(item, seen) ->
+                    if (result.error.isSignedOut()) DeleteOutcome.QueuedUntilSignIn else DeleteOutcome.Queued
                 else -> throw result.error
             }
         }

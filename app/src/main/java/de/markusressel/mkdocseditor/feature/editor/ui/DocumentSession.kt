@@ -304,6 +304,9 @@ internal class DocumentSession(
     /** @return [wiki] as soon as the document is open */
     suspend fun awaitWiki(): DocumentWiki = _wiki.filterNotNull().first()
 
+    /** the current id of a document that moved, and the wiki that told it: the document opens there */
+    private var redirectedIn: Pair<String, DocumentWiki>? = null
+
     /** the document could not be loaded from the server, until the server is back */
     private var documentLoadFailed = false
 
@@ -365,7 +368,9 @@ internal class DocumentSession(
             return
         }
         // everything from here on is about this wiki, also when the user selects another one before the document is open
-        val wiki = if (documentId == null) null else environment.currentWiki()
+        val redirected = redirectedIn?.takeIf { (id) -> id == documentId }?.second
+        redirectedIn = null
+        val wiki = if (documentId == null) null else redirected ?: environment.currentWiki()
         if (documentId != null && wiki != null &&
             withContext(environment.ioDispatcher) { !wiki.hasLocalCopy(documentId) }
         ) {
@@ -377,6 +382,7 @@ internal class DocumentSession(
                 withContext(environment.ioDispatcher) { wiki.followRedirect(documentId) }
             }
             if (currentId != null && currentId != documentId) {
+                redirectedIn = currentId to wiki
                 _documentId.value = currentId
                 return
             }

@@ -5,6 +5,7 @@ import com.github.ajalt.timberkt.Timber
 import kotlinx.coroutines.CancellationException
 import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceData
 import de.markusressel.mkdocseditor.feature.filebrowser.domain.usecase.DownloadResourceUseCase
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
 import de.markusressel.mkdocseditor.storage.ResourceFiles
 import de.markusressel.mkdocseditor.storage.ResourceStore
 import de.markusressel.mkdocseditor.storage.ResourceVariant
@@ -28,6 +29,7 @@ class PreviewFileCache internal constructor(
     private val download: suspend (ResourceData) -> Path,
     /** the files kept for the selected server and account */
     private val currentFiles: () -> ResourceFiles,
+    private val cache: LruCache<String, ByteArray> = newCache(),
 ) {
     @Inject
     constructor(downloadResourceUseCase: DownloadResourceUseCase, resourceStore: ResourceStore) : this(
@@ -35,8 +37,14 @@ class PreviewFileCache internal constructor(
         currentFiles = resourceStore::current,
     )
 
-    private val cache = object : LruCache<String, ByteArray>(MAX_BYTES) {
-        override fun sizeOf(key: String, value: ByteArray) = value.size
+    /** the files of [wiki], also after another one was selected; what is in memory is shared */
+    internal fun of(wiki: BoundWiki): PreviewFileCache {
+        val download = DownloadResourceUseCase({ DownloadResourceUseCase.Source(wiki.client, wiki.files) })
+        return PreviewFileCache(
+            download = { resource -> download(resource.id, resource.name, resource.modtime) },
+            currentFiles = { wiki.files },
+            cache = cache,
+        )
     }
 
     /**
@@ -87,5 +95,9 @@ class PreviewFileCache internal constructor(
 
     private companion object {
         const val MAX_BYTES = 24 * 1024 * 1024
+
+        fun newCache() = object : LruCache<String, ByteArray>(MAX_BYTES) {
+            override fun sizeOf(key: String, value: ByteArray) = value.size
+        }
     }
 }

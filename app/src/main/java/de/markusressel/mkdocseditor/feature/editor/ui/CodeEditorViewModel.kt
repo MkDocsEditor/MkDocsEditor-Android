@@ -151,6 +151,7 @@ import de.markusressel.mkdocseditor.feature.qr.domain.QrKeys
 import de.markusressel.mkdocseditor.feature.qr.domain.QrLookup
 import de.markusressel.mkdocseditor.feature.qr.domain.ResolveQrCodeUseCase
 import de.markusressel.mkdocseditor.feature.uploads.domain.PageMemory
+import de.markusressel.mkdocseditor.feature.uploads.domain.WikiRef
 import javax.inject.Inject
 
 @HiltViewModel
@@ -924,8 +925,10 @@ internal class CodeEditorViewModel @Inject constructor(
 
     private suspend fun openHistory() {
         val documentId = uiState.value.documentId ?: return
+        val wiki = session.wiki?.bound ?: return
         _navigationEvents.send(
             NavigationRequest.OpenHistory(
+                wiki = wiki.ref,
                 documentId = documentId,
                 canRestore = uiState.value.canEdit,
                 canRevert = uiState.value.canEdit && uiState.value.revertAvailable,
@@ -1477,6 +1480,7 @@ internal class CodeEditorViewModel @Inject constructor(
         when (
             val outcome = printPage(
                 documentId = documentId,
+                editorWiki = session.wiki?.bound,
                 tree = wikiTreeHolder.tree.value,
                 liveText = editorText.text.takeIf { showsText },
                 liveTitle = state.shownTitle.takeIf { showsText },
@@ -1872,6 +1876,7 @@ internal class CodeEditorViewModel @Inject constructor(
         data class OpenDocument(val documentId: String) : NavigationRequest
         data class OpenResource(val resourceId: String) : NavigationRequest
         data class OpenHistory(
+            val wiki: WikiRef,
             val documentId: String,
             val canRestore: Boolean,
             val canRevert: Boolean,

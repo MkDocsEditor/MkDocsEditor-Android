@@ -29,6 +29,7 @@ import de.markusressel.mkdocsrestclient.sync.automerge.LocalDocumentStore
 import io.objectbox.BoxStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.Serializable
 import javax.inject.Inject
 import javax.inject.Provider
 
@@ -58,6 +59,13 @@ internal class DeleteTarget(
 )
 
 /**
+ * Names a server and account in the arguments of a screen
+ *
+ * @param account the username, empty on a server without accounts
+ */
+data class WikiRef(val backendId: Long, val account: String) : Serializable
+
+/**
  * One server and account with its data on this device: database, local copies, staged bytes, kept files and REST
  * client. None of it follows the selection, so work that began before the user selected another wiki ends in its own:
  * no request goes to the other server, and no answer changes the other database, where the same ids are other records.
@@ -80,6 +88,8 @@ internal class BoundWiki(
 
     /** names this server and account in caches that hold data of several */
     val key: String get() = "$backendId/${owner.account}"
+
+    val ref: WikiRef get() = WikiRef(backendId, owner.account)
 
     /** whether the app still shows this server and account */
     val isSelected: () -> Boolean get() = uploads.isSelected
@@ -113,6 +123,16 @@ internal class BoundWikis @Inject constructor(
 
     /** @return the wiki of [owner], null when it is not the selected one */
     suspend fun of(owner: UploadOwner): BoundWiki? = current()?.takeIf { it.owner == owner }
+
+    /**
+     * The client of a server and account that may not be the selected ones, for a screen opened from a page of theirs.
+     * Its requests fail while that account is signed out.
+     *
+     * @return null when the server was removed
+     */
+    suspend fun clientOf(wiki: WikiRef): IMkDocsRestClient? = withContext(Dispatchers.IO) {
+        wikiScope.serverOf(wiki.backendId)?.let { (backend, session) -> clients.of(backend, session, wiki.account) }
+    }
 
     /** reads the database, so not on the main thread */
     fun read(): BoundWiki? {

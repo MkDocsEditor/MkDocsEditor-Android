@@ -133,6 +133,7 @@ internal data class CodeEditorScreen(
                     is CodeEditorViewModel.NavigationRequest.OpenHistory ->
                         navigator.push(
                             HistoryScreen(
+                                wiki = request.wiki,
                                 documentId = request.documentId,
                                 canRestore = request.canRestore,
                                 canRevert = request.canRevert,

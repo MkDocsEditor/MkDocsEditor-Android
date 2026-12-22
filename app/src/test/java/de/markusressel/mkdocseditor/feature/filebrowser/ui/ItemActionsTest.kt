@@ -382,6 +382,18 @@ class ItemActionsTest {
     }
 
     @Test
+    fun `a delete of a signed-out account says that it waits for the sign-in`() = runTest {
+        val actions = actions(delete = { DeleteOutcome.QueuedUntilSignIn })
+        actions.onActionClicked(item, ItemAction.Delete)
+
+        actions.applyDelete()
+
+        assertNull(state.value.currentDialogState)
+        assertEquals(listOf<BrowserMessage>(BrowserMessage.Text(R.string.delete_queued_signed_out)), messages)
+        assertTrue(deleted.isEmpty(), "it is still on the server")
+    }
+
+    @Test
     fun `a failed delete closes the dialog and reports the error`() = runTest {
         val actions = actions(delete = { throw IllegalStateException("down") })
         actions.onActionClicked(item, ItemAction.Delete)

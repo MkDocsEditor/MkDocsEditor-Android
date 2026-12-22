@@ -16,6 +16,7 @@ import de.markusressel.mkdocseditor.feature.main.data.MainNavigationRequests
 import de.markusressel.mkdocseditor.feature.main.data.ShowRequestedFolder
 import de.markusressel.mkdocseditor.feature.main.data.upToFolder
 import de.markusressel.mkdocseditor.feature.resource.ui.compose.ResourceScreen
+import de.markusressel.mkdocseditor.feature.uploads.domain.WikiRef
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -63,7 +64,7 @@ class UpNavigationTest {
 
     @Test
     fun `Up from a file or the history takes all pages off the tab`() {
-        setStack(listOf(TestScreen(DASHBOARD), ResourceScreen("file"), CodeEditorScreen("doc"), HistoryScreen("doc", canRestore = false)))
+        setStack(listOf(TestScreen(DASHBOARD), ResourceScreen("file"), CodeEditorScreen("doc"), HistoryScreen(WikiRef(1, ""), "doc", canRestore = false)))
 
         composeRule.runOnIdle { navigator.upToFolder(requests, "folder") }
 

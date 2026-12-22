@@ -11,6 +11,7 @@ import de.markusressel.mkdocseditor.feature.common.ui.userMessage
 import de.markusressel.mkdocseditor.feature.editor.domain.ChangeLocation
 import de.markusressel.mkdocseditor.feature.history.domain.changeLocation
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
+import de.markusressel.mkdocseditor.feature.uploads.domain.WikiRef
 import de.markusressel.mkdocsrestclient.MkDocsRestClient
 import de.markusressel.mkdocsrestclient.IMkDocsRestClient
 import de.markusressel.mkdocsrestclient.history.DiffHunkModel
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import timber.log.Timber
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 
 /**
@@ -34,20 +36,17 @@ import kotlinx.coroutines.async
  */
 @HiltViewModel
 internal class HistoryViewModel(
-    /** the wiki selected when the screen opens */
-    openedIn: suspend () -> Wiki,
+    private val clientOf: suspend (WikiRef) -> IMkDocsRestClient,
 ) : ViewModel() {
 
-    // without a server its requests fail as not configured
+    // the requests to a removed server fail as not configured
     @Inject
-    constructor(wikis: BoundWikis) : this(openedIn = { wikis.current()?.let { Wiki(it.backendId, it.client) } ?: Wiki(null, MkDocsRestClient()) })
+    constructor(wikis: BoundWikis) : this(clientOf = { wikis.clientOf(it) ?: MkDocsRestClient() })
 
-    internal class Wiki(val backendId: Long?, val client: IMkDocsRestClient)
+    /** the client of the wiki the page is in, never of the selected one: that can have another page of the same id */
+    private var client: Deferred<IMkDocsRestClient>? = null
 
-    /** the revisions stay those of this wiki, also when another one with a page of the same id is selected meanwhile */
-    private val wiki = viewModelScope.async(start = CoroutineStart.LAZY) { openedIn() }
-
-    private suspend fun client(): IMkDocsRestClient = wiki.await().client
+    private suspend fun client(): IMkDocsRestClient = requireNotNull(client) { "not initialized" }.await()
 
     private val _uiState = MutableStateFlow(UiState())
     internal val uiState = _uiState.asStateFlow()
@@ -58,10 +57,9 @@ internal class HistoryViewModel(
     private var documentId: String? = null
     private var canCheckRevert = false
 
-    /** the server of the document, null without one */
-    internal suspend fun backendId(): Long? = wiki.await().backendId
-
+    /** @param wiki where the page is */
     fun initialize(
+        wiki: WikiRef,
         documentId: String,
         canRestore: Boolean,
         canRevert: Boolean = false,
@@ -70,7 +68,7 @@ internal class HistoryViewModel(
     ) {
         if (this.documentId != null) return
         this.documentId = documentId
-        wiki.start()
+        client = viewModelScope.async(start = CoroutineStart.LAZY) { clientOf(wiki) }
         this.canCheckRevert = canCheckRevert
         _uiState.update { it.copy(canRestore = canRestore, canRevert = canRevert, canRestoreSection = canRestoreSection) }
         launch { load() }

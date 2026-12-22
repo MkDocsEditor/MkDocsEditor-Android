@@ -3,6 +3,7 @@ package de.markusressel.mkdocseditor.feature.model.domain
 import de.markusressel.mkdocseditor.feature.filebrowser.data.ResourceData
 import de.markusressel.mkdocseditor.feature.model.data.ModelCache
 import de.markusressel.mkdocseditor.feature.resource.domain.version
+import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWiki
 import de.markusressel.mkdocseditor.feature.uploads.domain.BoundWikis
 import de.markusressel.mkdocseditor.storage.ResourceFiles
 import de.markusressel.mkdocseditor.storage.ResourceVariant
@@ -61,8 +62,11 @@ internal class ModelStills(
     )
 
     @Inject
-    constructor(wikis: BoundWikis, cache: ModelCache) : this(
-        source = { wikis.current()?.let { sourceOf(it.key, it.client, it.files) } },
+    constructor(wikis: BoundWikis, cache: ModelCache) : this(cache, { wikis.current() })
+
+    /** @param wiki the wiki of the models, null without one */
+    constructor(cache: ModelCache, wiki: suspend () -> BoundWiki?) : this(
+        source = { wiki()?.let { sourceOf(it.key, it.client, it.files) } },
         cache, CoroutineScope(SupervisorJob() + Dispatchers.IO), System::currentTimeMillis,
     )
 

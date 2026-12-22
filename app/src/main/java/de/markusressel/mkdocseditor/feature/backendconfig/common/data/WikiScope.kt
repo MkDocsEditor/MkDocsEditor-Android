@@ -148,6 +148,10 @@ class WikiScope @Inject constructor(
         )
     }
 
+    /** a server and who is signed in there now, also when it is not the selected one; null when it was removed. Reads the database. */
+    internal fun serverOf(backendId: Long): Pair<BackendConfig, AuthSession?>? =
+        mainStore.boxFor<BackendConfigEntity>().get(backendId)?.let { it.toBackendConfig() to authRepository.session(backendId) }
+
     /** where the files of the server shown or prefetched for the selected server and account are kept */
     @Synchronized
     fun resourceDirectory(): File = resourceDirectories.of(directory)
