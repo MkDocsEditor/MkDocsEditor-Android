@@ -1101,6 +1101,25 @@ class WikiSwitchTest {
     }
 
     @Test
+    fun `the offline sync keeps the stored text of a page that is edited while it runs`() {
+        storeTrees()
+        val wiki = current()
+        runBlocking { wiki.pages.saveText(PAGE, "edits in A") }
+        serverA.answer = { request ->
+            if (request.startsWith("GET /section/")) 200 to tree("A") else {
+                copyWithEdits(wiki)
+                200 to "synced from A"
+            }
+        }
+        val preferences = preferences(ResourceStore(scope) { error("no settings needed") })
+
+        run(OfflineSyncWorker::class.java) { appContext, parameters -> OfflineSyncWorker(appContext, parameters, repository(), wikis, preferences) }
+
+        assertTrue(serverA.received.any { (path, _) -> "/document/$PAGE/content" in path })
+        assertEquals("edits in A", offlineTextIn(wikiA))
+    }
+
+    @Test
     fun `the files one wiki links to are not prefetched from or for the wiki selected meanwhile`() {
         configs.selectBackendConfig(wikiB)
         configs.selectBackendConfig(wikiA)

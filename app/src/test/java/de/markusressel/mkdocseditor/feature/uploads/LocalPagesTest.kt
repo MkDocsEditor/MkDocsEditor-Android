@@ -61,8 +61,14 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runTest
 
 /** [LocalPages] on a real database and real copies, with the server answering through [FakeReservationApi] */
+@OptIn(ExperimentalCoroutinesApi::class)
 class LocalPagesTest {
 
     private val anna = UploadOwner("wiki:443", "anna")
@@ -140,6 +146,7 @@ class LocalPagesTest {
 
     @AfterEach
     fun close() {
+        scope.cancel()
         boxStore.close()
         uploads.close()
         directory.deleteRecursively()
@@ -981,6 +988,63 @@ class LocalPagesTest {
         assertFalse(copies.load(page)!!.isUnregistered)
         assertEquals("my text", textOf(page))
         assertFalse(local.get(page)!!.earlierTextNotice)
+    }
+
+    @Test
+    fun `a damaged copy is read three times within a minute, then the page goes on`() = runTest {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        damage(page)
+        val registrations = PendingRegistrations(
+            { target() }, backgroundScope, device = { null }, clock = { now },
+            io = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        registrations.registerNow(target())
+        repeat(2) {
+            assertEquals(PageState.Staged, local.get(page)!!.state)
+            now += 20_000
+            advanceTimeBy(20_001)
+        }
+
+        assertEquals(ReservationReason.ID_EXISTS, local.get(page)!!.reason)
+        assertTrue(local.get(page)!!.needsNewId)
+    }
+
+    @Test
+    fun `the copy of a page that turns up in the tree stays while the storage only does not give it`() {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        type(page, "my text")
+        records.update(page) { it.copy(sent = true) }
+        copies.unreadable = Int.MAX_VALUE
+        repeat(3) {
+            now += 9_000_000
+            register()
+        }
+        assertEquals(LocalPages.REASON_UNREADABLE, local.get(page)!!.reason)
+
+        now += 1_000
+        local.storeTree(tree(more = arrayOf(page)), requestedAt = now)
+
+        assertTrue(copies.contains(page))
+        assertTrue(files.backups().isEmpty())
+        assertEquals(LocalPages.REASON_UNREADABLE, local.get(page)!!.reason)
+    }
+
+    @Test
+    fun `the text of the server does not take the place of text it does not have`() {
+        storeSynced("beet", "# Beet")
+        assertTrue(local.storeServerText("beet", "# Beet from the server"))
+        assertTrue(local.storeServerText("home", "# Home"), "a page without a copy")
+
+        type("beet", "# Beet and mine")
+        local.storeText("beet", "# Beet and mine")
+        assertFalse(local.storeServerText("beet", "# Beet"))
+        damage("beet")
+        assertFalse(local.storeServerText("beet", "# Beet"))
+
+        assertEquals("# Home", pages.contents.findByDocumentId("home")!!.text)
+        assertEquals(UnreadableCopy.SetAside, local.onUnreadable("beet"))
+        assertEquals("# Beet and mine", copies.keptTexts("beet").single().text)
     }
 
     @Test

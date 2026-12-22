@@ -435,7 +435,7 @@ internal class CodeEditorViewModel @Inject constructor(
                         isNotLoadable = state.notLoadable,
                         localState = state.localState,
                         refusal = state.refusal,
-                        hasEarlierText = state.hasEarlierText,
+                        hasEarlierText = state.tellsOfEarlierText,
                     )
                 }
             }
@@ -1823,7 +1823,7 @@ internal class CodeEditorViewModel @Inject constructor(
         val localState: LocalPageState? = null,
         /** see [DocumentSession.State.refusal] */
         val refusal: PageRefusal? = null,
-        /** see [DocumentSession.State.hasEarlierText] */
+        /** see [DocumentSession.State.tellsOfEarlierText] */
         val hasEarlierText: Boolean = false,
 
         /**

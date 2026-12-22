@@ -19,9 +19,8 @@ import de.markusressel.mkdocseditor.feature.uploads.domain.UploadTarget
 import de.markusressel.mkdocseditor.feature.uploads.domain.SendStagedFiles
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -33,11 +32,15 @@ import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.UUID
+import kotlin.test.fail
 
 /** The runs of the real workers on a test WorkManager, with an upload that goes on until the test ends it */
 @RunWith(AndroidJUnit4::class)
 @Config(application = Application::class, sdk = [36])
 class UploadWorkTest {
+
+    /** the time of the test: the workers go on when [settle] lets them, and nothing waits for the real time */
+    private val dispatcher = StandardTestDispatcher()
 
     private lateinit var workManager: WorkManager
     private lateinit var work: WorkManagerUploadWork
@@ -64,43 +67,53 @@ class UploadWorkTest {
                     else -> StagedFilesRetryWorker(appContext, workerParameters, work)
                 }
         }
-        val configuration = Configuration.Builder().setExecutor(SynchronousExecutor()).setWorkerFactory(workers).build()
+        val configuration = Configuration.Builder().setExecutor(SynchronousExecutor())
+            .setWorkerCoroutineContext(dispatcher).setWorkerFactory(workers).build()
         WorkManagerTestInitHelper.initializeTestWorkManager(context, configuration)
         workManager = WorkManager.getInstance(context)
-        work = WorkManagerUploadWork { workManager }
+        work = WorkManagerUploadWork({ workManager }, io = dispatcher)
     }
 
     private fun infos(name: String = WorkManagerUploadWork.WORK_NAME) = workManager.getWorkInfosForUniqueWork(name).get()
     private fun state(id: UUID) = workManager.getWorkInfoById(id).get()!!.state
 
     /** a run that sends right now */
-    private fun startRun(): UUID {
-        runBlocking { work.request() }
+    private suspend fun startRun(): UUID {
+        work.request()
         val id = infos().single().id
         driver.setAllConstraintsMet(id)
-        assertEquals(WorkInfo.State.RUNNING, state(id))
+        assertState(id, WorkInfo.State.RUNNING)
         return id
     }
 
-    private suspend fun nextUpload() = withTimeout(10_000) { uploads.receive() }
+    /** Lets the workers and the main thread go on until both wait. Each can have something for the other. */
+    private fun settle() = repeat(5) {
+        dispatcher.scheduler.runCurrent()
+        shadowOf(Looper.getMainLooper()).idle()
+    }
 
-    private suspend fun await(id: UUID, vararg states: WorkInfo.State) = withTimeout(10_000) {
-        while (state(id) !in states) delay(10)
+    /** the upload of the run that was started last */
+    private fun nextUpload(): CompletableDeferred<SendStagedFiles.Result> {
+        settle()
+        return uploads.tryReceive().getOrNull() ?: fail("no upload started")
+    }
+
+    private fun assertState(id: UUID, state: WorkInfo.State) {
+        settle()
+        assertEquals(state, state(id))
     }
 
     /** WorkManager forgets the last try on the main thread, a bit after its end is recorded; until then it starts no other */
-    private suspend fun startNextTry(id: UUID) = withTimeout(10_000) {
-        while (state(id) != WorkInfo.State.RUNNING) {
-            shadowOf(Looper.getMainLooper()).idle()
-            driver.setAllConstraintsMet(id)
-            delay(10)
-        }
+    private fun startNextTry(id: UUID) {
+        settle()
+        driver.setAllConstraintsMet(id)
+        assertState(id, WorkInfo.State.RUNNING)
     }
 
     private fun unfinishedRetry() = infos(WorkManagerUploadWork.RETRY_WORK_NAME).singleOrNull { !it.state.isFinished }
 
     @Test
-    fun `triggers during an upload never cancel it, and lead to one more run`() = runBlocking {
+    fun `triggers during an upload never cancel it, and lead to one more run`() = runTest(dispatcher) {
         val running = startRun()
 
         repeat(5) { work.request() }
@@ -111,7 +124,7 @@ class UploadWorkTest {
     }
 
     @Test
-    fun `changes an upload makes itself plan no other run`() = runBlocking {
+    fun `changes an upload makes itself plan no other run`() = runTest(dispatcher) {
         val running = startRun()
 
         work.ensure()
@@ -122,7 +135,7 @@ class UploadWorkTest {
     }
 
     @Test
-    fun `a trigger replaces a run that waits, so it starts at once`() = runBlocking {
+    fun `a trigger replaces a run that waits, so it starts at once`() = runTest(dispatcher) {
         work.request()
         val waiting = infos().single().id
 
@@ -135,7 +148,7 @@ class UploadWorkTest {
     }
 
     @Test
-    fun `an upload out of time leaves the next start to a separate work`() = runBlocking {
+    fun `an upload out of time leaves the next start to a separate work`() = runTest(dispatcher) {
         val running = startRun()
 
         repeat(3) { work.requestAfter(60_000) }
@@ -146,7 +159,7 @@ class UploadWorkTest {
     }
 
     @Test
-    fun `the run a trigger asked for starts after an upload that fails, broken or without an answer`() = runBlocking {
+    fun `the run a trigger asked for starts after an upload that fails, broken or without an answer`() = runTest(dispatcher) {
         for (end in listOf<(CompletableDeferred<SendStagedFiles.Result>) -> Unit>(
             { it.completeExceptionally(IllegalStateException("broken")) },
             { it.complete(SendStagedFiles.Result.TryAgainLater) },
@@ -157,26 +170,26 @@ class UploadWorkTest {
 
             end(nextUpload())
 
-            await(running, WorkInfo.State.SUCCEEDED)
-            await(next, WorkInfo.State.ENQUEUED)
+            assertState(running, WorkInfo.State.SUCCEEDED)
+            assertState(next, WorkInfo.State.ENQUEUED)
             driver.setAllConstraintsMet(next)
             nextUpload().complete(SendStagedFiles.Result.Finished)
-            await(next, WorkInfo.State.SUCCEEDED)
+            assertState(next, WorkInfo.State.SUCCEEDED)
         }
     }
 
     @Test
-    fun `an upload that fails without another trigger waits for its next try`() = runBlocking {
+    fun `an upload that fails without another trigger waits for its next try`() = runTest(dispatcher) {
         val running = startRun()
 
         nextUpload().completeExceptionally(IllegalStateException("broken"))
 
-        await(running, WorkInfo.State.ENQUEUED)
+        assertState(running, WorkInfo.State.ENQUEUED)
         assertEquals(1, infos().single().runAttemptCount)
     }
 
     @Test
-    fun `a trigger while a run ends does not wait behind its next try`() = runBlocking {
+    fun `a trigger while a run ends does not wait behind its next try`() = runTest(dispatcher) {
         val running = startRun()
         assertFalse(work.endRun(running))
 
@@ -187,20 +200,20 @@ class UploadWorkTest {
 
         // the run is recorded as waiting for its next try, then the trigger replaces it
         nextUpload().complete(SendStagedFiles.Result.TryAgainLater)
-        await(running, WorkInfo.State.ENQUEUED)
+        assertState(running, WorkInfo.State.ENQUEUED)
         val retry = unfinishedRetry()!!.id
         driver.setInitialDelayMet(retry)
-        await(retry, WorkInfo.State.SUCCEEDED)
+        assertState(retry, WorkInfo.State.SUCCEEDED)
         val next = infos().single { !it.state.isFinished }
         assertNotEquals(running, next.id)
         assertEquals(0, next.runAttemptCount)
     }
 
     @Test
-    fun `a next try of the same run takes triggers like any other`() = runBlocking {
+    fun `a next try of the same run takes triggers like any other`() = runTest(dispatcher) {
         val running = startRun()
         nextUpload().complete(SendStagedFiles.Result.TryAgainLater)
-        await(running, WorkInfo.State.ENQUEUED)
+        assertState(running, WorkInfo.State.ENQUEUED)
 
         startNextTry(running)
         nextUpload()
@@ -211,19 +224,19 @@ class UploadWorkTest {
     }
 
     @Test
-    fun `an upload out of time plans the next start only if no trigger did`() = runBlocking {
+    fun `an upload out of time plans the next start only if no trigger did`() = runTest(dispatcher) {
         val running = startRun()
         nextUpload().complete(SendStagedFiles.Result.GoOn)
-        await(running, WorkInfo.State.SUCCEEDED)
+        assertState(running, WorkInfo.State.SUCCEEDED)
         val retry = unfinishedRetry()!!.id
         driver.setInitialDelayMet(retry)
-        await(retry, WorkInfo.State.SUCCEEDED)
+        assertState(retry, WorkInfo.State.SUCCEEDED)
 
         val second = infos().single { !it.state.isFinished }.id
         driver.setAllConstraintsMet(second)
         work.request()
         nextUpload().complete(SendStagedFiles.Result.GoOn)
-        await(second, WorkInfo.State.SUCCEEDED)
+        assertState(second, WorkInfo.State.SUCCEEDED)
         assertNull(unfinishedRetry())
         assertEquals(1, infos().count { !it.state.isFinished })
     }

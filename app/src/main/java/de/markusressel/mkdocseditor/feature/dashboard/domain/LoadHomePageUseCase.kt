@@ -38,7 +38,8 @@ internal class LoadHomePageUseCase @Inject constructor(
         // a copy that can't be read may hold some too
         if (wiki.documents.contains(page.id) && wiki.documents.loadOrNull(page.id)?.hasUnsyncedChanges != false) return@withContext null
         wiki.client.getDocumentContent(page.id).fold(success = { it }, failure = { null })
-            ?.also { wiki.pages.saveText(page.id, it) }
+            // edited while the request ran
+            ?.takeIf { wiki.localPages.storeServerText(page.id, it) }
             // the screen shows the other wiki by now
             ?.takeIf { wiki.isSelected() }
     }

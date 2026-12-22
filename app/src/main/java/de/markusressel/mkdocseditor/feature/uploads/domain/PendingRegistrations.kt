@@ -24,6 +24,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -140,7 +142,7 @@ internal class PendingRegistrations(
 
     private suspend fun register(target: UploadTarget): RegistrationOutcome {
         // a file names the pages it is linked from, and lies in a folder: the server has to know both first
-        val pages = target.pages?.let { registerPages(it, target.api) } ?: RegistrationOutcome.Registered
+        val pages = target.pages?.let { registerPages(it, target) } ?: RegistrationOutcome.Registered
         if (pages !is RegistrationOutcome.Registered) return pages
         // files that are staged while this runs wait for the next registration
         val staged = withContext(io) { dueOf(target) }.map { RegistrationEntry(it, it.toItem()) }
@@ -155,7 +157,7 @@ internal class PendingRegistrations(
     }
 
     /** the pages and folders created on this device, folders first; their text goes with the registration */
-    private suspend fun registerPages(pages: LocalPages, api: ReservationApi): RegistrationOutcome = withContext(io) {
+    private suspend fun registerPages(pages: LocalPages, target: UploadTarget): RegistrationOutcome = withContext(io) {
         pages.repair()
         // one at a time in memory: the states of a hundred pages can be large
         val prepared = mutableMapOf<String, StagedPage>()
@@ -168,7 +170,7 @@ internal class PendingRegistrations(
             send = { request ->
                 val new = request.items.map { it.reservationId } - sent
                 sent += new
-                api.registerReservations(request).also { result ->
+                target.api.registerReservations(request).also { result ->
                     if (result.component2()?.provesNothingWasSent() == true) sent -= new.toSet()
                 }
             },
@@ -191,6 +193,10 @@ internal class PendingRegistrations(
             registration.registerAll(batches.asIterable())
         } finally {
             prepared.values.filter { it.id !in sent }.forEach(pages::notSent)
+            if (pages.rereadsSoon()) scope.launch {
+                delay(LocalPages.READ_AGAIN_MS)
+                registerNow(target)
+            }
         }
     }
 

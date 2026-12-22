@@ -1227,6 +1227,24 @@ class DocumentSessionTest {
     }
 
     @Test
+    fun `the kept text of a damaged copy tells of the earlier text as well, also once it is discarded`() = test { f ->
+        f.environment.localCopyText = "text of the server"
+        f.environment.localPages.put(localPage("page").copy(state = PageState.Done, earlierTextNotice = true))
+        f.environment.kept["page"] = listOf(KeptText("page", "my text", 1, null, ofDamagedCopy = true))
+        f.open("page")
+        advanceUntilIdle()
+        assertTrue(f.state.hasKeptText)
+        assertFalse(f.state.tellsOfEarlierText)
+
+        f.session.discardKeptTexts()
+        advanceUntilIdle()
+
+        assertFalse(f.state.hasKeptText)
+        assertFalse(f.state.tellsOfEarlierText)
+        assertFalse(f.state.hasEarlierText)
+    }
+
+    @Test
     fun `a page that waits for its registration is signed out when the server refuses the session of its wiki`() = test { f ->
         f.environment.localCopyText = "my text"
         f.environment.localPages.put(localPage("page"))

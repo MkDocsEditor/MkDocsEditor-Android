@@ -47,11 +47,14 @@ internal interface UploadWork {
     suspend fun endRun(id: UUID): Boolean
 }
 
-internal class WorkManagerUploadWork(private val workManager: () -> WorkManager) : UploadWork {
+internal class WorkManagerUploadWork(
+    private val workManager: () -> WorkManager,
+    io: CoroutineDispatcher = Dispatchers.IO,
+) : UploadWork {
     @Inject
     constructor(@ApplicationContext context: Context) : this({ WorkManager.getInstance(context) })
 
-    private val runs = UniqueRuns(workManager, WORK_NAME, ::enqueue, requestSoon = { requestAfter(NEXT_RUN_DELAY_MS) })
+    private val runs = UniqueRuns(workManager, WORK_NAME, ::enqueue, requestSoon = { requestAfter(NEXT_RUN_DELAY_MS) }, io)
 
     override suspend fun request() = runs.request()
 

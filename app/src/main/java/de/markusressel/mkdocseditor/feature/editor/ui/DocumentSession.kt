@@ -260,6 +260,9 @@ internal class DocumentSession(
         /** see [StagedPage.earlierTextNotice] */
         val hasEarlierText: Boolean = false,
     ) {
+        /** the kept text of a damaged copy says so already */
+        val tellsOfEarlierText: Boolean get() = hasEarlierText && !(hasKeptText && keptOfDamagedCopy)
+
         /** the server refused or deleted the page: no connection brings its text there */
         val needsUserToSync: Boolean get() = deletedOnServer || localState == LocalPageState.Refused
     }
@@ -899,6 +902,8 @@ internal class DocumentSession(
         val documentId = _documentId.value ?: return
         val wiki = wiki ?: return
         withContext(environment.ioDispatcher) { wiki.discardKeptTexts(documentId) }
+        // it was about the same, so it would show up only now, see [State.tellsOfEarlierText]
+        if (_state.value.run { hasEarlierText && !tellsOfEarlierText }) onNoticeSeen()
         _state.update { old -> old.copy(hasKeptText = false) }
     }
 
