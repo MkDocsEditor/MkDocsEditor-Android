@@ -61,8 +61,14 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runTest
 
 /** [LocalPages] on a real database and real copies, with the server answering through [FakeReservationApi] */
+@OptIn(ExperimentalCoroutinesApi::class)
 class LocalPagesTest {
 
     private val anna = UploadOwner("wiki:443", "anna")
@@ -140,6 +146,7 @@ class LocalPagesTest {
 
     @AfterEach
     fun close() {
+        scope.cancel()
         boxStore.close()
         uploads.close()
         directory.deleteRecursively()
@@ -981,6 +988,26 @@ class LocalPagesTest {
         assertFalse(copies.load(page)!!.isUnregistered)
         assertEquals("my text", textOf(page))
         assertFalse(local.get(page)!!.earlierTextNotice)
+    }
+
+    @Test
+    fun `a damaged copy is read three times within a minute, then the page goes on`() = runTest {
+        val page = local.create(PageKind.Page, "minze", "s-garten")
+        damage(page)
+        val registrations = PendingRegistrations(
+            { target() }, backgroundScope, device = { null }, clock = { now },
+            io = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        registrations.registerNow(target())
+        repeat(2) {
+            assertEquals(PageState.Staged, local.get(page)!!.state)
+            now += 20_000
+            advanceTimeBy(20_001)
+        }
+
+        assertEquals(ReservationReason.ID_EXISTS, local.get(page)!!.reason)
+        assertTrue(local.get(page)!!.needsNewId)
     }
 
     @Test

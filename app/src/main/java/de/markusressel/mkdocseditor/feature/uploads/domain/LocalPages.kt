@@ -502,11 +502,23 @@ internal class LocalPages(
             // has it open, or nobody, can replace its copy, see [renew]. The server may have it already: then it could
             // be there twice, and only the user can tell
             val reason = if (get(page.id)?.sent == true) REASON_UNREADABLE else ReservationReason.ID_EXISTS
-            if (countUnreadable(page.id)) reject(page.id, reason, null) else failed(page.id)
+            when {
+                countUnreadable(page.id) -> reject(page.id, reason, null)
+                // it will not work later either: the user hears of it soon, see [rereadsSoon]
+                e.isDamage -> records.update(page.id) { it.copy(retryAt = clock() + READ_AGAIN_MS) }
+                else -> failed(page.id)
+            }
             return null
         }
         wasReadable(page.id)
         return item.takeIf { records.update(page.id) { it.copy(sent = true) } != null }
+    }
+
+    /** whether a page waits [READ_AGAIN_MS] until its damaged copy is read again */
+    fun rereadsSoon(): Boolean {
+        val soon = clock().let { it + 1..it + READ_AGAIN_MS }
+        val unreadable = synchronized(lock) { shared.unreadable.keys.toSet() }
+        return all().any { it.state == PageState.Staged && it.id in unreadable && it.retryAt in soon }
     }
 
     private fun pageItem(page: StagedPage): ReservationItemModel? {
@@ -965,6 +977,9 @@ internal class LocalPages(
 
         /** a copy that can't be read this often in a row is broken */
         private const val MAX_READS = 3
+
+        /** between them, so that they end within a minute */
+        const val READ_AGAIN_MS = 20_000L
         private val NAME_BREAKS = Regex("[^\\p{L}\\p{N}_-]+")
 
         /** one per wiki: each [BoundWiki] has an instance of this class, but all of a wiki share the store of the copies */
