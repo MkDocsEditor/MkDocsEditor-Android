@@ -114,18 +114,12 @@ class TextRebaseTest {
         val row = Types.newParameterizedType(Map::class.java, String::class.java, String::class.java)
         val adapter = Moshi.Builder().build().adapter<List<Map<String, String>>>(Types.newParameterizedType(List::class.java, row))
         val cases = adapter.fromJson(javaClass.classLoader!!.getResource("rebaseCases.json")!!.readText())!!
-        assertTrue(cases.size >= 155)
-        // Words of both that meet are kept apart here, see `toSplices`. One that gives the text of the web client now does not
-        // belong here any more.
-        val apart = mapOf("random: insert around a replaced end" to "-a 7")
+        assertTrue(cases.size >= 202)
         val names = cases.map { it.getValue("name") }
-        assertEquals(emptySet(), apart.keys - names.toSet())
         assertEquals(names.distinct(), names)
         val different = cases.mapNotNull { case ->
-            val expected = apart[case.getValue("name")] ?: case.getValue("result")
-            if (case.getValue("name") in apart) assertTrue(expected != case.getValue("result"), "$case")
             val result = rebase(case.getValue("base"), case.getValue("mine"), case.getValue("server"))
-            if (result == expected) null else "$case\n    but was $result"
+            if (result == case.getValue("result")) null else "$case\n    but was $result"
         }
         assertTrue(different.isEmpty(), "${different.size} of ${cases.size}:\n" + different.joinToString("\n"))
     }

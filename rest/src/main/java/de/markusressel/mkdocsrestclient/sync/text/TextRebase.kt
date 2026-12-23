@@ -433,10 +433,13 @@ private fun List<Change>.toInserts(base: String): List<Insert?> = mapIndexed { i
  * here too, in the same place ([isGoneInBoth]), and it has nothing that is not here. So nothing can get lost. Null when that is
  * not so, or not certain.
  *
- * Known limits, all with equal lines next to each other, as nothing tells which one of them somebody changed:
+ * Known limits with equal lines next to each other, as nothing tells which one of them somebody changed:
  * - I replace a word in several of them, and the server has a part of that: one can get lost, and another one be there twice.
  * - The server has my deletion of one of two, and others removed the blank line below: both can be gone.
  * - Trailing spaces or an indent that others removed in one of two can come back, also with a blank line between the two.
+ *
+ * And one with a new line: the server has that I took a mark or an indent out of a line, and I typed a new line with the same one
+ * next to it. A mark, the indent or a last digit of the new line can get lost.
  */
 private fun onTop(base: String, local: String, server: String, deadline: Long): List<TextSplice>? {
     fun count(text: String) = text.words().map(text::substring).groupingBy { it }.eachCount()
